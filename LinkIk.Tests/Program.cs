@@ -1,4 +1,7 @@
-// The offline suite: every test prints one line starting "ok  " or "FAIL", the run ends with "all passed" or "N failed".
+using LinkIk;
+using System.Numerics;
+
+// Each check prints one line. The exit code is the number of failed checks.
 var failed = 0;
 
 void Check(string name, bool ok, string detail = "") {
@@ -6,7 +9,167 @@ void Check(string name, bool ok, string detail = "") {
     if(!ok) failed++;
 }
 
-Check("the suite runs", true);
+static bool Near(float actual, float expected, float tolerance = 1e-5f) =>
+    MathF.Abs(actual - expected) <= tolerance;
+
+var identity = Matrix4x4.Identity;
+var x = Vector3.UnitX;
+var y = Vector3.UnitY;
+var z = Vector3.UnitZ;
+var origin = Sweep.Ball(default);
+var (scene, fitted) = Synthetic.Sphere();
+var body = scene.Bodies[0].Body;
+var caps = new CapsuleBody(scene, fitted);
+var rigid = new RigidSurface(scene);
+var mesh = new MeshReference(scene);
+var combined = new RefinedClearance(caps, rigid);
+IBodyClearance[] all = [caps, rigid, combined, mesh];
+var outer = Sweep.Ball(x * .12f, .01f);
+foreach (var provider in all) {
+    var name = provider.GetType().Name;
+    var deep = provider.Query(origin);
+    Check($"{name} signs the centre of a closed sphere",
+        deep.Quality == Quality.ProvenInside && Near(deep.Gap, -.1f, .003f), deep.ToString());
+    Check($"{name} measures a ball along a vertex normal", Near(provider.Query(outer).Gap, .01f));
+
+    var last = provider.Query(origin);
+    bool continuous = true;
+    for (int i = 1; i <= 100; i++) {
+        var next = provider.Query(Sweep.Ball(.0015f * i * x));
+        continuous &= MathF.Abs(next.Gap - last.Gap) <= .001501f + last.Error + next.Error;
+        last = next;
+    }
+    Check($"{name} continuous over the sphere boundary", continuous);
+    Check($"{name} rejects invalid queries", provider.Query(Sweep.Ball(x, -1)).Quality == Quality.Unavailable &&
+        provider.Query(Sweep.Ball(new(float.NaN))).Quality == Quality.Unavailable);
+}
+
+var (pill, links) = Synthetic.Pill();
+var across = new Sweep(-x * .152f, x * .168f, .002f, .012f);
+var exact = new MeshReference(pill).Query(across);
+// At the centre of the inscribed 20-gon the distance to a side is r cos(pi/20).
+float expected = -.1f * MathF.Cos(MathF.PI / 20) - (.002f + .01f * .152f / .32f);
+Check("continuous tapered sweep through a pill", Near(exact.Gap, expected, .000012f), exact.ToString());
+foreach (IBodyClearance provider in new IBodyClearance[] { new CapsuleBody(pill, links), new RigidSurface(pill) }) {
+    var hit = provider.Query(across);
+    Check($"{provider.GetType().Name} bounds depth between samples", hit.Quality == Quality.ProvenInside &&
+        MathF.Abs(hit.Gap - exact.Gap) <= hit.Error + exact.Error, hit.ToString());
+}
+
+// A 1 mm obstacle between the two middle samples of a long sweep.
+var tiny = new CapsuleBody(scene, [new(new(1, 0), 0, default, .001f, 0, default, .001f, 0)]);
+var missed = tiny.Query(new(-.315f * x, .325f * x, 0, 0));
+Check("between-sample miss cannot prove clear", missed.Gap > 0 && missed.Quality == Quality.Unknown &&
+    missed.Gap - missed.Error <= -.001f, missed.ToString());
+var taper = new CapsuleBody(scene, [new(new(1, 0), 0, default, .02f, 0, .2f * y, .12f, 0)]);
+Check("taper shifts the closest point toward the wider end",
+    Near(taper.Query(Sweep.Ball(.1f * y + .05f * x)).Gap, .05f * MathF.Sqrt(.75f) - .07f));
+Check("contained sweep uses larger endpoint", Near(mesh.Query(new(x * .12f, x * .125f, 0, .02f)).Gap, .005f));
+
+var (bent, _) = Synthetic.Bent();
+var joint = Vector3.Lerp(x * .06f, Vector3.Transform(x * .06f, Synthetic.Bend), .5f);
+var straight = new BodySnapshot(new BodyPose(1, bent.Bodies[0].Body, [identity, identity], Vector3.One, identity));
+var before = new RigidSurface(straight);
+var after = new RigidSurface(bent);
+var bentMesh = new MeshReference(bent);
+var atJoint = Sweep.Ball(joint);
+Check("blended ring moves with the bend", before.Query(atJoint).Gap < -.01f &&
+    Near(after.Query(atJoint).Gap, 0) && Near(bentMesh.Query(atJoint).Gap, 0));
+Check("inside survives the joint seam", after.Query(origin).Quality == Quality.ProvenInside &&
+    Near(after.Query(origin).Gap, bentMesh.Query(origin).Gap));
+
+var (pair, both) = Synthetic.Pair();
+Part[] omit = [new(1, 0)];
+foreach (var provider in new IBodyClearance[] { new CapsuleBody(pair, both), new RigidSurface(pair), new MeshReference(pair) }) {
+    var other = provider.Query(origin, omit);
+    Check($"{provider.GetType().Name} masks only the named actor's piece",
+        other.Part == new Part(2, 0) && Near(other.Gap, .2f) &&
+        provider.Query(origin, [new(1, 0), new(2, 0)]).Quality == Quality.Unavailable);
+}
+var partial = new CapsuleBody(pair, both.AsSpan(1));
+Check("missing coverage cannot clear", partial.Query(outer).Quality == Quality.Unavailable &&
+    partial.Query(outer, omit).Quality == Quality.ProvenClear);
+
+foreach (var mode in new[] { PieceMode.Ignore, PieceMode.Barrier, PieceMode.BodySurface }) {
+    var sheet = Synthetic.Sheet(mode).Snapshot;
+    foreach (var provider in new IBodyClearance[] { new RigidSurface(sheet), new MeshReference(sheet) }) {
+        var back = provider.Query(Sweep.Ball(x * .115f));
+        float target = mode == PieceMode.Ignore ? .015f : mode == PieceMode.Barrier ? .005f : -.005f;
+        Check($"{provider.GetType().Name} sheet {mode}", Near(back.Gap, target) &&
+            Near(provider.Query(Sweep.Ball(x * .125f)).Gap, mode == PieceMode.Ignore ? .025f : .005f) &&
+            Near(provider.Query(Sweep.Ball(x * .115f), [new(1, 1)]).Gap, .015f) &&
+            provider.Query(origin).Gap < -.095f, back.ToString());
+    }
+}
+
+var (scaled, scaledLinks) = Synthetic.Scaled();
+var anisotropic = new CapsuleBody(scaled, scaledLinks);
+var nearLongAxis = Sweep.Ball(x * .19f);
+Check("scaled capsule cannot clear through a stretched solid",
+    anisotropic.Query(nearLongAxis).Quality == Quality.Unknown &&
+    new RefinedClearance(anisotropic, new RigidSurface(scaled)).Query(nearLongAxis).Quality == Quality.ProvenInside);
+foreach (var provider in new IBodyClearance[] { new RigidSurface(scaled), new MeshReference(scaled) })
+    Check($"{provider.GetType().Name} uses world metres on both axes",
+        Near(provider.Query(Sweep.Ball(x * .21f)).Gap, .01f) && Near(provider.Query(Sweep.Ball(z * .06f)).Gap, .01f));
+
+var matrices = new[] { Matrix4x4.CreateTranslation(.3f, 0, 0) };
+var moved = new BodySnapshot(new BodyPose(1, body, matrices, new(-1, 1, 1), Matrix4x4.CreateRotationZ(MathF.PI / 2)));
+matrices[0] = identity;
+var atMoved = Sweep.Ball(y * -.3f);
+Check("snapshot owns the pose and permits reflections", new RigidSurface(moved).Query(atMoved).Gap < -.095f &&
+    new MeshReference(moved).Query(atMoved).Gap < -.095f && rigid.Query(atMoved).Gap > .19f);
+
+var bind = Matrix4x4.CreateScale(1.27f, 1, 1) * Matrix4x4.CreateTranslation(.1f, 0, 0);
+var bound = new BodyData([new("root", -1, bind)], body.Positions.ToArray(),
+    body.Positions.ToArray().Select(_ => new Influence[] { new(0, 1) }).ToArray(),
+    body.Pieces.ToArray(), [body.Faces(0).ToArray()]);
+var neutral = new BodySnapshot(new BodyPose(1, bound, [bind], Vector3.One, identity));
+Check("nontrivial inverse bind preserves the neutral surface", neutral.IsComplete &&
+    Near(new RigidSurface(neutral).Query(outer).Gap, .01f) && Near(new MeshReference(neutral).Query(outer).Gap, .01f));
+
+var mixed = new BodyData([new("a", -1, identity), new("b", 0, identity)], body.Positions.ToArray(),
+    body.Positions.ToArray().Select(_ => new Influence[] { new(0, .5f), new(1, .5f) }).ToArray(),
+    body.Pieces.ToArray(), [body.Faces(0).ToArray()]);
+var collapsed = new BodySnapshot(new BodyPose(1, mixed, [identity, Matrix4x4.CreateScale(-1, -1, 1)], Vector3.One, identity));
+Check("collapsed blend cannot certify clearance", new RigidSurface(collapsed).Query(outer).Quality == Quality.Unknown &&
+    new MeshReference(collapsed).Query(outer).Quality == Quality.Unknown);
+
+var tetra = new BodyData(mixed.Bones.ToArray(), [default, x, y, Vector3.One],
+    Enumerable.Range(0, 4).Select(_ => mixed.Weights(0).ToArray()).ToArray(),
+    [new("tetrahedron")], [[new(0, 2, 1), new(0, 1, 3), new(1, 2, 3), new(2, 0, 3)]]);
+var flat = new BodySnapshot(new BodyPose(1, tetra, [identity, Matrix4x4.CreateScale(1, 1, -1)], Vector3.One, identity));
+Check("zero volume is unknown even with four nondegenerate faces", tetra.Reliable(0) &&
+    new RigidSurface(flat).Query(outer).Quality == Quality.Unknown &&
+    new MeshReference(flat).Query(outer).Quality == Quality.Unknown);
+
+var broken = new BodyData([new("bone", -1, identity)], [default, x, y],
+    [[new(0, 1)], [new(0, 1)], [new(0, 1)]], [new("hole")], [[new(0, 1, 2)]]);
+var hole = new BodySnapshot(new BodyPose(1, broken, [identity], Vector3.One, identity));
+Check("open mesh labelled closed is unknown", new RigidSurface(hole).Query(outer).Quality == Quality.Unknown &&
+    new MeshReference(hole).Query(outer).Quality == Quality.Unknown);
+var missing = new BodySnapshot(new BodyPose(1, body, [], Vector3.One, identity));
+Check("missing pose is unavailable", new CapsuleBody(missing, fitted).Query(origin).Quality == Quality.Unavailable &&
+    new RigidSurface(missing).Query(origin).Quality == Quality.Unavailable &&
+    new MeshReference(missing).Query(origin).Quality == Quality.Unavailable);
+Check("compression changes classification only", Clearance.From(-.125f, .125f, default, .25f).Quality == Quality.ProvenClear &&
+    Clearance.From(-.125f, .125f, default, 0).Quality == Quality.Unknown &&
+    rigid.Query(origin, compression: .11f).Quality == Quality.ProvenClear);
+Check("composite culls clear and refines both ambiguous and blocked",
+    combined.Query(outer) == caps.Query(outer) && combined.Query(origin) == rigid.Query(origin) &&
+    combined.Query(Sweep.Ball(x * .101f)) == rigid.Query(Sweep.Ball(x * .101f)));
+
+var shortSweep = new Sweep(.11f * x, .12f * x, 0, .001f);
+foreach (var provider in all) {
+    Part[] mask = [new(7, 0)];
+    provider.Query(shortSweep, mask);
+    long bytes = GC.GetAllocatedBytesForCurrentThread();
+    for (int i = 0; i < 10; i++) provider.Query(shortSweep, mask);
+    bytes = GC.GetAllocatedBytesForCurrentThread() - bytes;
+    Check($"{provider.GetType().Name} masked sweeps allocate nothing", bytes == 0, $"{bytes} B");
+}
+Check("queries allocate nothing and intervals cover the reference", Bench.Run());
+RegionTests.Run(Check);
+HumanBench.Run(Check);
 
 Console.WriteLine(failed == 0 ? "all passed" : $"{failed} failed");
 return failed;

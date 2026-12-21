@@ -3,6 +3,8 @@
   <!-- Pure: System.Numerics only. No Dalamud, no game types, no unsafe code, no packages. -->
   <PropertyGroup>
     <TargetFramework>net10.0</TargetFramework>
+    <Optimize>true</Optimize>
+    <DebugType>portable</DebugType>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
     <RootNamespace>LinkIk</RootNamespace>
