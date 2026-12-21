@@ -17,7 +17,7 @@ public readonly record struct Piece(string Label, PieceMode Mode = PieceMode.Clo
     Layer Layer = Layer.Skin, Region Region = Region.Body, int BackVertex = -1);
 
 /// <summary>One immutable rig and mesh generation. Reuse across poses. Indices are zero based.</summary>
-public sealed class BodyData {
+public sealed partial class BodyData {
     readonly Bone[] bones;
     readonly Matrix4x4[] inverseBind;
     readonly int[] boneRegions;
@@ -43,7 +43,10 @@ public sealed class BodyData {
     public bool Reliable(int piece) => reliable[piece];
 
     public BodyData(Bone[] bones, Vector3[] positions, Influence[][] weights, Piece[] pieces, Triangle[][] faces,
-        int[]? boneRegions = null) {
+        int[]? boneRegions = null) : this(bones, positions, weights, pieces, faces, boneRegions, false) { }
+
+    BodyData(Bone[] bones, Vector3[] positions, Influence[][] weights, Piece[] pieces, Triangle[][] faces,
+        int[]? boneRegions, bool joined) {
         if (bones.Length == 0 || weights.Length != positions.Length || pieces.Length != faces.Length)
             throw new ArgumentException("Expected a rig, weights per vertex and triangles per piece.");
 
@@ -90,7 +93,7 @@ public sealed class BodyData {
             foreach (var t in triangles)
                 if ((uint)t.A >= positions.Length || (uint)t.B >= positions.Length || (uint)t.C >= positions.Length)
                     throw new ArgumentException("Invalid triangle index.");
-            reliable[i] = Validate(pieces[i], ref this.faces[i]);
+            reliable[i] = joined ? triangles.Length > 0 : Validate(pieces[i], ref this.faces[i]);
             splits[i] = pieces[i].Mode == PieceMode.Ignore ? new([], []) :
                 RegionSplit.Build(this, this.faces[i], pieces[i].Mode, reliable[i]);
         }

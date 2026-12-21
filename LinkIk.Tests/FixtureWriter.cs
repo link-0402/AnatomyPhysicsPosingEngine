@@ -420,7 +420,7 @@ static class FixtureWriter
             }
             j.WriteEndArray();
             j.WriteStartArray("kindNames"); j.WriteStringValue("none"); j.WriteStringValue("body"); j.WriteStringValue("cloak"); j.WriteEndArray();
-            j.WriteStartArray("areaNames"); j.WriteStringValue("none"); j.WriteEndArray();
+            j.WriteStartArray("areaNames"); j.WriteStringValue("none"); j.WriteStringValue("Hair"); j.WriteEndArray();
             j.WriteEndObject();
             j.WriteStartArray("capsules");
             // The root's slot has a null bind: a loader skips that capsule (section 8).

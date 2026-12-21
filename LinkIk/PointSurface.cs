@@ -168,7 +168,6 @@ public sealed class PointSurface : IBodyClearance {
     void PoseGuards(PointLayout layout, int first, int end, int patch) {
         var from = layout.Guards;
         for (int i = first; i < end; i++) {
-
             Vector4 x = default, y = default, z = default, at = default;
             for (int k = from.First[i]; k < from.First[i + 1]; k++) {
                 int row = from.Bone[k] * 4;
@@ -185,6 +184,7 @@ public sealed class PointSurface : IBodyClearance {
             guardPatch[guardCount++] = patch;
         }
     }
+
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     static int Floor(float v) => (int)MathF.Floor(v * (1 / Cell));
 
@@ -241,6 +241,7 @@ public sealed class PointSurface : IBodyClearance {
         // Between two steps the depth can grow by half the travel between them.
         return Answer(least, inside && steps > 0 ? allowance + (length + change) / steps * .5f : allowance, nearest, compression);
     }
+
     Clearance Answer(float gap, float error, int patch, float compression) =>
         Clearance.From(gap, error, patch < 0 ? default : patches[patch].Part, compression);
 

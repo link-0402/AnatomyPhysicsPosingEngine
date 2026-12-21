@@ -100,7 +100,8 @@ sealed class PointLayout {
                 }
                 patches.Add(new(p, regions[r].Id, solid, body.Reliable(p) && regions.Length <= 64, sample, samples.Count, guard, guards.Count));
             }
-        }        Patches = [.. patches];
+        }
+        Patches = [.. patches];
         Samples = samples.Done();
         Bones = [.. Samples.Bone.Distinct()];
         Guards = guards.Done();
@@ -255,6 +256,7 @@ sealed class PointLayout {
         }
         return kept;
     }
+
     static (int, int, int) Cell(Vector3 p, float size) =>
         ((int)MathF.Floor(p.X / size), (int)MathF.Floor(p.Y / size), (int)MathF.Floor(p.Z / size));
 
@@ -293,6 +295,7 @@ sealed class PointLayout {
                 }
         });
         var points = rows.SelectMany(r => r).OrderByDescending(p => p.Radius).ToArray();
+        var reach = Array.ConvertAll(points, p => p.Radius - step * .87f is > 0 and var r ? r * r : -1);
         var held = new bool[points.Length];
         List<(Vector3, float, int)> balls = [];
         for (int i = points.Length - 1; i >= 0; i--) {
@@ -300,13 +303,14 @@ sealed class PointLayout {
             int k = 0;
             while (k < i && !Holds(k, i)) k++;
             balls.Add(points[k]);
-            for (int j = 0; j <= i; j++) held[j] |= Holds(k, j);
+            for (int j = 0; j <= i; j++) held[j] = held[j] || Holds(k, j);
         }
         return balls;
 
         bool Holds(int ball, int point) => points[ball].Region == points[point].Region &&
-            Vector3.Distance(points[ball].At, points[point].At) <= points[ball].Radius - step * .87f;
+            Vector3.DistanceSquared(points[ball].At, points[point].At) <= reach[ball];
     }
+
     // Collects points with their summed influences per bone.
     sealed class Builder(BodyData body) {
         readonly List<int> first = [0], bones = [];

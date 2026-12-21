@@ -13,6 +13,7 @@ static class PointTests
         Sheets(check);
         Placement(check);
         Nested(check);
+        Dressed(check);
         HumanBody(check);
     }
 
@@ -186,6 +187,41 @@ static class PointTests
         for (int i = 0; i < 400; i++)
             most = MathF.Max(most, layered.Query(Sweep.Ball(new(.033f, i % 20 * .003f - .03f, i / 20 * .003f - .03f))).Gap - .03f);
         check("points: the outer of two close layers keeps its own samples", most <= .0005f, $"{most * 1000:F2} mm too clear");
+    }
+
+    // An outfit has no skin under it: the trunk's middle is cloth alone, one sheet 6 mm further out, with hair behind it.
+    static void Dressed(Action<string, bool, string> check)
+    {
+        Vector3 size = new(.12f, .30f, .11f), over = size + new Vector3(.006f);
+        var parts = Synthetic.Globes((default, size), (default, over), (new(0, .1f, -.25f), new(.05f)));
+        float Height(Triangle t) => MathF.Abs(parts.Positions[t.A].Y + parts.Positions[t.B].Y + parts.Positions[t.C].Y) / 3;
+        BodyData Dress(PieceMode hair, bool badSeam) => new(parts.Bones.ToArray(), parts.Positions.ToArray(),
+            [.. parts.Positions.ToArray().Select((_, v) => parts.Weights(v).ToArray())],
+            [new("skin"), new("shirt", PieceMode.Barrier, Layer.Clothing), new("hair", hair, Layer.Clothing)],
+            [[.. parts.Faces(0).ToArray().Where(t => Height(t) > .2f)],
+             [.. parts.Faces(1).ToArray().Where(t => Height(t) < .23f).Select((t, i) => badSeam && i == 40 ? new Triangle(t.A, t.C, t.B) : t)],
+             parts.Faces(2).ToArray()]);
+        BodySnapshot At(BodyData body) => new(new BodyPose(1, body, [I, I, I], Vector3.One, I));
+        var apart = Dress(PieceMode.Ignore, false);
+        var body = apart.Joined();
+        var sunk = new Sweep(new(0, -.05f, 0), new(0, .05f, 0), .022f, .041f);
+        var clear = new Sweep(new(.166f, -.08f, 0), new(.166f, .08f, 0), .03f, .03f);
+        check("joined: a limb in the hollow under cloth reads clear while skin and cloth are apart",
+            new PointSurface(At(apart)).Query(sunk).Quality == Quality.ProvenClear, "");
+        var scene = At(body);
+        foreach (IBodyClearance p in new IBodyClearance[] { new PointSurface(scene), new RigidSurface(scene), new MeshReference(scene) })
+        {
+            var (inside, off, hair) = (p.Query(sunk), p.Query(clear), p.Query(Sweep.Ball(new(0, .1f, -.25f), .03f)));
+            check($"joined: {p.GetType().Name} takes skin and cloth as one solid and measures from the cloth",
+                body.Pieces.Length == 1 && body.Reliable(0) && inside.Quality == Quality.ProvenInside &&
+                off.Quality == Quality.ProvenClear && MathF.Abs(off.Gap - .01f) <= .0025f && hair.Quality == Quality.ProvenClear,
+                $"{inside} / {off} / {hair}");
+        }
+        var worn = new PointSurface(At(Dress(PieceMode.Barrier, false).Joined()));
+        check("joined: what isn't ignored takes part", worn.Query(Sweep.Ball(new(0, .1f, -.25f), .03f)).Quality == Quality.ProvenInside, "");
+        var bad = Dress(PieceMode.Ignore, true).Joined();
+        check("joined: one face wound the wrong way doesn't make the body unknown", bad.Reliable(0) &&
+            new PointSurface(At(bad)).Query(sunk).Quality == Quality.ProvenInside, "");
     }
 
     static void HumanBody(Action<string, bool, string> check)

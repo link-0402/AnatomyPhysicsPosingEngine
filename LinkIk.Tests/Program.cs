@@ -47,6 +47,10 @@ if (args.Length >= 2 && args[0] == "points") {
     return RealPoints.Table(recording, !args.Contains("every"), !args.Contains("own")) ? 0 : 1;
 }
 
+// "outfits <folder> [name]" measures the live points on vanilla outfits, each as one joined body.
+if (args.Length >= 2 && args[0] == "outfits")
+    return Outfits.Table(args[1], args.Length > 2 ? args[2] : "") ? 0 : 1;
+
 // "fixture-write <new folder>" writes the loader tests' recording, to try "fixture" on.
 if (args.Length >= 2 && args[0] == "fixture-write") {
     FixtureWriter.Write(args[1]);

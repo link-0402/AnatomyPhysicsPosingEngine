@@ -21,7 +21,7 @@ static class RealPoints
         return ok;
     }
 
-    // The body as an arm meets it: its own skin alone, or every piece the recording holds.
+    // The body as an arm meets it: its own skin alone, or skin and everything worn as one solid.
     static bool Scene(Fixture f, FixtureBody holder, bool ownSkin)
     {
         var skin = holder.Skin!;
@@ -40,8 +40,9 @@ static class RealPoints
             data = holder.ToBodyData(Region, p => full.Pieces[p].Layer == Layer.Skin && full.Pieces[p].Mode == PieceMode.Closed
                 ? full.Pieces[p] : full.Pieces[p] with { Mode = PieceMode.Ignore });
         }
+        else data = data.Joined();
         int[] played = [.. Enumerable.Range(0, data.Pieces.Length).Where(p => data.Pieces[p].Mode != PieceMode.Ignore)];
-        string name = ownSkin ? "own skin" : "every piece";
+        string name = ownSkin ? "own skin" : "joined";
         var clock = Stopwatch.StartNew();
         var layout = PointLayout.For(data, .01f);
         Console.WriteLine($"points, {name}: {played.Length} pieces, {played.Sum(p => data.Faces(p).Length)} triangles -> {layout.Samples.Count} samples " +
@@ -97,18 +98,7 @@ static class RealPoints
 
         // Sweeps shaped like a forearm and an upper arm, 25 cm along the skin at up to 40 degrees to it,
         // aimed from 3 cm in to 4 cm clear.
-        Sweep Limb(int i, float length, float low, float high)
-        {
-            int v = random.Next(at.Length);
-            var n = way[v];
-            var side = Vector3.Normalize(Vector3.Cross(n, MathF.Abs(n.Y) < .9f ? Vector3.UnitY : Vector3.UnitZ));
-            side = Vector3.Transform(side, Quaternion.CreateFromAxisAngle(n, random.NextSingle() * MathF.Tau));
-            float lift = random.NextSingle() * .7f, aim = low + random.NextSingle() * (high - low), share = random.NextSingle();
-            var along = Vector3.Normalize(side * MathF.Cos(lift) + n * MathF.Sin(lift));
-            var (ra, rb) = i % 2 == 0 ? (.022f, .041f) : (.04f, .036f);
-            var touch = at[v] + n * (aim + float.Lerp(ra, rb, share));
-            return new Sweep(touch - along * length * share, touch + along * length * (1 - share), ra, rb);
-        }
+        Sweep Limb(int i, float length, float low, float high) => RealPoints.Limb(random, at, way, i, length, low, high);
         var sweeps = Enumerable.Range(0, 200).Select(i => Limb(i, .25f, -.03f, .04f)).ToArray();
         truth = Ask(mesh, sweeps, exclude);
         got = Ask(points, sweeps, exclude);
@@ -164,6 +154,20 @@ static class RealPoints
         return !strict || worst > -.001f && sunkWorst > -.001f && unknown <= .1f * decided && falseInside == 0 && missed == 0;
     }
 
+    // A limb over the skin at a random vertex, its surface low to high metres off it, up to 40 degrees to it.
+    internal static Sweep Limb(Random random, Vector3[] at, Vector3[] way, int i, float length, float low, float high)
+    {
+        int v = random.Next(at.Length);
+        var n = way[v];
+        var side = Vector3.Normalize(Vector3.Cross(n, MathF.Abs(n.Y) < .9f ? Vector3.UnitY : Vector3.UnitZ));
+        side = Vector3.Transform(side, Quaternion.CreateFromAxisAngle(n, random.NextSingle() * MathF.Tau));
+        float lift = random.NextSingle() * .7f, aim = low + random.NextSingle() * (high - low), share = random.NextSingle();
+        var along = Vector3.Normalize(side * MathF.Cos(lift) + n * MathF.Sin(lift));
+        var (ra, rb) = i % 2 == 0 ? (.022f, .041f) : (.04f, .036f);
+        var touch = at[v] + n * (aim + float.Lerp(ra, rb, share));
+        return new Sweep(touch - along * length * share, touch + along * length * (1 - share), ra, rb);
+    }
+
     // The excluded arm where the animation holds it, from the shoulder on: here the live arm starts.
     static void OwnArm(PointSurface points, MeshReference mesh, BodyPose pose, Part[] exclude)
     {
@@ -181,7 +185,7 @@ static class RealPoints
 
     static float At(List<float> sorted, double share) => sorted.Count == 0 ? 0 : sorted[(int)Math.Min(share * sorted.Count, sorted.Count - 1)];
 
-    static Clearance[] Ask(IBodyClearance body, Sweep[] sweeps, Part[] exclude, float compression = 0)
+    internal static Clearance[] Ask(IBodyClearance body, Sweep[] sweeps, Part[] exclude, float compression = 0)
     {
         var answers = new Clearance[sweeps.Length];
         Parallel.For(0, sweeps.Length, i => answers[i] = body.Query(sweeps[i], exclude, compression));
@@ -189,7 +193,7 @@ static class RealPoints
     }
 
     // Posed vertices of the skin in play with their outward normals: the largest solid of the skin layer.
-    static (Vector3[] At, Vector3[] Way) Skin(BodyPose pose, BodyData data, params int[] without)
+    internal static (Vector3[] At, Vector3[] Way) Skin(BodyPose pose, BodyData data, params int[] without)
     {
         int piece = Enumerable.Range(0, data.Pieces.Length).Where(p => data.Pieces[p] is { Mode: PieceMode.Closed, Layer: Layer.Skin })
             .MaxBy(p => data.Faces(p).Length);

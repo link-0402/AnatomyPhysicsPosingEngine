@@ -135,6 +135,14 @@ static class FixtureTests
         check("fixture BodyData pose skins like the spec", pose.IsComplete && data.Pieces[1].Mode == PieceMode.Barrier &&
             data.Pieces[1].Layer == Layer.Clothing && data.Reliable(0) && blend <= 2e-5f, $"{blend:G3}");
 
+        // The cloak as hair: it stays out of the body, and of the solid made from it.
+        for (int v = 0; v < skin.Vertices; v++)
+            if (skin.Piece[v] == 1) skin.area[v] = 1;
+        var bald = b0.ToBodyData();
+        Array.Copy(m.Area, skin.area, skin.area.Length);
+        check("fixture hair is left out of the body", bald.Pieces[1].Mode == PieceMode.Ignore && bald.Pieces[0].Mode == data.Pieces[0].Mode &&
+            bald.Joined().Faces(0).Length == data.Joined().Faces(0).Length - data.Faces(1).Length, "");
+
         var snap = f.Snapshot(0, "out", _ => data, origin);
         var capsules = b0.Capsules(0);
         var caps = new CapsuleBody(snap, capsules);

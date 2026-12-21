@@ -89,6 +89,23 @@ promises is in its own section under "Providers and bounds".
   keep the bone-to-region map, capsule fits and bounds, endpoints, radii, excluded triples
   and compression. Preserve bone influence order and triangle corner order for ties.
 
+## Skin and clothes as one body
+
+An arm meets the outermost layer of mesh, and outfits leave out the skin they cover (48 to 100 % of
+it from neck to ankles on 14 vanilla outfits). Neither skin nor cloth closes such a body alone.
+`BodyData.Joined()` returns the same body with everything worn and the skin as one solid, piece 0.
+Build the providers on it; masks are then `Part(actor, 0, region)`.
+
+- A piece in mode Ignore stays out. The fixture loader maps hair to Ignore: an arm may pass through it.
+- Sheets take part. Faces must be wound outward. A few that aren't only disturb the winding number
+  around them; the piece isn't checked for them and always counts as reliable.
+- The arm stops at loose cloth where it hangs, not at the body inside it.
+
+`-- outfits <folder>` checks the live points on such bodies in the rest pose, judged by the bare body
+of the same race. Of about 4,500 limbs per outfit that are inside it, 0 to 6 read clear, none
+deeper than 8 mm. Skin alone lets 40 to 99 % through. Not checked: outfits in other poses, modded
+outfits. The folder holds game meshes and stays out of the repository.
+
 ## Removing one arm from one skin
 
 Pass one integer per bone as the optional final `boneRegions` argument to `BodyData`. The
@@ -238,8 +255,9 @@ unknown, and so is any query that needs an invalid cut.
 **PointSurface** tests against samples of the skin, about `spacing` apart (default 1 cm), posed on
 every rebind with the skin's own weights. A sample inside a face stores the weighted sum of its
 corners per bone, so it lies exactly on the posed face. What it needs once per body is built in the
-rest pose and shared by all providers on that body. That takes 2 to 4 seconds for a recorded body, so
-build the first provider on a body away from the frame thread:
+rest pose and shared by all providers on that body. That takes 2 to 4 seconds for the
+skin of a recorded body and 2 to 12 for an outfit joined with it, most of it spent finding which
+spots are inside. Build the first provider on a body away from the frame thread:
 
 - Candidates are the vertices plus a grid inside faces longer than the spacing. One is dropped
   when a kept one of the same layer that faces its way lies within the spacing. Borders and
