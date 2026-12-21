@@ -1,0 +1,37 @@
+# LinkIk
+
+Arm IK for a hand that rests and slides on a body: the arm a person could make, or none.
+
+A pure C# library (`System.Numerics` only: no Dalamud, no game types), shared by the plugins that need it as a
+git submodule with a `ProjectReference`, the way LinkUi is.
+
+## What it holds
+
+- **The solver core.** Exact two-bone arm maths with the collarbone, the hand's turn on the skin and the elbow
+  solved together. Joint limits and the body are hard limits; a preference only chooses among poses that pass.
+  The pose that is checked is the pose that is returned, and it is applied once.
+- **The limit model.** One definition of a valid arm pose, used by solver, tests and callers alike.
+- **Two interfaces to the caller's skin system.** *Body clearance* (is this part of the arm clear of the body,
+  by how much, how sure) and *contact* (where is the spot now, which way does the skin face, what is next to
+  it). The library knows nothing of triangles, capsules or point clouds beyond the providers it ships.
+- **Body providers** behind the clearance interface: capsules, and rigid per-bone stand-ins built once per body.
+- **Fixtures.** A recording format (rig, mesh, weights once; bones and hand records per frame), its loader, an
+  offline reference measure against the skinned mesh, and a bench that replays recordings.
+
+## What stays in each plugin
+
+Reading the game's bones into a snapshot, writing the accepted pose back, the contact adapter over that
+plugin's skin system, the recorder that writes fixtures, and the plugin's own interaction.
+
+## Build and test
+
+```powershell
+dotnet build LinkIk/LinkIk.csproj -c Debug
+dotnet run --project LinkIk.Tests/LinkIk.Tests.csproj -c Debug
+```
+
+The suite prints one `ok` / `FAIL` line per test and ends with `all passed` or `N failed`.
+
+## Status
+
+Under construction (started 2026-12-21). Nothing here is used by a plugin yet.
