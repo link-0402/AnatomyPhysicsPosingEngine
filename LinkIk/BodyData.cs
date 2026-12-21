@@ -118,18 +118,24 @@ public sealed class BodyData {
             if (current != first || rim.Count != 0) return false;
             triangles = [.. triangles, .. fan];
         }
-        double volume6 = 0;
-        var origin = positions[triangles[0].A];
         foreach (var t in triangles) {
             var a = positions[t.A];
-            var normal = Vector3.Cross(positions[t.B] - a, positions[t.C] - a);
-            if (!(normal.LengthSquared() > 0)) return false;
-            volume6 += Vector3.Dot(a - origin, normal);
+            if (!(Vector3.Cross(positions[t.B] - a, positions[t.C] - a).LengthSquared() > 0)) return false;
         }
-        if (piece.Mode == PieceMode.Barrier) return true;
-        // A hole or an inconsistent winding cannot support a reliable solid sign.
-        return double.IsFinite(volume6) && volume6 != 0 &&
-            Edges(triangles).Values.All(edge => edge == (2, 0));
+        return piece.Mode == PieceMode.Barrier || Oriented(triangles, positions);
+    }
+
+    /// <summary>
+    /// The sign of a solid comes from its generalized winding number, so holes and edges of more than
+    /// two faces are allowed. Two faces on one edge must run it in opposite directions: a flipped patch
+    /// would pull the winding number across the inside or outside band. Vertices at one rest position
+    /// count as one, so a rendering seam cannot hide such a patch.
+    /// </summary>
+    internal static bool Oriented(Triangle[] triangles, Vector3[] positions) {
+        Dictionary<Vector3, int> first = [];
+        int One(int vertex) => first.TryAdd(positions[vertex], vertex) ? vertex : first[positions[vertex]];
+        return Edges([.. triangles.Select(t => new Triangle(One(t.A), One(t.B), One(t.C)))]).Values
+            .All(edge => edge.Count != 2 || edge.Balance == 0);
     }
 
     internal static Dictionary<(int, int), (int Count, int Balance)> Edges(Triangle[] triangles) {

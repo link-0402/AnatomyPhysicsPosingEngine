@@ -329,6 +329,7 @@ static class FixtureTests
             Console.WriteLine($"  2 cm out from vertex {vertex}: rigid {rigid.Query(ball)}; mesh {mesh.Query(ball)}; " +
                 $"capsules on piece {piece} {caps.Query(ball, others)}");
         }
-        return sum.Passed ? 0 : 1;
+        bool real = RealBody.Table(f) & RealPoints.Table(f, own: true, every: false);
+        return sum.Passed && real ? 0 : 1;
     }
 }

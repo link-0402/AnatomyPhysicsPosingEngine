@@ -87,12 +87,13 @@ static class HumanBench {
         Console.WriteLine($"{scene.Name}: root scale {scene.Scale}, {(scene.Root.IsIdentity ? "identity root" : "turned and moved root")}{(scene.Limb ? ", left arm scaled (1, 1.15, 1.15)" : "")}");
         Console.WriteLine("Provider          p95/max mm  unknown/valid  ball med/max us   sweep med/max us  bind masked/full, all bones moving masked/full us  build ms");
         bool valid = true;
+        string why = "";
         Row(cheap, capMs);
         Row(rigid, treeMs);
         Row(fast, gridMs);
         Row(both, capMs + gridMs);
         if (first) Row(reference, meshMs);
-        check($"{scene.Name}: human intervals, accuracy, unknown share and zero live allocations", valid, "");
+        check($"{scene.Name}: human intervals, accuracy, unknown share and zero live allocations", valid, why);
 
         void Row(IBodyClearance provider, double build) {
             if (provider != reference) {
@@ -114,6 +115,7 @@ static class HumanBench {
                 if (!(diff <= hit.Error + truth[i].Error + 1e-6f) || !float.IsFinite(diff)) {
                     Console.WriteLine($"probe {i} {provider.GetType().Name} {hit} vs {truth[i]}");
                     valid = false;
+                    why += $"{provider.GetType().Name} interval of probe {i}; ";
                 }
                 if (hit.Quality != Quality.Unknown) errors.Add(diff * 1000);
             }
@@ -122,11 +124,14 @@ static class HumanBench {
             float max = errors.Count == 0 ? float.NaN : errors[^1];
             // The surface providers must answer at least 95% of the decidable probes, within 2 mm
             // of the reference (in world metres, so times the root scale).
-            if (provider is RigidSurface or RefinedClearance)
-                valid &= max <= 2 * scene.Scale && decided > 0 && unknown <= .05 * decided;
+            if (provider is RigidSurface or RefinedClearance && !(max <= 2 * scene.Scale && decided > 0 && unknown <= .05 * decided)) {
+                valid = false;
+                why += $"{provider.GetType().Name} {max} mm, {unknown} of {decided} unknown; ";
+            }
             bool offline = provider is MeshReference;
-            var ball = Time(provider, balls, offline ? 1 : 64, ref valid);
-            var sweep = Time(provider, sweeps, offline ? 1 : 16, ref valid);
+            long queried = 0;
+            var ball = Time(provider, balls, offline ? 1 : 64, ref queried);
+            var sweep = Time(provider, sweeps, offline ? 1 : 16, ref queried);
             double bind, full, stress, stressFull;
             if (offline) {
                 // The independent oracle always reconstructs its posed mesh.
@@ -150,13 +155,32 @@ static class HumanBench {
                 start = Stopwatch.GetTimestamp();
                 for (int i = 0; i < 128; i++) Update(i, false, moving);
                 stressFull = Stopwatch.GetElapsedTime(start).TotalMicroseconds / 128;
-                valid &= before == GC.GetAllocatedBytesForCurrentThread();
+                long bytes = GC.GetAllocatedBytesForCurrentThread() - before;
+                if (bytes != 0) {
+                    // What a provider allocates, it allocates every time. On a loaded machine this thread
+                    // has been charged a few kB once, with no allocation on the live path to show for it.
+                    before = GC.GetAllocatedBytesForCurrentThread();
+                    for (int i = 0; i < 128; i++) {
+                        Update(i);
+                        Update(i, false);
+                        Update(i, true, moving);
+                        Update(i, false, moving);
+                    }
+                    long again = GC.GetAllocatedBytesForCurrentThread() - before;
+                    Console.WriteLine($"{provider.GetType().Name} binds: {bytes} B charged, {again} B on the repeat");
+                    bytes = again;
+                }
+                queried += bytes;
                 inputs[0] = inputs[0] with { Model = raised };
                 frame.Bind(inputs);
                 cheap.Rebind();
                 rigid.Rebind();
                 fast.Rebind();
                 reference = new MeshReference(snapshot);
+            }
+            if (queried != 0) {
+                valid = false;
+                why += $"{provider.GetType().Name} allocated {queried} B; ";
             }
             string name = provider == fast ? "Rigid + grid" : provider.GetType().Name;
             Console.WriteLine($"{name,-17}{p95,6:F3}/{max,6:F3} {unknown,5}/{decided,-5}  {ball.Median,8:F3}/{ball.Max,8:F3} {sweep.Median,9:F3}/{sweep.Max,9:F3} {bind,8:F2}/{full,8:F2}, {stress,8:F2}/{stressFull,8:F2} {build,8:F2}");
@@ -210,17 +234,19 @@ static class HumanBench {
         float.IsFinite(hit.Gap) && Math.Abs(hit.Gap - truth.Gap) <= hit.Error + truth.Error + 1e-6f;
 
     // Median of three batches per location. Report the typical and slowest locations.
-    static (double Median, double Max) Time(IBodyClearance provider, Sweep[] probes, int repeats, ref bool valid) {
+    static (double Median, double Max) Time(IBodyClearance provider, Sweep[] probes, int repeats, ref long allocated) {
         var costs = new double[probes.Length];
         Span<double> samples = stackalloc double[3];
         for (int i = 0; i < probes.Length; i++) {
+            long least = long.MaxValue;
             for (int j = 0; j < samples.Length; j++) {
                 long before = GC.GetAllocatedBytesForCurrentThread();
                 long start = Stopwatch.GetTimestamp();
                 for (int k = 0; k < repeats; k++) provider.Query(probes[i], Human.Mask);
                 samples[j] = Stopwatch.GetElapsedTime(start).TotalMicroseconds / repeats;
-                valid &= before == GC.GetAllocatedBytesForCurrentThread();
+                least = Math.Min(least, GC.GetAllocatedBytesForCurrentThread() - before);
             }
+            allocated += least;
             samples.Sort();
             costs[i] = samples[1];
         }

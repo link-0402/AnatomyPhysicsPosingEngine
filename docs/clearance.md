@@ -45,11 +45,26 @@ normal or attachment implied by this result. With allowed press-in c ≥ 0, the 
 | Unavailable | Incomplete scene or coverage, invalid query or no eligible obstacle |
 
 Only ProvenClear permits acceptance. Unknown can have a useful estimate, even with infinite
-error. Ignore the numeric fields of unavailable results and the part of any nonfinite gap.
+error. Near a hole in an open skin (see "Which side is occupied") the side of a point is
+ambiguous: that piece's signed distance then lies anywhere in [−d, +d] for its distance d,
+and the answer carries that interval. Another piece that proves the query inside still makes it
+ProvenInside; an ambiguous piece can never make it ProvenClear. Ignore the numeric fields of unavailable results and the part of any nonfinite gap.
 Quality is relative to c. Positive compression can accept a negative gap. An exact touch
 with nonzero error can be unknown. This test covers a single frozen scene, not motion between
 frames. On one scene with a fixed mask the true ball gap changes by at most the centre motion
 plus the radius change. Allow both reported errors when comparing estimates.
+
+## Which provider
+
+| Provider | Use |
+| --- | --- |
+| PointSurface | The live test of a limb. Fast, few undecided answers. Its error is a measured allowance, **not a proven bound**. |
+| RigidSurface | Proven intervals. Live only where a millisecond per body is affordable. PointSurface is built with it. |
+| CapsuleBody, RefinedClearance | A cheap proven cull in front of RigidSurface. |
+| MeshReference | The offline truth, by brute force. |
+
+Everything below about proofs and bounds describes the other providers. What `PointSurface`
+promises is in its own section under "Providers and bounds".
 
 ## Building the scene
 
@@ -104,12 +119,21 @@ same reason.
 A piece with more than 64 regions is unknown unless every one of its regions is excluded.
 
 Each pair of neighbouring regions has one cut, capped once. Its loops must be simple: every
-vertex on that pair's rim needs exactly two rim edges of that pair. Each loop is projected
-along its strongest area axis and its ears are clipped in the rest pose, preferring the shortest
-valid diagonal and breaking ties by original vertex index. Orientation tests sort the three
+vertex on that pair's rim needs exactly two rim edges of that pair. Each loop is projected, in
+double, onto the plane across its area vector, where it shows its largest area; if that
+projection is not simple, along its strongest area axis instead. A loop gets a cap only when one
+of these projections is simple: then its ears are clipped in the rest pose, preferring the
+shortest valid diagonal and breaking ties by original vertex index. A simple projection in any
+plane gives a disk that cannot cross itself. (A shoulder loop that folds a few millimetres under
+the armpit can cross itself seen along an axis and still be simple across its area vector.) Orientation tests sort the three
 corners by index before evaluating, so the same corners always give exactly opposite turns in
 the opposite order. The cap triangles reuse the original skin indices, so their vertices keep
 the shoulder blend and cannot pull away from the boundary. The lower region ID owns the cap.
+
+A cut edge is an edge of exactly two faces in two regions. A hole in an open skin is not on any
+cut, so a cut that runs into a hole is an open path and invalid. An edge of three or more faces
+whose faces lie in more than one region makes every pair of those regions invalid. The holes of
+the regions in play stay holes of the boundary in play.
 
 Validity is per pair. A branched, crossing, collapsed or untriangulable cut only matters when
 exactly one of its two regions is excluded; then the query is unknown. With both sides in play
@@ -153,23 +177,35 @@ poses. A nearby garment cannot change the sign of a torso.
 
 | Mode | Geometry used for clearance |
 | --- | --- |
-| Closed | A consistently wound watertight solid. Either global orientation works. |
+| Closed | A consistently wound skin, open or closed, signed by its winding number. Either global orientation works. |
 | Ignore | The sheet contributes nothing. |
 | Barrier | A two-sided sheet of zero thickness. Crossing it with a positive radius gives a negative gap. |
 | BodySurface | Close a single boundary loop with triangles to the supplied skinned BackVertex behind the sheet. Include the sides and back in distance tests. |
 
-An open patch alone gives no reliable depth behind it. Use BodySurface only when the caller
+The side of a point comes from the generalized winding number w of the piece's boundary: the
+sum of its faces' oriented solid angles over 4π. A point is inside when |w| ≥ 0.75, outside when
+|w| ≤ 0.25 and ambiguous in between. On a closed skin w is exactly an integer, so nothing is
+ambiguous and overlapping closed shells (w = 2) count as inside. A recorded body skin is not
+closed where other models join it (neck, wrists, toes, crotch) and has edges of more than two
+faces. Such a skin is still Closed: holes and edges of more faces are allowed. Faces must be
+nondegenerate, and two faces sharing an edge must run it in opposite directions, with vertices at
+one rest position counted as one so that a rendering seam hides nothing; an edge two
+faces run the same way (a flipped patch, which could pull w across a band edge) makes the piece
+unreliable as Closed, and the fixture loader maps such a piece to Barrier. There is no
+signed-volume test. What open skin costs: answers are ambiguous within roughly a hole's size
+of the hole, where w passes from 0 to 1 continuously.
+
+An open patch alone gives little reliable depth behind it. Use BodySurface only when the caller
 can supply a valid backing point and the resulting fan is the intended occupied volume. A
 missing backing vertex, branched or multiple rims, holes remaining after closure, inconsistent
-edge orientations, degenerate faces or zero signed rest volume make the solid unreliable.
-Every solid edge must occur twice in opposite directions. A barrier needs nondegenerate faces
-but no closure. An unmasked unreliable piece prevents a mesh clearance proof.
+edge orientations or degenerate faces make the backed solid unreliable. A barrier needs
+nondegenerate faces but no closure. An unmasked unreliable piece prevents a mesh clearance proof.
 
 The input contract assumes simple solid boundaries that remain valid when posed. There is no
 general self-intersection or manifold repair. The live rebind checks the faces of groups it skins
-vertex by vertex for collapse, and the remaining signed volume only when every skin group was
-skinned that way; groups on the fast path rely on the fold bound above. The offline measure
-also checks posed volume. The caller must invalidate poses with known folds, coincident layers or
+vertex by vertex for collapse; groups on the fast path rely on the fold bound above. The offline
+measure checks every posed face for collapse. Neither checks a posed volume, which means nothing
+for an open skin. The caller must invalidate poses with known folds, coincident layers or
 other failures of the solid assumption. The 2 µm floating-point allowances in the live providers
 assume well-conditioned actor-scale inputs near the origin. They are engineering margins, not
 formal bounds for arbitrary matrices or coordinate magnitudes. The inside test's box slack does
@@ -199,6 +235,68 @@ their minimum. Because a piece's regions form one union, a centre that may lie i
 while another region of the same piece comes nearer than that depth has no lower bound and is
 unknown, and so is any query that needs an invalid cut.
 
+**PointSurface** tests against samples of the skin, about `spacing` apart (default 1 cm), posed on
+every rebind with the skin's own weights. A sample inside a face stores the weighted sum of its
+corners per bone, so it lies exactly on the posed face. What it needs once per body is built in the
+rest pose and shared by all providers on that body. That takes 2 to 4 seconds for a recorded body, so
+build the first provider on a body away from the frame thread:
+
+- Candidates are the vertices plus a grid inside faces longer than the spacing. One is dropped
+  when a kept one of the same layer that faces its way lies within the spacing. Borders and
+  creases sharper than 45 degrees are sampled first and twice as close: beside a rim the nearest
+  skin is the rim itself.
+- The winding number 2 mm to either side of a candidate says which way is out. A sample with
+  body on both sides, of its own piece or another solid of its layer, tells no side and counts as
+  a sheet: another pose, or a mask that excludes the solid over it, can lay it bare.
+- Each sample keeps how far the body reaches behind it, up to ten spacings.
+- Guard balls together hold about every spot deeper than 1.5 spacings. A spot belongs to the region
+  of its nearest skin, and a ball reaches at most 1.5 spacings past its own region.
+
+A sweep is one pass over the samples near it, without steps along the axis, so tapering costs
+nothing extra. The distance to a sample is taken along its normal while the sample is within its
+cover, the spacing times the local scale, of the nearest spot. A point is inside when it lies
+behind the nearest sample, no deeper than the body reaches there, or in a guard ball. A sweep's
+side is tested at both ends and the middle, and every centimetre when its axis comes within 4 mm
+of the skin or one of the three is inside.
+
+Answers differ from the other providers' in four ways:
+
+- **The error is the constructor's `allowance`** (default 2 mm), plus half a step for a sweep whose
+  axis is inside. ProvenClear means clear by more than the allowance.
+- Gaps are measured up to `Range` (default 5 cm). A gap past it is reported as the range, a lower
+  bound with no part.
+- A sweep proven inside ends the search, so its gap may be shallower than the truth. To measure a
+  depth, up to the range, ask with a compression of a metre.
+- With a region excluded there are no caps. The first centimetres of an excluded limb still read
+  as inside, about 6 cm of the upper arm on the recorded body. Leave that stretch out of the test.
+
+Measured against MeshReference on the first and last frame of recordings of one character standing
+with folded arms: two recordings for its own skin, one for every piece.
+
+| | Own skin (9 pieces, 27,000 triangles) | Every piece (85 pieces, 69,000 triangles) |
+| --- | --- | --- |
+| Limbs of 25 cm at the skin | 1,592 | 396 |
+| of them falsely clear / falsely inside | 0 / 0 | 0 / 0 |
+| undecided | 5 % | 5 % |
+| reads too clear, at most | 0.5 mm | 0.5 mm |
+| reads too near, 95 % / at most | 2.2 mm / 3.6 mm | 3.6 mm / 7.3 mm |
+| Limbs of 8 and 25 cm sunk 3 to 12 cm | 160,000, none falsely clear | 40,000, none falsely clear |
+| Single points on the wrong side by over 5 mm | 0.2 to 0.5 %, up to 34 mm | 0.8 %, up to 34 mm |
+| Rebind, reaching arm and shins excluded | about 200 µs | about 630 µs |
+| Sweep of 25 cm, 4 mm off the skin, median / 90 % | 3 to 7 µs / 14 µs | 2 µs / 16 µs |
+
+Times are from a Release run, one thread. The exact provider needs about 1,060 µs a bind and 190 µs
+a sweep on every piece of the same recording.
+
+A single point is judged less surely than a limb. A **ball** of a radius under about 3 cm whose centre
+is deep inside can read as outside where skin presses on skin or near a hole. Use this provider
+for limbs, and RigidSurface or the reference for single points. The cover follows root and bone
+scales, but the allowance was measured at 1 cm on a body of normal size: measure it again for
+another spacing or a much larger body.
+
+`-- points <folder>` repeats the measurement on a recording; `own` or `every` after it picks one body.
+`-- fixture <folder>` includes the own skin.
+
 **RigidSurface** keeps one obstacle per actor and piece. Its faces fall into groups by region,
 ride bone and the set of bones on their corners, each split spatially into chunks of at most
 256 faces, and each cap is one group. A group lives in its ride bone's rest frame with its own
@@ -212,16 +310,31 @@ the ride bone is not a similarity (a non-uniform bone or root scale), or the ble
 the identity could reach one, where it might fold, the group is skinned vertex by vertex in world
 metres and its faces checked for collapse, the slow path. The fold bound uses the exact norm of a scaled
 rotation minus the identity and the smaller of the per-bone sum and the largest total other
-weight on any vertex. A nearest-first search measures triangle distance. Signed positive-Z ray
-crossings with half-open edges decide containment, with every group skinning its crossing
-vertices identically in world metres so that the surface stays watertight across groups.
+weight on any vertex. A nearest-first search measures triangle distance.
+
+The winding number is computed exactly, not estimated. At build the piece's boundary chain is
+found: per region, the edges its faces leave uncancelled, after merging vertices with the same
+rest position and weights (so rendering seams cancel); cut edges are left to the caps. It falls
+into connected rims. At bind each rim's points are skinned exactly as the faces' crossing
+vertices are, and a cone from the rim's centroid over its edges closes the faces into a closed
+chain. Signed positive-Z ray crossings with half-open edges count that chain's winding number
+exactly, with every group skinning its crossing vertices identically in world metres; the cones'
+own solid angle is then subtracted. Near a rim that solid angle is summed exactly in double;
+far from it the cone's dipole term is used with the remainder bound 2 a r / (4π (R − r)³), for
+cone area a and radius r at distance R, taken only below 0.001 per rim. The side is decided only
+when the winding number with its summed bound lies on one side of a band edge. A centre on or
+within rounding of a cone triangle retries with the apex lifted off it, and is ambiguous if
+that fails too. A closed skin has no rims, so it costs a ray cast as before. Outside a piece's
+box only the cones count, so a far piece is skipped when its cones bound |w| below 0.25.
 Cost grows when many bones move independently or grown boxes overlap; the slowest queries
 are points inside the trunk beside an excluded arm, where the test against the original skin
 casts its ray through the arm's blended shoulder groups.
 
 **Optional grid** uses pairs of signed distance samples on opposite sides of the rest
 surface of each region's closed solid, its caps included, in its principal bone's frame. It
-runs on solid regions with at least 1,000 faces and a bounded grid size. Each
+runs on solid regions with at least 1,000 faces and a bounded grid size, and only on pieces
+whose skin is closed: on an open skin the winding number varies off the surface, so an empty
+sample ball no longer keeps its side. Each
 12 mm cell stores a candidate pair. For a point p, an outside sample at a gives the lower
 bound d(a) − |p − a|. An inside sample at b gives the upper bound d(b) + |p − b|.
 The grid accepts the midpoint only when the half-width including roundoff is below 2 mm
@@ -238,7 +351,11 @@ cell plus distributing the pairs to nearby cells. This can take more than 100 ms
 upper bound g on the minimum gap. For a positive reduced radius, try to separate the entire
 segment with radii shifted by g − 3.9 mm from every eligible triangle. Check separating
 directions against both end balls and the box or triangle. The hull then stays outside
-because it starts outside and never crosses a face. Success bounds the minimum between
+because it starts outside and never crosses a face, provided no open rim can wind its centres in
+on the way: off the faces, |∇w| is at most the sum over rim edges of weight · length / (4π d²)
+(Biot–Savart over the boundary), so the change of w along the centre segment is bounded by its
+length times that sum, and it must stay below the start's margin (0.25 minus the distance of w
+to the nearest integer); across a face w jumps by an integer, where the distance is zero. Success bounds the minimum between
 g − 3.9 mm and g, so the estimate carries 1.95 mm plus roundoff. The fast answer is used only
 when that interval decides the threshold and the start is not in a clipped cap excursion. Otherwise
 the sweep falls through to signed subdivision, which includes sweeps starting deep inside. If
@@ -251,7 +368,11 @@ only the larger is needed. Otherwise a step can lose at most L/N and the nearest
 at most half a step away. The returned error adds L/(2N) to the largest ball error. Over k steps
 the endpoint estimates a and b give a lower bound (a + b − kL/N)/2 minus the ball error, by
 averaging the two endpoint bounds. Bisection skips intervals that cannot lower the current
-estimate by more than half a step after accounting for that common error.
+estimate by more than half a step after accounting for that common error. Those bounds need the
+signed distance to be 1-Lipschitz between samples, which holds when the side holds: on an open
+skin each skipped interval and each final step must pass the same winding drift test as the
+tapered fast path, or it is bisected further; a final step that fails makes the sweep Unknown
+with infinite error.
 
 **RefinedClearance** requires the identical snapshot object for both providers. Only a proven
 clear within `maxCullError` (default 5 mm) ends the cheap test. A wider interval can be safe
@@ -260,10 +381,15 @@ All other cases use the finer answer with its own error, including any unknown o
 result. A capsule alone never rejects a candidate through this composition.
 
 **MeshReference** independently skins all vertices, evaluates double-precision triangle
-distances by closest feature and sums oriented solid angles for generalized winding. Absolute
-winding below 0.25 is outside, above 0.75 inside. Intermediate values are ambiguous. A point on
-a triangle has zero distance. For a segment, recursive subdivision bounds the unsampled minimum
-using the intersection of the two endpoint distance bounds with linear radius change. The
+distances by closest feature and sums oriented solid angles for generalized winding over every
+face. Absolute winding at most 0.25 is outside, at least 0.75 inside. Intermediate values are
+ambiguous and give the interval [−d, +d]. A point on a triangle has zero distance. For a
+segment, recursive subdivision bounds the unsampled minimum using the intersection of the two
+endpoint distance bounds with linear radius change. On an open skin that bound uses the sampled
+signed values only where the side holds between the samples by the drift test above, computed
+brute force over the posed boundary edges (coincident points merged); elsewhere it uses the
+negated distances, which are 1-Lipschitz too. A far open piece is skipped only when its area
+over 4π times the squared box distance bounds |w| below 0.2. The
 returned gap is the best sample within the requested tolerance (default 10 µm) plus a reported
 float conversion allowance. One million subdivisions per region is the ceiling. Exhaustion
 returns unknown. Skinning uses System.Numerics float matrices. The reference measures that

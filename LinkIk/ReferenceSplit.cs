@@ -24,31 +24,48 @@ internal static class ReferenceSplit {
         var split = new Split(groups.Select(g => g.Key).ToArray(), groups.Select(g => g.ToList()).ToArray(), []);
         if (groups.Length < 2 || body.Pieces[piece].Mode == PieceMode.Barrier || !body.Reliable(piece)) return split;
 
-        // Which region owns each directed edge. A cut edge has its twin in another region.
-        Dictionary<(int From, int To), int> side = [];
+        // Every use of each undirected edge: the region of the face and the direction it runs. Two uses
+        // in two regions make a cut edge; one use is a hole in the skin; three or more uses across
+        // regions leave no well-defined cut, so every pair of those regions is invalid.
+        Dictionary<(int, int), List<(int Region, int From, int To)>> uses = [];
         for (int r = 0; r < groups.Length; r++)
             foreach (var t in split.Faces[r]) {
-                side[(t.A, t.B)] = r;
-                side[(t.B, t.C)] = r;
-                side[(t.C, t.A)] = r;
+                Use(r, t.A, t.B);
+                Use(r, t.B, t.C);
+                Use(r, t.C, t.A);
             }
         Dictionary<int, int> degree = [];
         SortedDictionary<(int, int), Dictionary<int, int>> next = [];
-        foreach (var ((from, to), r) in side) {
-            int other = side[(to, from)];
-            if (other <= r) continue;
-            degree[from] = degree.GetValueOrDefault(from) + 1;
-            degree[to] = degree.GetValueOrDefault(to) + 1;
-            if (!next.TryGetValue((r, other), out var successor)) next.Add((r, other), successor = []);
+        SortedSet<(int, int)> invalid = [];
+        foreach (var list in uses.Values) {
+            if (list.Count > 2) {
+                foreach (var a in list)
+                    foreach (var b in list)
+                        if (a.Region < b.Region) invalid.Add((a.Region, b.Region));
+                continue;
+            }
+            if (list.Count != 2 || list[0].Region == list[1].Region) continue;
+            var (own, other) = list[0].Region < list[1].Region ? (list[0], list[1]) : (list[1], list[0]);
+            degree[own.From] = degree.GetValueOrDefault(own.From) + 1;
+            degree[own.To] = degree.GetValueOrDefault(own.To) + 1;
+            if (!next.TryGetValue((own.Region, other.Region), out var successor))
+                next.Add((own.Region, other.Region), successor = []);
             // The owner's rim runs against its own boundary edges.
-            successor[to] = from;
+            successor[own.To] = own.From;
         }
-        foreach (var ((owner, neighbour), successor) in next) {
+        foreach (var (owner, neighbour) in next.Keys.Union(invalid).Order()) {
             var cap = new List<Triangle>();
-            bool valid = successor.Keys.All(v => degree[v] == 2) && Loops(body, successor, cap);
+            bool valid = !invalid.Contains((owner, neighbour)) && next.TryGetValue((owner, neighbour), out var successor) &&
+                successor.Keys.All(v => degree[v] == 2) && Loops(body, successor, cap);
             split.Cuts.Add(new(owner, neighbour, cap, valid));
         }
         return split;
+
+        void Use(int region, int from, int to) {
+            var key = (Math.Min(from, to), Math.Max(from, to));
+            if (!uses.TryGetValue(key, out var list)) uses.Add(key, list = []);
+            list.Add((region, from, to));
+        }
     }
 
     static bool Loops(BodyData body, Dictionary<int, int> successor, List<Triangle> cap) {
@@ -106,6 +123,33 @@ internal static class ReferenceSplit {
             }
             twiceArea[axis] = sum;
         }
+        // First the plane normal to the area vector: in it the loop's projected area is largest.
+        // Then the coordinate plane that drops the largest component.
+        double size = Math.Sqrt(twiceArea[0] * twiceArea[0] + twiceArea[1] * twiceArea[1] + twiceArea[2] * twiceArea[2]);
+        if (!(size > 0) || double.IsInfinity(size)) return false;
+        Span<double> n = [twiceArea[0] / size, twiceArea[1] / size, twiceArea[2] / size];
+        int weakest = 0;
+        for (int j = 1; j < 3; j++)
+            if (Math.Abs(n[j]) < Math.Abs(n[weakest])) weakest = j;
+        // e = n x unit(weakest), g = n x e; then e x g = n, so the loop runs counterclockwise in (e, g).
+        Span<double> e = [0, 0, 0];
+        int k1 = (weakest + 1) % 3, k2 = (weakest + 2) % 3;
+        e[k1] = n[k2];
+        e[k2] = -n[k1];
+        double el = Math.Sqrt(e[k1] * e[k1] + e[k2] * e[k2]);
+        e[k1] /= el;
+        e[k2] /= el;
+        Span<double> g = [n[1] * e[2] - n[2] * e[1], n[2] * e[0] - n[0] * e[2], n[0] * e[1] - n[1] * e[0]];
+        var plane = new List<Corner>();
+        foreach (int i in loop) {
+            var p = body.Positions[i];
+            plane.Add(new(i, p.X * e[0] + p.Y * e[1] + (double)p.Z * e[2], p.X * g[0] + p.Y * g[1] + (double)p.Z * g[2]));
+        }
+        var made = new List<Triangle>();
+        if (Clip(plane, made)) {
+            triangles.AddRange(made);
+            return true;
+        }
         int drop = 0;
         for (int j = 1; j < 3; j++)
             if (Math.Abs(twiceArea[j]) > Math.Abs(twiceArea[drop])) drop = j;
@@ -116,7 +160,14 @@ internal static class ReferenceSplit {
             var p = body.Positions[i];
             polygon.Add(new(i, p[(drop + 1) % 3], sign * p[(drop + 2) % 3]));
         }
+        made.Clear();
+        if (!Clip(polygon, made)) return false;
+        triangles.AddRange(made);
+        return true;
+    }
 
+    // Ear clipping of a counterclockwise projected loop, refused unless the projection is simple.
+    static bool Clip(List<Corner> polygon, List<Triangle> triangles) {
         for (int i = 0; i < polygon.Count; i++) {
             int next = (i + 1) % polygon.Count;
             if (polygon[i].Distance2(polygon[next]) == 0) return false;

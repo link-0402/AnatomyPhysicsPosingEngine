@@ -13,6 +13,45 @@ static class Synthetic
     public static (BodySnapshot Snapshot, Capsule[] Capsules) Pill() => RoundBody(half: .15f);
     public static (BodySnapshot Snapshot, Capsule[] Capsules) Bent() => RoundBody(half: .15f, bent: true);
 
+    /// <summary>Closed globes, one piece each, wound outward, each riding its own bone.</summary>
+    public static BodyData Globes(params (Vector3 At, Vector3 Size)[] globes)
+    {
+        const int rings = 23, sides = 48;
+        var vertices = new List<Vector3>();
+        var weights = new List<Influence[]>();
+        var groups = new List<Triangle[]>();
+        for (int g = 0; g < globes.Length; g++)
+        {
+            var (at, size) = globes[g];
+            int low = vertices.Count, first = low + 1, top = first + rings * sides;
+            vertices.Add(at - size * Vector3.UnitY);
+            for (int i = 1; i <= rings; i++)
+                for (int j = 0; j < sides; j++)
+                {
+                    var (sin, cos) = MathF.SinCos(j * MathF.Tau / sides);
+                    var (up, out_) = MathF.SinCos(i * MathF.PI / (rings + 1) - MathF.PI / 2);
+                    vertices.Add(at + size * new Vector3(out_ * cos, up, out_ * sin));
+                }
+            vertices.Add(at + size * Vector3.UnitY);
+            var faces = new List<Triangle>();
+            for (int j = 0; j < sides; j++)
+            {
+                int n = (j + 1) % sides;
+                faces.Add(new(low, first + j, first + n));
+                faces.Add(new(top - sides + j, top, top - sides + n));
+                for (int a = first; a < top - sides; a += sides)
+                {
+                    faces.Add(new(a + j, a + sides + j, a + n));
+                    faces.Add(new(a + sides + j, a + sides + n, a + n));
+                }
+            }
+            groups.Add(faces.ToArray());
+            while (weights.Count < vertices.Count) weights.Add([new(g, 1)]);
+        }
+        return new BodyData([.. globes.Select((_, g) => new Bone($"globe{g}", -1, Identity))], vertices.ToArray(), weights.ToArray(),
+            [.. globes.Select((_, g) => new Piece($"globe{g}"))], groups.ToArray());
+    }
+
     static (BodySnapshot, Capsule[]) RoundBody(float half = 0, bool bent = false, Vector3? scale = null,
         bool pair = false, PieceMode? sheet = null)
     {

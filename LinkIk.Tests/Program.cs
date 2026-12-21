@@ -19,8 +19,20 @@ if (args.Contains("round3")) {
     return failed;
 }
 
+if (args.Contains("open")) {
+    OpenSurface.Run(Check);
+    Console.WriteLine(failed == 0 ? "all passed" : $"{failed} failed");
+    return failed;
+}
+
 if (args.Contains("round4")) {
     RoundFour.Run(Check);
+    Console.WriteLine(failed == 0 ? "all passed" : $"{failed} failed");
+    return failed;
+}
+
+if (args.Contains("pointtests")) {
+    PointTests.Run(Check);
     Console.WriteLine(failed == 0 ? "all passed" : $"{failed} failed");
     return failed;
 }
@@ -28,6 +40,12 @@ if (args.Contains("round4")) {
 // "fixture <folder>" describes a recording and checks its checksum; "fixtures" runs only the loader's tests.
 if (args.Length >= 2 && args[0] == "fixture")
     return FixtureTests.Describe(args[1]);
+
+// "points <folder>" measures the live points on a recording; "own" or "every" after it picks one body.
+if (args.Length >= 2 && args[0] == "points") {
+    using var recording = LinkIk.Fixtures.Fixture.Load(args[1]);
+    return RealPoints.Table(recording, !args.Contains("every"), !args.Contains("own")) ? 0 : 1;
+}
 
 // "fixture-write <new folder>" writes the loader tests' recording, to try "fixture" on.
 if (args.Length >= 2 && args[0] == "fixture-write") {
@@ -166,16 +184,27 @@ Check("collapsed blend cannot certify clearance", new RigidSurface(collapsed).Qu
 var tetra = new BodyData(mixed.Bones.ToArray(), [default, x, y, Vector3.One],
     Enumerable.Range(0, 4).Select(_ => mixed.Weights(0).ToArray()).ToArray(),
     [new("tetrahedron")], [[new(0, 2, 1), new(0, 1, 3), new(1, 2, 3), new(2, 0, 3)]]);
+// The signed-volume test is gone: a tetrahedron posed flat winds zero times off its plane and
+// measures like a sheet, both layers of it.
 var flat = new BodySnapshot(new BodyPose(1, tetra, [identity, Matrix4x4.CreateScale(1, 1, -1)], Vector3.One, identity));
-Check("zero volume is unknown even with four nondegenerate faces", tetra.Reliable(0) &&
-    new RigidSurface(flat).Query(outer).Quality == Quality.Unknown &&
-    new MeshReference(flat).Query(outer).Quality == Quality.Unknown);
+var above = Sweep.Ball(new(.12f, .1f, .05f));
+foreach (IBodyClearance provider in new IBodyClearance[] { new RigidSurface(flat), new MeshReference(flat) })
+    Check($"{provider.GetType().Name} flat tetrahedron is a double sheet", tetra.Reliable(0) &&
+        provider.Query(outer) is { Quality: Quality.ProvenInside } on && Near(on.Gap, -.01f) &&
+        provider.Query(above) is { Quality: Quality.ProvenClear } off && Near(off.Gap, .05f),
+        $"{provider.Query(outer)} / {provider.Query(above)}");
 
+// One triangle labelled closed is an open skin: decided far away, ambiguous right over it.
 var broken = new BodyData([new("bone", -1, identity)], [default, x, y],
     [[new(0, 1)], [new(0, 1)], [new(0, 1)]], [new("hole")], [[new(0, 1, 2)]]);
 var hole = new BodySnapshot(new BodyPose(1, broken, [identity], Vector3.One, identity));
-Check("open mesh labelled closed is unknown", new RigidSurface(hole).Query(outer).Quality == Quality.Unknown &&
-    new MeshReference(hole).Query(outer).Quality == Quality.Unknown);
+foreach (IBodyClearance provider in new IBodyClearance[] { new RigidSurface(hole), new MeshReference(hole) }) {
+    var far = provider.Query(Sweep.Ball(new(.25f, .25f, 2)));
+    var over = provider.Query(Sweep.Ball(new(.25f, .25f, .01f)));
+    Check($"{provider.GetType().Name} open mesh labelled closed answers by winding number", broken.Reliable(0) &&
+        far.Quality == Quality.ProvenClear && Near(far.Gap, 2, 1e-4f) && over.Quality == Quality.Unknown &&
+        over.Gap - over.Error <= -.0099f && over.Gap + over.Error >= .0099f, $"{far} / {over}");
+}
 var missing = new BodySnapshot(new BodyPose(1, body, [], Vector3.One, identity));
 Check("missing pose is unavailable", new CapsuleBody(missing, fitted).Query(origin).Quality == Quality.Unavailable &&
     new RigidSurface(missing).Query(origin).Quality == Quality.Unavailable &&
@@ -200,6 +229,8 @@ Check("queries allocate nothing and intervals cover the reference", Bench.Run())
 RegionTests.Run(Check);
 RoundThree.Run(Check);
 RoundFour.Run(Check);
+OpenSurface.Run(Check);
+PointTests.Run(Check);
 FixtureTests.Run(Check);
 HumanBench.Run(Check);
 

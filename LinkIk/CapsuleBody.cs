@@ -170,7 +170,7 @@ public sealed class CapsuleBody : SampledClearance {
     }
 
     // Least and largest singular values of the linear part, from the eigenvalues of its Gram matrix.
-    static (float Low, float High) Stretch(in Matrix4x4 m) {
+    internal static (float Low, float High) Stretch(in Matrix4x4 m) {
         double a = (double)m.M11 * m.M11 + (double)m.M12 * m.M12 + (double)m.M13 * m.M13;
         double d = (double)m.M21 * m.M21 + (double)m.M22 * m.M22 + (double)m.M23 * m.M23;
         double f = (double)m.M31 * m.M31 + (double)m.M32 * m.M32 + (double)m.M33 * m.M33;

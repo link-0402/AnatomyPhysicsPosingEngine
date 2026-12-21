@@ -14,7 +14,8 @@ git submodule with a `ProjectReference`, the way LinkUi is.
 - **Two interfaces to the caller's skin system.** *Body clearance* (is this part of the arm clear of the body,
   by how much, how sure) and *contact* (where is the spot now, which way does the skin face, what is next to
   it). The library knows nothing of triangles, capsules or point clouds beyond the providers it ships.
-- **Body providers** behind the clearance interface: capsules, and rigid per-bone stand-ins built once per body.
+- **Body providers** behind the clearance interface: points on the skin posed with its own weights (the live
+  test), a surface with proven bounds, and capsules. See [docs/clearance.md](docs/clearance.md).
 - **Fixtures.** A recording format (rig, mesh, weights once; bones and hand records per frame), its loader, an
   offline reference measure against the skinned mesh, and a bench that replays recordings.
 

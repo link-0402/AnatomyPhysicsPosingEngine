@@ -26,7 +26,46 @@ public sealed partial class RigidSurface : SampledClearance {
                 built.Add(new(pose, piece, Layouts.GetValue(split, s => new Layout(body, piece, s)), useGrid));
             }
         obstacles = built.ToArray();
+        open = obstacles.Any(o => o.Open);
         Rebind();
+    }
+
+    // Some piece in play has an open skin, whose sign must be carried along sweeps.
+    readonly bool open;
+
+    /// <summary>The winding number of one piece's boundary in play, or of its whole skin, at p and
+    /// its error bound. NaN for a piece this provider holds no surface of.</summary>
+    internal float WindingAt(int actor, int piece, Vector3 p, ReadOnlySpan<Part> exclude, bool skin, out float bound) {
+        bound = float.NaN;
+        foreach (var obstacle in obstacles)
+            if (obstacle.Is(actor, piece)) return obstacle.WindingAt(p, obstacle.Excluded(exclude), skin, out bound);
+        return float.NaN;
+    }
+
+    /// <summary>The signed distance to one piece alone, its regions in play as one solid. NaN when
+    /// the piece is not held, not reliable, or the sign at p is ambiguous.</summary>
+    internal float SignedAt(int actor, int piece, Vector3 p, ReadOnlySpan<Part> exclude) {
+        foreach (var obstacle in obstacles) {
+            if (!obstacle.Is(actor, piece)) continue;
+            if (obstacle.Prepare(exclude, out ulong mask) != Readiness.Ready) return float.NaN;
+            float distance = obstacle.Distance(p, mask, 0, false, out float error, out _, out _);
+            return error > .0001f ? float.NaN : distance;
+        }
+        return float.NaN;
+    }
+
+    /// <summary>Test aid: the uncancelled edges of a piece's crossing chain, and its winding number
+    /// counted without pruning.</summary>
+    internal int OpenEdges(int actor, int piece, ReadOnlySpan<Part> exclude, bool skin) {
+        foreach (var obstacle in obstacles)
+            if (obstacle.Is(actor, piece)) return obstacle.OpenEdges(obstacle.Excluded(exclude), skin);
+        return -1;
+    }
+
+    internal float WindBrute(int actor, int piece, Vector3 p, ReadOnlySpan<Part> exclude, bool skin, bool angles = false) {
+        foreach (var obstacle in obstacles)
+            if (obstacle.Is(actor, piece)) return obstacle.WindBrute(p, obstacle.Excluded(exclude), skin, angles);
+        return float.NaN;
     }
 
     /// <summary>Refresh the transforms after all readers finish. Every query must also exclude
@@ -39,6 +78,9 @@ public sealed partial class RigidSurface : SampledClearance {
 
     /// <summary>Groups the last bind had to skin vertex by vertex, off the fast path.</summary>
     internal int ExplicitGroups => obstacles.Sum(o => o.ExplicitGroups);
+    /// <summary>All groups, and the rim points every bind skins.</summary>
+    internal (int Groups, int RimPoints) Size =>
+        (obstacles.Sum(o => o.Groups), obstacles.Sum(o => o.RimPoints));
 
     protected override Clearance Ball(Vector3 center, float radius, ReadOnlySpan<Part> exclude, float compression) =>
         Measure(center, radius, exclude, compression, false, out _);
@@ -65,28 +107,38 @@ public sealed partial class RigidSurface : SampledClearance {
         float threshold = radius - compression;
         first.Prepare(exclude, out ulong mask);
         float best = first.Distance(center, mask, threshold, useGrid, out float error, out Part nearest, out clipped);
-        float sure = clipped ? float.PositiveInfinity : best;
+        if (!float.IsFinite(best)) return Clearance.Unknown;
+        // The least interval over pieces: an ambiguous sign widens it, a piece proven inside still decides.
+        float low = best - error, high = best + error;
+        float sure = clipped ? float.PositiveInfinity : high;
         foreach (var obstacle in obstacles) {
             if (obstacle == first || obstacle.Prepare(exclude, out mask) == Readiness.Ineligible) continue;
-            // A centre outside a piece's box is outside every region of it.
+            // A centre outside a piece's box is outside every region of it, if the piece is closed or
+            // its rims are too far to wind the centre in.
             float lower = obstacle.Lower(center);
-            if (lower > 0 && (best <= 0 || lower >= best * best)) continue;
+            if (lower > 0 && (high <= 0 || lower >= high * high) && obstacle.Outside(center, mask)) continue;
             float distance = obstacle.Distance(center, mask, threshold, useGrid, out float otherError,
                 out Part part, out bool otherClipped);
             if (!float.IsFinite(distance)) return Clearance.Unknown;
-            error = MathF.Max(error, otherError);
+            low = MathF.Min(low, distance - otherError);
+            high = MathF.Min(high, distance + otherError);
             clipped |= otherClipped;
-            if (!otherClipped) sure = MathF.Min(sure, distance);
-            if (distance < best) (best, nearest) = (distance, part);
+            if (!otherClipped) sure = MathF.Min(sure, distance + otherError);
+            if (distance < best) (best, error, nearest) = (distance, otherError, part);
         }
-        if (!float.IsFinite(best)) return Clearance.Unknown;
+        // When the nearest estimate also bounds the interval on both sides it is kept as it is.
+        if (low != best - error || high != best + error) (best, error) = ((low + high) * .5f, (high - low) * .5f);
         var result = Clearance.From(best - radius, error, nearest, compression);
-        return result.Quality == Quality.ProvenInside && clipped &&
-            Clearance.From(sure - radius, error, nearest, compression).Quality != Quality.ProvenInside
+        return result.Quality == Quality.ProvenInside && clipped && !(sure - radius < -compression)
             ? result with { Quality = Quality.Unknown } : result;
     }
 
     enum Readiness { Ready, Ineligible, Unavailable, Unknown }
+
+    /// <summary>Faces run the edge From to To Weight more times than back. Region indexes the piece's regions.</summary>
+    readonly record struct RimEdge(int From, int To, int Weight, int Region);
+    /// <summary>One connected rim: RimEdges[Start..Start+Count] and the regions they belong to.</summary>
+    readonly record struct Rim(int Start, int Count, ulong Regions);
 
     struct Node {
         public Vector3 Low, High;
@@ -119,7 +171,6 @@ public sealed partial class RigidSurface : SampledClearance {
         public readonly Triangle[] Faces;
         public readonly Node[] Nodes;
         public readonly Vector3 Center, Half;
-        public readonly double Volume;
         int used = 1;
 
         public Segment(BodyData body, int region, int pair, List<Triangle> source, int main, int mainIndex,
@@ -162,10 +213,6 @@ public sealed partial class RigidSurface : SampledClearance {
             Array.Resize(ref Nodes, used);
             Center = (Nodes[0].Low + Nodes[0].High) * .5f;
             Half = (Nodes[0].High - Nodes[0].Low) * .5f;
-            foreach (var t in Faces) {
-                var a = Rest[t.A];
-                Volume += Vector3.Dot(a, Vector3.Cross(Rest[t.B] - a, Rest[t.C] - a));
-            }
         }
 
         void Build(int id, int start, int count, int depth) {
@@ -212,7 +259,16 @@ public sealed partial class RigidSurface : SampledClearance {
         public readonly (int Segment, int Sign)[][] Solids; // per region: its skin, then its caps
         public readonly Node[] Top;                  // leaves hold one segment
         public readonly bool Solid, Reliable;
-        public readonly double Volume;
+        /// <summary>
+        /// The skin's boundary chain, one connected rim after another: the edges its faces leave
+        /// uncancelled, per region. Vertices every pose puts at one point (same rest position and
+        /// weights) are merged first, so a rendering seam cancels. Cut edges are left to the caps.
+        /// Empty for a closed skin, whose winding number is an integer everywhere.
+        /// </summary>
+        public readonly int[] RimVertices = [];
+        public readonly RimEdge[] RimEdges = [];
+        public readonly Rim[] Rims = [];
+        public bool Open => Rims.Length > 0;
         readonly DistanceGrid?[] grids;
         readonly bool[] built;
 
@@ -277,7 +333,6 @@ public sealed partial class RigidSurface : SampledClearance {
             foreach (var (bone, index) in mains) Mains[index] = bone;
             Links = new (int, int)[links.Count];
             foreach (var (key, index) in links) Links[index] = key;
-            foreach (var s in Segments) if (s.Region >= 0) Volume += s.Volume;
             Solids = new (int, int)[regions.Length][];
             for (int r = 0; r < regions.Length; r++) {
                 List<(int, int)> parts = [];
@@ -296,6 +351,7 @@ public sealed partial class RigidSurface : SampledClearance {
             BuildTop(0, 0, order.Length);
             grids = new DistanceGrid?[regions.Length];
             built = new bool[regions.Length];
+            if (Solid && Reliable) (RimVertices, RimEdges, Rims) = Boundary(body, regions);
 
             void BuildTop(int id, int start, int count) {
                 ref var node = ref Top[id];
@@ -320,6 +376,73 @@ public sealed partial class RigidSurface : SampledClearance {
                 node.Count = 0;
                 BuildTop(l, start, count / 2);
                 BuildTop(l + 1, start + count / 2, count - count / 2);
+            }
+        }
+
+        static (int[], RimEdge[], Rim[]) Boundary(BodyData body, RegionMesh[] regions) {
+            var count = BodyData.Edges(regions.SelectMany(r => r.Faces).ToArray());
+            Dictionary<(int, int), int> first = [];
+            HashSet<(int, int)> cut = [];
+            for (int r = 0; r < regions.Length; r++)
+                foreach (var t in regions[r].Faces)
+                    foreach (var (a, b) in (ReadOnlySpan<(int, int)>)[(t.A, t.B), (t.B, t.C), (t.C, t.A)]) {
+                        var key = a < b ? (a, b) : (b, a);
+                        if (count[key].Count == 2 && !first.TryAdd(key, r) && first[key] != r) cut.Add(key);
+                    }
+            Dictionary<int, int> canon = [];
+            Dictionary<Vector3, List<int>> at = [];
+            Dictionary<(int, int, int), int> balance = [];
+            for (int r = 0; r < regions.Length; r++)
+                foreach (var t in regions[r].Faces)
+                    foreach (var (a, b) in (ReadOnlySpan<(int, int)>)[(t.A, t.B), (t.B, t.C), (t.C, t.A)]) {
+                        if (cut.Contains(a < b ? (a, b) : (b, a))) continue;
+                        int u = Canon(a), v = Canon(b);
+                        if (u == v) continue;
+                        var key = (Math.Min(u, v), Math.Max(u, v), r);
+                        balance[key] = balance.GetValueOrDefault(key) + (u < v ? 1 : -1);
+                    }
+            Dictionary<int, int> point = [];
+            List<int> vertices = [];
+            List<(int From, int To, int Weight, int Region)> chain = [];
+            foreach (var ((u, v, r), w) in balance) {
+                if (w == 0) continue;
+                int pu = Point(u), pv = Point(v);
+                chain.Add(w > 0 ? (pu, pv, w, r) : (pv, pu, -w, r));
+            }
+            // Connected rims, by union-find over the rim points.
+            var parent = Enumerable.Range(0, vertices.Count).ToArray();
+            int Find(int x) {
+                while (parent[x] != x) x = parent[x] = parent[parent[x]];
+                return x;
+            }
+            foreach (var e in chain) parent[Find(e.From)] = Find(e.To);
+            var edges = chain.OrderBy(e => Find(e.From)).ThenBy(e => e.From).ThenBy(e => e.To).ToArray();
+            List<Rim> rims = [];
+            for (int i = 0; i < edges.Length;) {
+                int root = Find(edges[i].From), start = i;
+                ulong regionsOf = 0;
+                for (; i < edges.Length && Find(edges[i].From) == root; i++)
+                    regionsOf |= edges[i].Region < 64 ? 1UL << edges[i].Region : ulong.MaxValue;
+                rims.Add(new(start, i - start, regionsOf));
+            }
+            return (vertices.ToArray(), edges.Select(e => new RimEdge(e.From, e.To, e.Weight, e.Region)).ToArray(),
+                rims.ToArray());
+
+            int Point(int vertex) {
+                if (!point.TryGetValue(vertex, out int index)) {
+                    point[vertex] = index = vertices.Count;
+                    vertices.Add(vertex);
+                }
+                return index;
+            }
+
+            int Canon(int vertex) {
+                if (canon.TryGetValue(vertex, out int c)) return c;
+                if (!at.TryGetValue(body.Positions[vertex], out var list)) at.Add(body.Positions[vertex], list = []);
+                foreach (int other in list)
+                    if (body.Weights(other).SequenceEqual(body.Weights(vertex))) return canon[vertex] = other;
+                list.Add(vertex);
+                return canon[vertex] = vertex;
             }
         }
 
@@ -365,7 +488,9 @@ public sealed partial class RigidSurface : SampledClearance {
             lock (built) {
                 if (built[region]) return grids[region];
                 built[region] = true;
-                if (!Solid || !Reliable) return null;
+                // An open skin's winding number is not constant off the surface, so an empty sample
+                // ball no longer keeps its side, and a closed region solid says nothing of the union.
+                if (!Solid || !Reliable || Open) return null;
                 int faces = 0;
                 foreach (var (g, _) in Solids[region]) {
                     var s = Segments[g];

@@ -24,9 +24,10 @@ public sealed partial class RigidSurface {
         var end = Measure(a, small, exclude, compression, false, out bool clipped);
         if (!float.IsFinite(end.Gap)) return end;
         // A path that starts outside every region in play and touches none of their faces stays
-        // outside their union. A start inside a cap's excursion has no such guarantee.
+        // outside their union, if no open rim can wind its centres in on the way. A start inside a
+        // cap's excursion has no such guarantee.
         if (!clipped && small + end.Gap - allowance > Roundoff &&
-            Separated(a, b, small + end.Gap - allowance, growth, length, exclude)) {
+            Separated(a, b, small + end.Gap - allowance, growth, length, exclude) && Steady(a, b, exclude)) {
             // Its signed minimum lies between the reduced and original endpoint gaps.
             var fast = Clearance.From(end.Gap - allowance * .5f, allowance * .5f + Roundoff, end.Part, compression);
             if (fast.Quality != Quality.Unknown) return fast;
@@ -37,9 +38,17 @@ public sealed partial class RigidSurface {
         // press-in, and the best sample bounds the minimum from above.
         float thin = small - compression + 3 * Roundoff;
         float high = sampled.Gap + sampled.Error, low = Roundoff - compression;
-        if (small + end.Gap > thin && thin > Roundoff && high > low && Separated(a, b, thin, growth, length, exclude))
+        if (small + end.Gap > thin && thin > Roundoff && high > low && Separated(a, b, thin, growth, length, exclude) &&
+            Steady(a, b, exclude))
             return Clearance.From((high + low) * .5f, (high - low) * .5f, sampled.Part, compression);
         return sampled;
+    }
+
+    protected override bool Steady(Vector3 a, Vector3 b, ReadOnlySpan<Part> exclude) {
+        if (!open) return true;
+        foreach (var obstacle in obstacles)
+            if (obstacle.Prepare(exclude, out ulong mask) == Readiness.Ready && !obstacle.Steady(a, b, mask)) return false;
+        return true;
     }
 
     bool Separated(Vector3 a, Vector3 b, float radius, float growth, float length, ReadOnlySpan<Part> exclude) {

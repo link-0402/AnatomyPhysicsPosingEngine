@@ -30,36 +30,54 @@ internal static class RegionSplit {
         var regions = groups.Select(g => new RegionMesh(g.Key, g.Value.ToArray())).ToArray();
         if (!reliable || regions.Length == 1 || mode == PieceMode.Barrier) return new(regions, []);
 
-        // Each directed skin edge has one owner. A cut edge's twin has another owner. A vertex
-        // where three regions meet, or where one region touches itself (a bowtie), has a cut
+        // A cut edge is an edge of exactly two faces in two regions; an edge of one face is a hole in
+        // the skin and no cut. An edge of three or more faces across regions spoils every pair of them.
+        // Each directed edge of a two-face edge has one owner, since the piece is consistently oriented.
+        // A vertex where three regions meet, or where one region touches itself (a bowtie), has a cut
         // degree other than two. Only the pairs whose loops pass through it are spoiled.
+        var edges = BodyData.Edges(source);
         Dictionary<(int From, int To), int> owner = [];
+        Dictionary<(int, int), List<int>> shared = [];
+        HashSet<(int, int)> spoiled = [];
         for (int r = 0; r < regions.Length; r++)
             foreach (var t in regions[r].Faces) {
-                owner[(t.A, t.B)] = r;
-                owner[(t.B, t.C)] = r;
-                owner[(t.C, t.A)] = r;
+                Own(t.A, t.B, r);
+                Own(t.B, t.C, r);
+                Own(t.C, t.A, r);
             }
+        foreach (var list in shared.Values)
+            foreach (int a in list)
+                foreach (int b in list)
+                    if (a < b) spoiled.Add((a, b));
         Dictionary<int, int> degree = [];
         Dictionary<(int, int), Dictionary<int, int>> rims = [];
         foreach (var ((from, to), r) in owner) {
-            int other = owner[(to, from)];
-            if (other == r) continue;
-            if (r < other) {
-                degree[from] = degree.GetValueOrDefault(from) + 1;
-                degree[to] = degree.GetValueOrDefault(to) + 1;
-                // The owner's rim runs against its exposed edges.
-                if (!rims.TryGetValue((r, other), out var rim)) rims.Add((r, other), rim = []);
-                rim[to] = from;
-            }
+            if (!owner.TryGetValue((to, from), out int other) || other <= r) continue;
+            degree[from] = degree.GetValueOrDefault(from) + 1;
+            degree[to] = degree.GetValueOrDefault(to) + 1;
+            // The owner's rim runs against its exposed edges.
+            if (!rims.TryGetValue((r, other), out var rim)) rims.Add((r, other), rim = []);
+            rim[to] = from;
         }
         var pairs = new List<CutPair>();
-        foreach (var ((r, other), rim) in rims.OrderBy(p => p.Key)) {
+        foreach (var key in rims.Keys.Union(spoiled).Order()) {
             List<Triangle> cap = [];
-            bool valid = rim.Keys.All(v => degree[v] == 2) && Close(body.Positions, rim, cap);
-            pairs.Add(new(r, other, cap.ToArray(), valid));
+            bool valid = !spoiled.Contains(key) && rims.TryGetValue(key, out var rim) &&
+                rim.Keys.All(v => degree[v] == 2) && Close(body.Positions, rim, cap);
+            pairs.Add(new(key.Item1, key.Item2, cap.ToArray(), valid));
         }
         return new(regions, pairs.ToArray());
+
+        void Own(int a, int b, int r) {
+            var key = a < b ? (a, b) : (b, a);
+            if (edges[key].Count == 2) {
+                owner[(a, b)] = r;
+                return;
+            }
+            if (edges[key].Count < 3) return;
+            if (!shared.TryGetValue(key, out var list)) shared.Add(key, list = []);
+            if (!list.Contains(r)) list.Add(r);
+        }
 
         int Dominant(int vertex) {
             var list = body.Weights(vertex);
@@ -110,8 +128,10 @@ internal static class RegionSplit {
         Turn(a, b, c) * Turn(a, b, d) <= 0 && Turn(c, d, a) * Turn(c, d, b) <= 0;
 
     static bool Triangulate(ReadOnlySpan<Vector3> points, List<int> loop, List<Triangle> caps) {
-        // Drop the strongest component of the area vector. A crossing or collapsed projection
-        // gives no trustworthy disk, even if the space curve itself might be simple.
+        // Project onto the plane across the area vector, where the loop shows its largest area, and
+        // failing that drop the vector's strongest component. A crossing or collapsed projection
+        // gives no trustworthy disk, even if the space curve itself might be simple; a simple one,
+        // in any plane, triangulates to a disk that cannot cross itself.
         double x = 0, y = 0, z = 0;
         var p = points[loop[^1]];
         foreach (int index in loop) {
@@ -121,12 +141,42 @@ internal static class RegionSplit {
             z += (double)p.X * q.Y - (double)p.Y * q.X;
             p = q;
         }
+        double norm = Math.Sqrt(x * x + y * y + z * z);
+        if (!(norm > 0 && double.IsFinite(norm))) return false;
+        (x, y, z) = (x / norm, y / norm, z / norm);
+        // An in-plane basis (e, f) with e x f along the area vector, so the loop winds positively.
+        // Helper axis: the area vector's weakest component.
+        double hx = 0, hy = 0, hz = 0;
+        if (Math.Abs(x) <= Math.Abs(y) && Math.Abs(x) <= Math.Abs(z)) hx = 1;
+        else if (Math.Abs(y) <= Math.Abs(z)) hy = 1;
+        else hz = 1;
+        double ex = hy * z - hz * y, ey = hz * x - hx * z, ez = hx * y - hy * x;
+        double length = Math.Sqrt(ex * ex + ey * ey + ez * ez);
+        (ex, ey, ez) = (ex / length, ey / length, ez / length);
+        double fx = y * ez - z * ey, fy = z * ex - x * ez, fz = x * ey - y * ex;
+        List<Corner> ring = new(loop.Count);
+        foreach (int index in loop) {
+            var v = points[index];
+            ring.Add(new(index, v.X * ex + v.Y * ey + (double)v.Z * ez, v.X * fx + v.Y * fy + (double)v.Z * fz));
+        }
+        List<Triangle> found = [];
+        if (Clip(ring, 1, found)) {
+            caps.AddRange(found);
+            return true;
+        }
         int axis = Math.Abs(x) >= Math.Max(Math.Abs(y), Math.Abs(z)) ? 0 : Math.Abs(y) >= Math.Abs(z) ? 1 : 2;
         int sign = Math.Sign(axis == 0 ? x : axis == 1 ? y : z);
-        if (sign == 0) return false;
-        List<Corner> ring = new(loop.Count);
+        ring.Clear();
         foreach (int index in loop)
             ring.Add(new(index, points[index][(axis + 1) % 3], points[index][(axis + 2) % 3]));
+        found.Clear();
+        if (!Clip(ring, sign, found)) return false;
+        caps.AddRange(found);
+        return true;
+    }
+
+    // Ear-clip a projected loop of the given winding sign, if it is simple.
+    static bool Clip(List<Corner> ring, int sign, List<Triangle> caps) {
         for (int i = 0; i < ring.Count; i++) {
             var a = ring[i];
             var b = ring[(i + 1) % ring.Count];

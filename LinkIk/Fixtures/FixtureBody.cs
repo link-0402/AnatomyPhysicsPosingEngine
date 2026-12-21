@@ -247,8 +247,9 @@ public sealed class FixtureBody : IDisposable {
     /// The body as a BodyData. Bones are the recorded bones in recorded order, so record bone b is BodyData
     /// bone b. A bone's Reference is the bind of the skin slots that follow it (identity for a null bind);
     /// a bone no slot follows takes its own finite bind, else the identity (it moves no vertex). Influences
-    /// of unrecorded slots are dropped. Pieces are the spec's pieces; the default maps a sheet to Barrier,
-    /// any other piece to Closed and one with no triangles to Ignore, its layer from ownSkin.
+    /// of unrecorded slots are dropped. Pieces are the spec's pieces; the default maps a sheet, or a piece with
+    /// an edge two of its faces run the same way, to Barrier, any other piece to Closed (holes and edges of
+    /// more faces are allowed) and one with no triangles to Ignore, its layer from ownSkin.
     /// </summary>
     public BodyData ToBodyData(Func<string, int>? boneRegion = null, Func<int, Piece>? piece = null) {
         var skin = RequireSkin();
@@ -310,7 +311,9 @@ public sealed class FixtureBody : IDisposable {
             }
             int corner = faces[p].Count > 0 ? faces[p][0].A : -1;
             string label = corner >= 0 && skin.KindNames.TryGetValue(skin.kind[corner], out var kind) ? $"piece{p} {kind}" : $"piece{p}";
-            var mode = faces[p].Count == 0 ? PieceMode.Ignore : skin.pieceSheet[p] == 1 ? PieceMode.Barrier : PieceMode.Closed;
+            // A piece with an edge two faces run the same way has no reliable winding number: a barrier.
+            var mode = faces[p].Count == 0 ? PieceMode.Ignore :
+                skin.pieceSheet[p] == 1 || !BodyData.Oriented([.. faces[p]], skin.rest) ? PieceMode.Barrier : PieceMode.Closed;
             var layer = corner >= 0 && skin.ownSkin[corner] == 0 ? Layer.Clothing : Layer.Skin;
             pieces[p] = new(label, mode, layer);
         }

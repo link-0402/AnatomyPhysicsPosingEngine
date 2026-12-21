@@ -14,6 +14,13 @@ public sealed partial class RigidSurface {
         public Mode Mode;
     }
 
+    // The cone from one rim's apex over its edges, in world metres. With the faces it forms a closed
+    // chain. Area is its area vector, Unsigned its area, Length the weighted length of the rim.
+    struct Cone {
+        public Vector3 Apex, Area, Low, High;
+        public float Radius, Unsigned, Length;
+    }
+
     // A region's grid frame and the swept boxes of its groups that moved relative to it.
     struct Field {
         public bool Valid;
@@ -40,6 +47,9 @@ public sealed partial class RigidSurface {
         // Per main bone, its map into the principal bone's frame of the region being bound.
         readonly Matrix4x4[] toPrincipal = [];
         readonly int[] mapped = [];
+        // Rim points in world metres, skinned exactly like the faces, and one cone per rim.
+        readonly Vector3[] rimWorld;
+        readonly Cone[] cones;
         ulong skipped, broken;
         bool reliable;
 
@@ -62,6 +72,8 @@ public sealed partial class RigidSurface {
             top = (Node[])layout.Top.Clone();
             boxes = new Node[segments.Length];
             regionBoxes = new Node[layout.Ids.Length];
+            rimWorld = new Vector3[layout.RimVertices.Length];
+            cones = new Cone[layout.Rims.Length];
             if (!useGrid) return;
             grids = Enumerable.Range(0, layout.Ids.Length).Select(layout.Grid).ToArray();
             fields = new Field[layout.Ids.Length];
@@ -101,6 +113,12 @@ public sealed partial class RigidSurface {
         public float Lower(Vector3 p) => top[0].Distance2(p);
 
         public int ExplicitGroups => states.Count(s => s.Mode == Mode.Explicit);
+        public bool Open => layout.Open;
+        public int Groups => states.Length;
+        public int RimPoints => rimWorld.Length;
+        public bool Is(int actor, int piece) => this.actor == actor && this.piece == piece;
+        public float WindingAt(Vector3 p, ulong mask, bool skin, out float bound) =>
+            Wind(p, mask, skin ? Faces.Skin : Faces.InPlay, out bound);
 
         Part Part(int region) => new(actor, piece, region < 0 ? 0 : layout.Ids[region]);
 
@@ -123,8 +141,6 @@ public sealed partial class RigidSurface {
             }
 
             var segments = layout.Segments;
-            double volume = 0;
-            bool posedAll = layout.Solid;
             for (int g = 0; g < segments.Length; g++) {
                 var s = segments[g];
                 ref var st = ref states[g];
@@ -152,22 +168,19 @@ public sealed partial class RigidSurface {
                         st.Scale = scale[s.MainIndex];
                         st.Delta = rigid ? 0 : delta;
                         boxes[g] = Box(s.Center, s.Half + new Vector3(st.Delta), skin[s.Main]);
-                        if (s.Region >= 0) posedAll = false;
                     }
                 }
                 if (st.Mode != Mode.Explicit) continue;
                 st.Inverse = Matrix4x4.Identity;
                 st.Scale = 1;
                 st.Delta = 0;
-                if (!Pose(g, ref volume)) {
+                if (!Pose(g)) {
                     if (s.Region >= 0) broken |= 1UL << s.Region;
                     else capBroken[s.Pair] = true;
                 }
                 boxes[g] = posed[g][0];
             }
-            // Only a fully posed solid has a meaningful signed volume to check.
-            if (posedAll && !(Math.Abs(volume) > 1e-6 * Math.Abs(layout.Volume * pose.ModelToWorld.GetDeterminant())))
-                reliable = false;
+            if (layout.Open) BindRims();
 
             for (int id = top.Length - 1; id >= 0; id--) {
                 ref var n = ref top[id];
@@ -222,8 +235,41 @@ public sealed partial class RigidSurface {
             }
         }
 
+        // Skin the rim points as every group skins its crossing vertices, so that the faces and the
+        // cones over the rims form one closed chain, and size each cone for its far field.
+        void BindRims() {
+            var vertices = layout.RimVertices;
+            for (int i = 0; i < vertices.Length; i++) rimWorld[i] = pose.Blend(vertices[i]);
+            var edges = layout.RimEdges;
+            for (int k = 0; k < cones.Length; k++) {
+                var rim = layout.Rims[k];
+                ref var cone = ref cones[k];
+                var apex = Vector3.Zero;
+                for (int i = rim.Start; i < rim.Start + rim.Count; i++) apex += rimWorld[edges[i].From];
+                apex /= rim.Count;
+                cone.Apex = cone.Low = cone.High = apex;
+                cone.Area = Vector3.Zero;
+                cone.Radius = cone.Unsigned = cone.Length = 0;
+                for (int i = rim.Start; i < rim.Start + rim.Count; i++) {
+                    var e = edges[i];
+                    Vector3 from = rimWorld[e.From], to = rimWorld[e.To];
+                    cone.Low = Vector3.Min(cone.Low, Vector3.Min(from, to));
+                    cone.High = Vector3.Max(cone.High, Vector3.Max(from, to));
+                    cone.Radius = MathF.Max(cone.Radius, MathF.Max(Vector3.Distance(from, apex), Vector3.Distance(to, apex)));
+                    var normal = .5f * Vector3.Cross(to - apex, from - apex);
+                    cone.Area += e.Weight * normal;
+                    cone.Unsigned += e.Weight * normal.Length();
+                    cone.Length += e.Weight * Vector3.Distance(from, to);
+                }
+                // Room for rounding in the sums above.
+                cone.Radius *= 1.0001f;
+                cone.Unsigned *= 1.0001f;
+                cone.Length *= 1.0001f;
+            }
+        }
+
         // Blend every vertex in world metres and refit the copy of the rest tree.
-        bool Pose(int g, ref double volume) {
+        bool Pose(int g) {
             var s = layout.Segments[g];
             var p = points[g];
             for (int v = 0; v < p.Length; v++) p[v] = pose.Blend(s.Vertices[v]);
@@ -242,9 +288,7 @@ public sealed partial class RigidSurface {
                     Vector3 a = p[t.A], b = p[t.B], c = p[t.C];
                     low = Vector3.Min(low, Vector3.Min(a, Vector3.Min(b, c)));
                     high = Vector3.Max(high, Vector3.Max(a, Vector3.Max(b, c)));
-                    var normal = Vector3.Cross(b - a, c - a);
-                    if (s.Region >= 0) volume += Vector3.Dot(a, normal);
-                    float area = normal.LengthSquared();
+                    float area = Vector3.Cross(b - a, c - a).LengthSquared();
                     ok &= area > 0 && float.IsFinite(area);
                 }
                 n.Low = low;

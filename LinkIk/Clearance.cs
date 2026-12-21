@@ -61,6 +61,12 @@ public abstract class SampledClearance(BodySnapshot snapshot) : IBodyClearance {
     protected int BoundRevision { get; set; } = snapshot.Revision;
     protected abstract Clearance Ball(Vector3 center, float radius, ReadOnlySpan<Part> exclude, float compression);
 
+    /// <summary>
+    /// Whether every centre between a and b keeps the side the samples see, so that the signed
+    /// distance is 1-Lipschitz there. Always true for closed solids; an open skin's sign can drift.
+    /// </summary>
+    protected virtual bool Steady(Vector3 a, Vector3 b, ReadOnlySpan<Part> exclude) => true;
+
     /// <inheritdoc/>
     public virtual Clearance Query(in Sweep sweep, ReadOnlySpan<Part> exclude = default, float compression = 0) {
         if (!Snapshot.IsComplete || BoundRevision != Snapshot.Revision || !sweep.IsValid ||
@@ -85,17 +91,25 @@ public abstract class SampledClearance(BodySnapshot snapshot) : IBodyClearance {
         // is inside only when some sample is.
         bool inside = a.Quality == Quality.ProvenInside || b.Quality == Quality.ProvenInside;
         float step = travel / steps;
+        bool steady = true;
 
         // Bisect at most six times. The lower bounds from both ends hold everywhere
         // in an interval, so their average also holds, less the largest sample error.
+        // That needs the side to hold between the samples; where it may not, bisect further.
         Span<(int Left, int Right, float A, float B)> stack = stackalloc (int, int, float, float)[7];
         stack[0] = (0, steps, a.Gap, b.Gap);
         int count = 1;
         while (count != 0) {
             var (left, right, ga, gb) = stack[--count];
-            if (right - left == 1) continue;
             float lower = (ga + gb - (right - left) * step) * .5f;
-            if (lower >= best.Gap - step * .5f) continue;
+            if (right - left == 1 || lower >= best.Gap - step * .5f) {
+                if (Steady(Vector3.Lerp(sweep.A, sweep.B, (float)left / steps),
+                    Vector3.Lerp(sweep.A, sweep.B, (float)right / steps), exclude)) continue;
+                if (right - left == 1) {
+                    steady = false;
+                    continue;
+                }
+            }
             int mid = (left + right) / 2;
             float t = (float)mid / steps;
             var hit = Ball(Vector3.Lerp(sweep.A, sweep.B, t), float.Lerp(sweep.RadiusA, sweep.RadiusB, t),
@@ -107,6 +121,8 @@ public abstract class SampledClearance(BodySnapshot snapshot) : IBodyClearance {
             stack[count++] = (mid, right, hit.Gap, gb);
             stack[count++] = (left, mid, ga, hit.Gap);
         }
+        // A step whose side may change between its samples bounds nothing below.
+        if (!steady) return new(best.Gap, float.PositiveInfinity, best.Part, Quality.Unknown);
         // On each remaining step the nearest endpoint is at most half a step away.
         var result = Clearance.From(best.Gap, error + step * .5f, best.Part, compression);
         return result.Quality == Quality.ProvenInside && !inside ? result with { Quality = Quality.Unknown } : result;
