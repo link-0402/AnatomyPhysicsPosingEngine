@@ -4,12 +4,13 @@ using System.Runtime.CompilerServices;
 namespace LinkIk;
 
 /// <summary>
-/// A hierarchy per independently maskable region. Keep the tree in the space of the
-/// principal bone and refit only nodes whose skin moves relative to that bone.
+/// Signed distance to the union of the regions in play, one obstacle per piece. Faces are grouped by
+/// main bone and influence set, each group in its main bone's rest frame. A rebind sets one transform
+/// per group and bounds how far blending can move its vertices. Queries skin only the faces they reach.
 /// </summary>
 public sealed partial class RigidSurface : SampledClearance {
     const float Roundoff = .000002f;
-    static readonly ConditionalWeakTable<RegionMesh, Tree> Trees = new();
+    static readonly ConditionalWeakTable<PieceSplit, Layout> Layouts = new();
     readonly Obstacle[] obstacles;
 
     /// <summary>Enable the optional signed-distance grid to accelerate balls on dense solids.
@@ -17,59 +18,75 @@ public sealed partial class RigidSurface : SampledClearance {
     public RigidSurface(BodySnapshot snapshot, bool useGrid = false) : base(snapshot) {
         List<Obstacle> built = [];
         foreach (var pose in snapshot.Bodies)
-            for (int i = 0; i < pose.Body.Pieces.Length; i++)
-                foreach (var region in pose.Body.Regions(i))
-                    built.Add(new(pose, i, region, useGrid));
+            for (int i = 0; i < pose.Body.Pieces.Length; i++) {
+                var split = pose.Body.Split(i);
+                if (split.Regions.Length == 0) continue;
+                var body = pose.Body;
+                int piece = i;
+                built.Add(new(pose, piece, Layouts.GetValue(split, s => new Layout(body, piece, s)), useGrid));
+            }
         obstacles = built.ToArray();
         Rebind();
     }
 
-    /// <summary>Refresh the hierarchy after all readers finish. Every query must also exclude
+    /// <summary>Refresh the transforms after all readers finish. Every query must also exclude
     /// all parts skipped here, or it receives Unavailable until the next complete rebind.</summary>
     public void Rebind(ReadOnlySpan<Part> exclude = default) {
         BoundRevision = Snapshot.Revision;
         if (!Snapshot.IsComplete) return;
-        foreach (var obstacle in obstacles) {
-            obstacle.Skipped = exclude.Contains(obstacle.Part);
-            if (!obstacle.Skipped) obstacle.Bind();
-        }
+        foreach (var obstacle in obstacles) obstacle.Bind(obstacle.Excluded(exclude));
     }
+
+    /// <summary>Groups the last bind had to skin vertex by vertex, off the fast path.</summary>
+    internal int ExplicitGroups => obstacles.Sum(o => o.ExplicitGroups);
 
     protected override Clearance Ball(Vector3 center, float radius, ReadOnlySpan<Part> exclude, float compression) =>
-        Measure(center, radius, exclude, compression, false);
+        Measure(center, radius, exclude, compression, false, out _);
 
-    Clearance Measure(Vector3 center, float radius, ReadOnlySpan<Part> exclude, float compression, bool useGrid) {
-        // Start with the nearest region box. For an exterior point this often leaves
-        // only one tree to visit, even when the feet or head are last in the array.
+    // Clipped reports that some piece gave only a lower bound: the centre is outside its body in
+    // play and nearest to a cap, which may lie outside the skin. Such a bound can prove a ball
+    // clear but never inside.
+    Clearance Measure(Vector3 center, float radius, ReadOnlySpan<Part> exclude, float compression, bool useGrid,
+        out bool clipped) {
+        clipped = false;
+        // Start with the nearest piece box. For an exterior point this often leaves
+        // only one piece to visit, even when it comes last in the array.
         float bound = float.PositiveInfinity;
         Obstacle? first = null;
-        Vector3 point = default;
         foreach (var obstacle in obstacles) {
-            if (exclude.Contains(obstacle.Part)) continue;
-            if (obstacle.Skipped) return Clearance.Unavailable;
-            if (!obstacle.Reliable) return Clearance.Unknown;
-            var p = Vector3.Transform(center, obstacle.Inverse);
-            float lower = obstacle.Nodes[0].Distance2(p);
-            if (lower < bound) (first, point, bound) = (obstacle, p, lower);
+            var ready = obstacle.Prepare(exclude, out _);
+            if (ready == Readiness.Ineligible) continue;
+            if (ready == Readiness.Unavailable) return Clearance.Unavailable;
+            if (ready == Readiness.Unknown) return Clearance.Unknown;
+            float lower = obstacle.Lower(center);
+            if (lower < bound) (first, bound) = (obstacle, lower);
         }
         if (first == null) return Clearance.Unavailable;
-        float error = Roundoff;
-        float best = useGrid ? first.Estimate(point, radius - compression, out error) : first.Signed(point);
-        Part nearest = first.Part;
+        float threshold = radius - compression;
+        first.Prepare(exclude, out ulong mask);
+        float best = first.Distance(center, mask, threshold, useGrid, out float error, out Part nearest, out clipped);
+        float sure = clipped ? float.PositiveInfinity : best;
         foreach (var obstacle in obstacles) {
-            if (obstacle == first || exclude.Contains(obstacle.Part)) continue;
-            var p = Vector3.Transform(center, obstacle.Inverse);
-            float lower = obstacle.Nodes[0].Distance2(p);
+            if (obstacle == first || obstacle.Prepare(exclude, out mask) == Readiness.Ineligible) continue;
+            // A centre outside a piece's box is outside every region of it.
+            float lower = obstacle.Lower(center);
             if (lower > 0 && (best <= 0 || lower >= best * best)) continue;
-            float otherError = Roundoff;
-            float distance = useGrid ? obstacle.Estimate(p, radius - compression, out otherError) : obstacle.Signed(p);
-            error = MathF.Max(error, otherError);
+            float distance = obstacle.Distance(center, mask, threshold, useGrid, out float otherError,
+                out Part part, out bool otherClipped);
             if (!float.IsFinite(distance)) return Clearance.Unknown;
-            if (distance < best) (best, nearest) = (distance, obstacle.Part);
+            error = MathF.Max(error, otherError);
+            clipped |= otherClipped;
+            if (!otherClipped) sure = MathF.Min(sure, distance);
+            if (distance < best) (best, nearest) = (distance, part);
         }
-        return float.IsPositiveInfinity(best) ? Clearance.Unavailable
-            : Clearance.From(best - radius, error, nearest, compression);
+        if (!float.IsFinite(best)) return Clearance.Unknown;
+        var result = Clearance.From(best - radius, error, nearest, compression);
+        return result.Quality == Quality.ProvenInside && clipped &&
+            Clearance.From(sure - radius, error, nearest, compression).Quality != Quality.ProvenInside
+            ? result with { Quality = Quality.Unknown } : result;
     }
+
+    enum Readiness { Ready, Ineligible, Unavailable, Unknown }
 
     struct Node {
         public Vector3 Low, High;
@@ -78,83 +95,91 @@ public sealed partial class RigidSurface : SampledClearance {
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public readonly float Distance2(Vector3 p) => Vector3.DistanceSquared(p, Vector3.Clamp(p, Low, High));
 
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public readonly float Distance2(Vector3 p, float grow) =>
+            Vector3.DistanceSquared(p, Vector3.Clamp(p, Low - new Vector3(grow), High + new Vector3(grow)));
+
         public void Enclose(in Node l, in Node r) {
             Low = Vector3.Min(l.Low, r.Low);
             High = Vector3.Max(l.High, r.High);
         }
-
-        public void Bounds(Triangle[] faces, Vector3[] points) {
-            Low = new(float.PositiveInfinity);
-            High = new(float.NegativeInfinity);
-            for (int i = Start; i < Start + Count; i++) {
-                var t = faces[i];
-                var a = points[t.A];
-                var b = points[t.B];
-                var c = points[t.C];
-                Low = Vector3.Min(Low, Vector3.Min(a, Vector3.Min(b, c)));
-                High = Vector3.Max(High, Vector3.Max(a, Vector3.Max(b, c)));
-            }
-        }
     }
 
-    // Bone bits are only a rejection test. Two bones sharing a bit cost extra work,
-    // but no vertex influenced by either one can be skipped.
-    sealed partial class Tree {
+    /// <summary>Faces of one region, or one cap, sharing a main bone and an influence set.</summary>
+    sealed class Segment {
+        public readonly int Region, Pair, Main, MainIndex;
+        /// <summary>Per other bone: its link index, bone and largest weight on any vertex here.</summary>
+        public readonly int[] Slots, SlotBones;
+        public readonly float[] Most;
+        /// <summary>The largest total weight of the other bones on any vertex here.</summary>
+        public readonly float Off;
+        public readonly int[] Vertices;
+        public readonly Vector3[] Rest;
+        public readonly float[] Weights; // [vertex * Slots.Length + slot]
         public readonly Triangle[] Faces;
         public readonly Node[] Nodes;
-        public readonly ulong[] Masks;
-        public readonly int[] Bones, Vertices;
-        public readonly Vector3[] Rest;
-        public readonly (ulong Mask, int[] Indices)[] Batches;
+        public readonly Vector3 Center, Half;
+        public readonly double Volume;
         int used = 1;
 
-        public Tree(BodyData body, RegionMesh region) {
+        public Segment(BodyData body, int region, int pair, List<Triangle> source, int main, int mainIndex,
+            Func<int, int> link) {
+            Region = region;
+            Pair = pair;
+            Main = main;
+            MainIndex = mainIndex;
             Dictionary<int, int> local = [];
             int Index(int vertex) {
                 if (!local.TryGetValue(vertex, out int index)) local[vertex] = index = local.Count;
                 return index;
             }
-            Faces = new Triangle[region.Faces.Length];
+            Faces = new Triangle[source.Count];
             for (int i = 0; i < Faces.Length; i++) {
-                var t = region.Faces[i];
+                var t = source[i];
                 Faces[i] = new(Index(t.A), Index(t.B), Index(t.C));
             }
             Vertices = new int[local.Count];
             foreach (var (index, v) in local) Vertices[v] = index;
-            Rest = new Vector3[Vertices.Length];
-            var weights = new float[body.Bones.Length];
-            var influences = new ulong[Vertices.Length];
+            Rest = Vertices.Select(v => body.Positions[v]).ToArray();
+            SlotBones = Vertices.SelectMany(v => body.Weights(v).ToArray()).Where(w => w.Weight > 0 && w.Bone != main)
+                .Select(w => w.Bone).Distinct().Order().ToArray();
+            Slots = SlotBones.Select(link).ToArray();
+            Weights = new float[Vertices.Length * SlotBones.Length];
+            Most = new float[SlotBones.Length];
             for (int v = 0; v < Vertices.Length; v++) {
-                Rest[v] = body.Positions[Vertices[v]];
+                float off = 0;
                 foreach (var w in body.Weights(Vertices[v])) {
-                    weights[w.Bone] += w.Weight;
-                    if (w.Weight > 0) influences[v] |= 1UL << w.Bone;
+                    int k = Array.IndexOf(SlotBones, w.Bone);
+                    if (k < 0) continue;
+                    Weights[v * SlotBones.Length + k] += w.Weight;
+                    Most[k] = MathF.Max(Most[k], Weights[v * SlotBones.Length + k]);
+                    off += w.Weight;
                 }
+                Off = MathF.Max(Off, off);
             }
-            Bones = Enumerable.Range(0, weights.Length).Where(i => weights[i] > 0)
-                .OrderByDescending(i => weights[i]).ToArray();
-            Batches = Enumerable.Range(0, Vertices.Length).GroupBy(i => influences[i])
-                .Select(g => (g.Key, g.ToArray())).ToArray();
             Nodes = new Node[Faces.Length * 2];
-            Masks = new ulong[Nodes.Length];
-            Build(0, 0, Faces.Length, influences, 0);
+            Build(0, 0, Faces.Length, 0);
             Array.Resize(ref Nodes, used);
-            Array.Resize(ref Masks, used);
-            BuildBinding(body);
+            Center = (Nodes[0].Low + Nodes[0].High) * .5f;
+            Half = (Nodes[0].High - Nodes[0].Low) * .5f;
+            foreach (var t in Faces) {
+                var a = Rest[t.A];
+                Volume += Vector3.Dot(a, Vector3.Cross(Rest[t.B] - a, Rest[t.C] - a));
+            }
         }
 
-        void Build(int id, int start, int count, ulong[] influences, int depth) {
+        void Build(int id, int start, int count, int depth) {
             ref var node = ref Nodes[id];
             node.Start = start;
             node.Count = count;
-            node.Bounds(Faces, Rest);
-            if (count <= 4) {
-                for (int i = start; i < start + count; i++) {
-                    var t = Faces[i];
-                    Masks[id] |= influences[t.A] | influences[t.B] | influences[t.C];
-                }
-                return;
+            node.Low = new(float.PositiveInfinity);
+            node.High = new(float.NegativeInfinity);
+            for (int i = start; i < start + count; i++) {
+                var t = Faces[i];
+                node.Low = Vector3.Min(node.Low, Vector3.Min(Rest[t.A], Vector3.Min(Rest[t.B], Rest[t.C])));
+                node.High = Vector3.Max(node.High, Vector3.Max(Rest[t.A], Vector3.Max(Rest[t.B], Rest[t.C])));
             }
+            if (count <= 4) return;
             Vector3 size = node.High - node.Low;
             int axis = size.X >= size.Y && size.X >= size.Z ? 0 : size.Y >= size.Z ? 1 : 2;
             float split = (node.Low[axis] + node.High[axis]) * 1.5f;
@@ -170,72 +195,241 @@ public sealed partial class RigidSurface : SampledClearance {
             used += 2;
             node.Start = l;
             node.Count = 0;
-            Build(l, start, mid - start, influences, depth + 1);
-            Build(l + 1, mid, start + count - mid, influences, depth + 1);
-            Masks[id] = Masks[l] | Masks[l + 1];
+            Build(l, start, mid - start, depth + 1);
+            Build(l + 1, mid, start + count - mid, depth + 1);
         }
     }
 
-    sealed partial class Obstacle {
-        public bool Skipped;
-        readonly BodyPose pose;
-        readonly RegionMesh region;
-        readonly Tree? tree;
-        readonly bool solid;
-        readonly Vector3[] points = [];
-        public readonly Node[] Nodes = [];
-        public readonly Part Part;
-        public Matrix4x4 Inverse;
-        public bool Reliable;
-        ulong previous;
+    /// <summary>The static part of one piece, shared by every provider on the same body.</summary>
+    sealed class Layout {
+        public readonly int[] Ids;
+        public readonly ulong All;
+        public readonly CutPair[] Pairs;
+        public readonly Segment[] Segments;
+        public readonly int[] Mains;                 // bones whose inverse a bind needs
+        public readonly (int Main, int Bone)[] Links; // Main indexes Mains
+        public readonly int[] Principal;             // per region, an index into Mains
+        public readonly (int Segment, int Sign)[][] Solids; // per region: its skin, then its caps
+        public readonly Node[] Top;                  // leaves hold one segment
+        public readonly bool Solid, Reliable;
+        public readonly double Volume;
+        readonly DistanceGrid?[] grids;
+        readonly bool[] built;
 
-        public Obstacle(BodyPose pose, int piece, RegionMesh region, bool useGrid) {
-            this.pose = pose;
-            this.region = region;
-            Part = new(pose.Actor, piece, region.Id);
-            solid = pose.Body.Pieces[piece].Mode != PieceMode.Barrier;
-            if (!region.Reliable) return;
-            tree = Trees.GetValue(region, r => new Tree(pose.Body, r));
-            Nodes = (Node[])tree.Nodes.Clone();
-            points = (Vector3[])tree.Rest.Clone();
-            if (useGrid && solid && tree.Faces.Length >= 1000)
-                grid = Grids.GetValue(tree, t => new DistanceGrid(this, t));
+        public Layout(BodyData body, int piece, PieceSplit split) {
+            Solid = body.Pieces[piece].Mode != PieceMode.Barrier;
+            var regions = split.Regions;
+            Ids = regions.Select(r => r.Id).ToArray();
+            All = regions.Length >= 64 ? ulong.MaxValue : (1UL << regions.Length) - 1;
+            // Masks hold one bit per region.
+            Reliable = body.Reliable(piece) && regions.Length <= 64;
+            Pairs = split.Pairs;
+            Dictionary<int, int> mains = [];
+            Dictionary<(int, int), int> links = [];
+            int MainOf(int bone) {
+                if (!mains.TryGetValue(bone, out int index)) mains[bone] = index = mains.Count;
+                return index;
+            }
+            List<Segment> segments = [];
+            Segment Make(int region, int pair, List<Triangle> faces, int main) {
+                int index = MainOf(main);
+                return new(body, region, pair, faces, main, index, bone => {
+                    if (!links.TryGetValue((index, bone), out int l)) links[(index, bone)] = l = links.Count;
+                    return l;
+                });
+            }
+
+            Principal = new int[regions.Length];
+            for (int r = 0; r < regions.Length; r++) {
+                // Group by ride bone and the bones of all three corners.
+                Dictionary<string, (int Main, List<Triangle> Faces)> groups = [];
+                var totals = new Dictionary<int, float>();
+                foreach (var face in regions[r].Faces) {
+                    int a = Dominant(body, face.A), b = Dominant(body, face.B), c = Dominant(body, face.C);
+                    int ride = b == c ? b : a;
+                    var bones = new SortedSet<int>();
+                    foreach (int v in (ReadOnlySpan<int>)[face.A, face.B, face.C])
+                        foreach (var w in body.Weights(v))
+                            if (w.Weight > 0) {
+                                bones.Add(w.Bone);
+                                totals[w.Bone] = totals.GetValueOrDefault(w.Bone) + w.Weight;
+                            }
+                    string key = $"{ride}:{string.Join(',', bones)}";
+                    if (!groups.TryGetValue(key, out var group)) groups.Add(key, group = (ride, []));
+                    group.Faces.Add(face);
+                }
+                // Smaller groups keep the largest weight of each other bone, and so the growth of
+                // their bounds, local: a shoulder's trunk weights must not spread over the arm.
+                foreach (var (_, (main, faces)) in groups)
+                    foreach (var chunk in Chunks(body, faces)) segments.Add(Make(r, -1, chunk, main));
+                Principal[r] = MainOf(totals.MaxBy(t => t.Value).Key);
+            }
+            for (int p = 0; p < Pairs.Length; p++) {
+                if (Pairs[p].Cap.Length == 0) continue;
+                var totals = new Dictionary<int, float>();
+                foreach (var t in Pairs[p].Cap)
+                    foreach (int v in (ReadOnlySpan<int>)[t.A, t.B, t.C])
+                        foreach (var w in body.Weights(v)) totals[w.Bone] = totals.GetValueOrDefault(w.Bone) + w.Weight;
+                segments.Add(Make(-1, p, [.. Pairs[p].Cap], totals.MaxBy(t => t.Value).Key));
+            }
+            Segments = segments.ToArray();
+            Mains = new int[mains.Count];
+            foreach (var (bone, index) in mains) Mains[index] = bone;
+            Links = new (int, int)[links.Count];
+            foreach (var (key, index) in links) Links[index] = key;
+            foreach (var s in Segments) if (s.Region >= 0) Volume += s.Volume;
+            Solids = new (int, int)[regions.Length][];
+            for (int r = 0; r < regions.Length; r++) {
+                List<(int, int)> parts = [];
+                for (int g = 0; g < Segments.Length; g++) {
+                    var s = Segments[g];
+                    if (s.Region == r) parts.Add((g, 1));
+                    else if (s.Pair >= 0 && Pairs[s.Pair].Owner == r) parts.Add((g, 1));
+                    else if (s.Pair >= 0 && Pairs[s.Pair].Neighbour == r) parts.Add((g, -1));
+                }
+                Solids[r] = parts.ToArray();
+            }
+
+            var order = Enumerable.Range(0, Segments.Length).ToArray();
+            Top = new Node[Math.Max(1, 2 * Segments.Length - 1)];
+            int used = 1;
+            BuildTop(0, 0, order.Length);
+            grids = new DistanceGrid?[regions.Length];
+            built = new bool[regions.Length];
+
+            void BuildTop(int id, int start, int count) {
+                ref var node = ref Top[id];
+                node.Low = new(float.PositiveInfinity);
+                node.High = new(float.NegativeInfinity);
+                for (int i = start; i < start + count; i++) {
+                    node.Low = Vector3.Min(node.Low, Segments[order[i]].Nodes[0].Low);
+                    node.High = Vector3.Max(node.High, Segments[order[i]].Nodes[0].High);
+                }
+                if (count == 1) {
+                    node.Start = order[start];
+                    node.Count = 1;
+                    return;
+                }
+                Vector3 size = node.High - node.Low;
+                int axis = size.X >= size.Y && size.X >= size.Z ? 0 : size.Y >= size.Z ? 1 : 2;
+                Array.Sort(order, start, count, Comparer<int>.Create((a, b) =>
+                    Segments[a].Center[axis].CompareTo(Segments[b].Center[axis])));
+                int l = used;
+                used += 2;
+                node.Start = l;
+                node.Count = 0;
+                BuildTop(l, start, count / 2);
+                BuildTop(l + 1, start + count / 2, count - count / 2);
+            }
         }
 
-        public float Signed(Vector3 p) {
+        const int ChunkFaces = 256;
+
+        // Halve at the median along the longest side until each part is small enough.
+        static List<List<Triangle>> Chunks(BodyData body, List<Triangle> faces) {
+            List<List<Triangle>> chunks = [];
+            Split(faces);
+            return chunks;
+
+            void Split(List<Triangle> part) {
+                if (part.Count <= ChunkFaces) {
+                    chunks.Add(part);
+                    return;
+                }
+                Vector3 Centre(Triangle t) => body.Positions[t.A] + body.Positions[t.B] + body.Positions[t.C];
+                var low = new Vector3(float.PositiveInfinity);
+                var high = new Vector3(float.NegativeInfinity);
+                foreach (var t in part) {
+                    low = Vector3.Min(low, Centre(t));
+                    high = Vector3.Max(high, Centre(t));
+                }
+                var size = high - low;
+                int axis = size.X >= size.Y && size.X >= size.Z ? 0 : size.Y >= size.Z ? 1 : 2;
+                var sorted = part.OrderBy(t => Centre(t)[axis]).ToList();
+                Split(sorted.GetRange(0, sorted.Count / 2));
+                Split(sorted.GetRange(sorted.Count / 2, sorted.Count - sorted.Count / 2));
+            }
+        }
+
+        static int Dominant(BodyData body, int vertex) {
+            var list = body.Weights(vertex);
+            var best = list[0];
+            foreach (var w in list)
+                if (w.Weight > best.Weight) best = w;
+            return best.Bone;
+        }
+
+        /// <summary>The cached grid of one region, built on first use. Null if the region is small,
+        /// open or has a cut that cannot be capped.</summary>
+        public DistanceGrid? Grid(int region) {
+            lock (built) {
+                if (built[region]) return grids[region];
+                built[region] = true;
+                if (!Solid || !Reliable) return null;
+                int faces = 0;
+                foreach (var (g, _) in Solids[region]) {
+                    var s = Segments[g];
+                    if (s.Pair >= 0 && !Pairs[s.Pair].Valid) return null;
+                    faces += s.Faces.Length;
+                }
+                foreach (var pair in Pairs)
+                    if ((pair.Owner == region || pair.Neighbour == region) && !pair.Valid) return null;
+                return faces < 1000 ? null : grids[region] = new DistanceGrid(this, region);
+            }
+        }
+
+        /// <summary>Signed distance to one region's closed rest solid, its caps included.</summary>
+        public float RestSigned(int region, Vector3 p) {
             float best = float.PositiveInfinity;
-            Nearest(0, p, ref best);
+            var low = new Vector3(float.PositiveInfinity);
+            var high = new Vector3(float.NegativeInfinity);
+            foreach (var (g, _) in Solids[region]) {
+                var s = Segments[g];
+                low = Vector3.Min(low, s.Nodes[0].Low);
+                high = Vector3.Max(high, s.Nodes[0].High);
+                RestNearest(s, 0, p, ref best);
+            }
             float distance = MathF.Sqrt(best);
-            return solid && Nodes[0].Distance2(p) == 0 && Crossings(0, p) != 0 ? -distance : distance;
+            if (p != Vector3.Clamp(p, low, high)) return distance;
+            int winding = 0;
+            foreach (var (g, sign) in Solids[region]) winding += sign * RestCrossings(Segments[g], 0, p);
+            return winding != 0 ? -distance : distance;
         }
 
-        void Nearest(int id, Vector3 p, ref float best) {
-            ref readonly var n = ref Nodes[id];
+        public (Vector3 Low, Vector3 High) RestBox(int region) {
+            var low = new Vector3(float.PositiveInfinity);
+            var high = new Vector3(float.NegativeInfinity);
+            foreach (var (g, _) in Solids[region]) {
+                low = Vector3.Min(low, Segments[g].Nodes[0].Low);
+                high = Vector3.Max(high, Segments[g].Nodes[0].High);
+            }
+            return (low, high);
+        }
+
+        static void RestNearest(Segment s, int id, Vector3 p, ref float best) {
+            ref readonly var n = ref s.Nodes[id];
             if (n.Count == 0) {
                 int left = n.Start, right = left + 1;
-                float dl = Nodes[left].Distance2(p), dr = Nodes[right].Distance2(p);
-                if (dr < dl) {
-                    (dl, dr) = (dr, dl);
-                    (left, right) = (right, left);
-                }
-                if (dl < best) Nearest(left, p, ref best);
-                if (dr < best) Nearest(right, p, ref best);
+                float dl = s.Nodes[left].Distance2(p), dr = s.Nodes[right].Distance2(p);
+                if (dr < dl) (left, right, dl, dr) = (right, left, dr, dl);
+                if (dl < best) RestNearest(s, left, p, ref best);
+                if (dr < best) RestNearest(s, right, p, ref best);
                 return;
             }
             for (int i = n.Start; i < n.Start + n.Count; i++) {
-                var t = tree!.Faces[i];
-                best = MathF.Min(best, DistanceSquared(p, points[t.A], points[t.B], points[t.C]));
+                var t = s.Faces[i];
+                best = MathF.Min(best, DistanceSquared(p, s.Rest[t.A], s.Rest[t.B], s.Rest[t.C]));
             }
         }
 
-        int Crossings(int id, Vector3 p) {
-            ref readonly var n = ref Nodes[id];
+        static int RestCrossings(Segment s, int id, Vector3 p) {
+            ref readonly var n = ref s.Nodes[id];
             if (n.High.Z < p.Z || p.Y < n.Low.Y || p.Y > n.High.Y || p.X < n.Low.X || p.X > n.High.X) return 0;
-            if (n.Count == 0) return Crossings(n.Start, p) + Crossings(n.Start + 1, p);
+            if (n.Count == 0) return RestCrossings(s, n.Start, p) + RestCrossings(s, n.Start + 1, p);
             int count = 0;
             for (int i = n.Start; i < n.Start + n.Count; i++) {
-                var t = tree!.Faces[i];
-                count += Crossing(p, points[t.A], points[t.B], points[t.C]);
+                var t = s.Faces[i];
+                count += Crossing(p, s.Rest[t.A], s.Rest[t.B], s.Rest[t.C]);
             }
             return count;
         }

@@ -4,42 +4,50 @@ namespace LinkIk;
 
 public sealed partial class RigidSurface {
     /// <summary>
-    /// Try to certify the smaller endpoint's gap against all triangles in one traversal.
-    /// If this fails, use the bounded signed subdivision, including for buried segments.
+    /// Try to certify the smaller endpoint's gap against all faces in play in one traversal.
+    /// If that does not decide, use the bounded signed subdivision, and if that does not decide
+    /// either, try to separate the path thinned by the allowed press-in.
     /// </summary>
     public override Clearance Query(in Sweep sweep, ReadOnlySpan<Part> exclude = default, float compression = 0) {
         if (!Snapshot.IsComplete || BoundRevision != Snapshot.Revision ||
             !sweep.IsValid || !(compression >= 0 && float.IsFinite(compression)))
             return Clearance.Unavailable;
         if (sweep.A == sweep.B)
-            return Measure(sweep.A, Math.Max(sweep.RadiusA, sweep.RadiusB), exclude, compression, true);
+            return Measure(sweep.A, Math.Max(sweep.RadiusA, sweep.RadiusB), exclude, compression, true, out _);
         var (a, b) = sweep.RadiusA < sweep.RadiusB ? (sweep.A, sweep.B) : (sweep.B, sweep.A);
         float small = Math.Min(sweep.RadiusA, sweep.RadiusB);
         float growth = Math.Abs(sweep.RadiusB - sweep.RadiusA);
         float length = Vector3.Distance(a, b);
         const float allowance = .0039f;
-        if (length > growth) {
-            var end = Ball(a, small, exclude, compression);
-            if (!float.IsFinite(end.Gap)) return end;
-            float radius = small + end.Gap - allowance;
-            if (radius > Roundoff) {
-                bool separated = true;
-                foreach (var obstacle in obstacles) {
-                    if (exclude.Contains(obstacle.Part)) continue;
-                    var path = new Path(Vector3.Transform(a, obstacle.Inverse), Vector3.Transform(b, obstacle.Inverse),
-                        radius, growth, length);
-                    if (!obstacle.Separated(0, path)) {
-                        separated = false;
-                        break;
-                    }
-                }
-                // The path starts outside and has positive distance everywhere.
-                // Its signed minimum lies between the reduced and original endpoint gaps.
-                if (separated) return Clearance.From(end.Gap - allowance * .5f,
-                    allowance * .5f + Roundoff, end.Part, compression);
-            }
+        if (!(length > growth)) return base.Query(sweep, exclude, compression);
+
+        var end = Measure(a, small, exclude, compression, false, out bool clipped);
+        if (!float.IsFinite(end.Gap)) return end;
+        // A path that starts outside every region in play and touches none of their faces stays
+        // outside their union. A start inside a cap's excursion has no such guarantee.
+        if (!clipped && small + end.Gap - allowance > Roundoff &&
+            Separated(a, b, small + end.Gap - allowance, growth, length, exclude)) {
+            // Its signed minimum lies between the reduced and original endpoint gaps.
+            var fast = Clearance.From(end.Gap - allowance * .5f, allowance * .5f + Roundoff, end.Part, compression);
+            if (fast.Quality != Quality.Unknown) return fast;
         }
-        return base.Query(sweep, exclude, compression);
+        var sampled = base.Query(sweep, exclude, compression);
+        if (sampled.Quality != Quality.Unknown || clipped || !float.IsFinite(sampled.Gap)) return sampled;
+        // Certify the threshold itself. The thinned path proves every gap at least minus the
+        // press-in, and the best sample bounds the minimum from above.
+        float thin = small - compression + 3 * Roundoff;
+        float high = sampled.Gap + sampled.Error, low = Roundoff - compression;
+        if (small + end.Gap > thin && thin > Roundoff && high > low && Separated(a, b, thin, growth, length, exclude))
+            return Clearance.From((high + low) * .5f, (high - low) * .5f, sampled.Part, compression);
+        return sampled;
+    }
+
+    bool Separated(Vector3 a, Vector3 b, float radius, float growth, float length, ReadOnlySpan<Part> exclude) {
+        var world = new Path(a, b, radius, growth, length);
+        foreach (var obstacle in obstacles)
+            if (obstacle.Prepare(exclude, out ulong mask) == Readiness.Ready &&
+                !obstacle.Separated(0, world, a, b, radius, growth, mask)) return false;
+        return true;
     }
 
     readonly struct Path {
@@ -58,41 +66,59 @@ public sealed partial class RigidSurface {
             High = Vector3.Max(a + new Vector3(Radius), b + new Vector3(EndRadius));
         }
 
-        public bool Outside(in Node box) {
-            if (Vector3.LessThanAny(High, box.Low) || Vector3.GreaterThanAny(Low, box.High)) return true;
+        public bool Outside(Vector3 low, Vector3 high) {
+            if (Vector3.LessThanAny(High, low) || Vector3.GreaterThanAny(Low, high)) return true;
             // Seek a separating plane through the nearest corner or tangent to the cone.
             // Test the actual support of both end balls, so any axis is safe.
-            Vector3 n = A - Vector3.Clamp(A, box.Low, box.High);
+            Vector3 n = A - Vector3.Clamp(A, low, high);
             float d = n.Length();
             if (d <= Radius) return false;
             float axial = Vector3.Dot(n, Unit);
             if (axial >= d * Sin) return true;
             n -= axial * Unit;
             n = Cos * n + (Sin * n.Length()) * Unit;
-            var corner = Vector3.ConditionalSelect(Vector3.GreaterThan(n, Vector3.Zero), box.High, box.Low);
+            var corner = Vector3.ConditionalSelect(Vector3.GreaterThan(n, Vector3.Zero), high, low);
             float norm = n.Length();
             return Vector3.Dot(n, A - corner) > Radius * norm && Vector3.Dot(n, B - corner) > EndRadius * norm;
         }
     }
 
     sealed partial class Obstacle {
-        public bool Separated(int id, in Path path) {
-            ref readonly var node = ref Nodes[id];
-            if (path.Outside(node)) return true;
-            if (node.Count == 0) return Separated(node.Start, path) && Separated(node.Start + 1, path);
+        public bool Separated(int id, in Path world, Vector3 a, Vector3 b, float radius, float growth, ulong mask) {
+            ref readonly var n = ref top[id];
+            if (world.Outside(n.Low, n.High)) return true;
+            if (n.Count == 0)
+                return Separated(n.Start, world, a, b, radius, growth, mask) &&
+                    Separated(n.Start + 1, world, a, b, radius, growth, mask);
+            int g = n.Start;
+            if (!Member(layout.Segments[g], mask, Faces.InPlay)) return true;
+            // The same path in the group's frame, where lengths shrink by its scale.
+            ref readonly var st = ref states[g];
+            var la = Vector3.Transform(a, st.Inverse);
+            var lb = Vector3.Transform(b, st.Inverse);
+            var path = new Path(la, lb, radius / st.Scale, growth / st.Scale, Vector3.Distance(la, lb));
+            return Clear(g, 0, path, st.Delta);
+        }
+
+        bool Clear(int g, int id, in Path path, float grow) {
+            var nodes = states[g].Mode == Mode.Explicit ? posed[g] : layout.Segments[g].Nodes;
+            ref readonly var node = ref nodes[id];
+            if (path.Outside(node.Low - new Vector3(grow), node.High + new Vector3(grow))) return true;
+            if (node.Count == 0) return Clear(g, node.Start, path, grow) && Clear(g, node.Start + 1, path, grow);
+            var faces = layout.Segments[g].Faces;
             for (int i = node.Start; i < node.Start + node.Count; i++) {
-                var t = tree!.Faces[i];
-                var a = points[t.A];
-                var n = Vector3.Cross(points[t.B] - a, points[t.C] - a);
-                float da = Vector3.Dot(path.A - a, n);
-                float db = Vector3.Dot(path.B - a, n);
-                float norm = n.Length();
+                var t = faces[i];
+                var a = Vertex(g, t.A);
+                var b = Vertex(g, t.B);
+                var c = Vertex(g, t.C);
+                var normal = Vector3.Cross(b - a, c - a);
+                float da = Vector3.Dot(path.A - a, normal);
+                float db = Vector3.Dot(path.B - a, normal);
+                float norm = normal.Length();
                 if (MathF.Abs(da) > path.Radius * norm && MathF.Abs(db) > path.EndRadius * norm && da * db > 0)
                     continue;
                 // A grazing segment may cross the plane beyond the triangle. Try
                 // separating axes from the triangle corners to the tapered side.
-                var b = points[t.B];
-                var c = points[t.C];
                 if (!CornerAxis(path, a, b, c) && !CornerAxis(path, b, c, a) && !CornerAxis(path, c, a, b))
                     return false;
             }

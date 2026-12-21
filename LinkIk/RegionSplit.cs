@@ -2,43 +2,64 @@ using System.Numerics;
 
 namespace LinkIk;
 
-internal sealed record RegionMesh(int Id, Triangle[] Faces, bool Reliable);
+/// <summary>Skin faces of one caller region in one piece. Regions are sorted by ID.</summary>
+internal sealed record RegionMesh(int Id, Triangle[] Faces);
+
+/// <summary>
+/// All cut loops between two regions, capped once. The cap winds outward from Owner, the lower
+/// region index. Invalid when a loop meets a branched cut vertex or cannot be triangulated.
+/// </summary>
+internal sealed record CutPair(int Owner, int Neighbour, Triangle[] Cap, bool Valid);
+
+internal sealed record PieceSplit(RegionMesh[] Regions, CutPair[] Pairs);
 
 /// <summary>Partition once in the bind pose. Caps reuse the rim vertices and all their skin weights.</summary>
 internal static class RegionSplit {
-    public static RegionMesh[] Build(BodyData body, Triangle[] source, PieceMode mode, bool reliable) {
+    public static PieceSplit Build(BodyData body, Triangle[] source, PieceMode mode, bool reliable) {
         int first = body.BoneRegions[0];
         if (source.Length == 0 || !body.BoneRegions.ContainsAnyExcept(first))
-            return [new(first, source, reliable)];
+            return new([new(first, source)], []);
 
-        Dictionary<int, List<Triangle>> groups = [];
+        SortedDictionary<int, List<Triangle>> groups = [];
         foreach (var face in source) {
             int a = Dominant(face.A), b = Dominant(face.B), c = Dominant(face.C);
             int region = body.BoneRegions[b == c ? b : a];
             if (!groups.TryGetValue(region, out var group)) groups.Add(region, group = []);
             group.Add(face);
         }
-        var result = groups.Select(g => new RegionMesh(g.Key, g.Value.ToArray(), reliable)).ToArray();
-        if (!reliable || groups.Count == 1 || mode == PieceMode.Barrier) return result;
+        var regions = groups.Select(g => new RegionMesh(g.Key, g.Value.ToArray())).ToArray();
+        if (!reliable || regions.Length == 1 || mode == PieceMode.Barrier) return new(regions, []);
 
-        // A junction of three regions can look like a simple loop from each region alone.
-        // Each cut edge appears twice with opposite directions. Counting its two starts
-        // therefore counts one incident edge at each endpoint in the whole piece.
-        var edges = result.Select(r => BodyData.Edges(r.Faces)).ToArray();
-        Dictionary<int, int> degree = [];
-        foreach (var set in edges)
-            foreach (var ((a, b), edge) in set) {
-                if (edge.Count != 1) continue;
-                int start = edge.Balance > 0 ? a : b;
-                degree[start] = degree.GetValueOrDefault(start) + 1;
+        // Each directed skin edge has one owner. A cut edge's twin has another owner. A vertex
+        // where three regions meet, or where one region touches itself (a bowtie), has a cut
+        // degree other than two. Only the pairs whose loops pass through it are spoiled.
+        Dictionary<(int From, int To), int> owner = [];
+        for (int r = 0; r < regions.Length; r++)
+            foreach (var t in regions[r].Faces) {
+                owner[(t.A, t.B)] = r;
+                owner[(t.B, t.C)] = r;
+                owner[(t.C, t.A)] = r;
             }
-        bool loops = degree.Values.All(n => n == 2);
-        for (int i = 0; i < result.Length; i++) {
-            var faces = result[i].Faces;
-            bool valid = loops && Close(body.Positions, edges[i], ref faces);
-            result[i] = new(result[i].Id, faces, valid);
+        Dictionary<int, int> degree = [];
+        Dictionary<(int, int), Dictionary<int, int>> rims = [];
+        foreach (var ((from, to), r) in owner) {
+            int other = owner[(to, from)];
+            if (other == r) continue;
+            if (r < other) {
+                degree[from] = degree.GetValueOrDefault(from) + 1;
+                degree[to] = degree.GetValueOrDefault(to) + 1;
+                // The owner's rim runs against its exposed edges.
+                if (!rims.TryGetValue((r, other), out var rim)) rims.Add((r, other), rim = []);
+                rim[to] = from;
+            }
         }
-        return result;
+        var pairs = new List<CutPair>();
+        foreach (var ((r, other), rim) in rims.OrderBy(p => p.Key)) {
+            List<Triangle> cap = [];
+            bool valid = rim.Keys.All(v => degree[v] == 2) && Close(body.Positions, rim, cap);
+            pairs.Add(new(r, other, cap.ToArray(), valid));
+        }
+        return new(regions, pairs.ToArray());
 
         int Dominant(int vertex) {
             var list = body.Weights(vertex);
@@ -49,17 +70,8 @@ internal static class RegionSplit {
         }
     }
 
-    static bool Close(ReadOnlySpan<Vector3> points,
-        Dictionary<(int, int), (int Count, int Balance)> edges, ref Triangle[] faces) {
-        Dictionary<int, int> rim = [];
-        HashSet<int> incoming = [];
-        foreach (var ((a, b), edge) in edges) {
-            if (edge == (2, 0)) continue;
-            // Reverse the exposed edge. A simple rim has one incoming and one outgoing edge at every vertex.
-            var (from, to) = edge.Balance > 0 ? (b, a) : (a, b);
-            if (edge.Count != 1 || !rim.TryAdd(from, to) || !incoming.Add(to)) return false;
-        }
-        List<Triangle> caps = [];
+    static bool Close(ReadOnlySpan<Vector3> points, Dictionary<int, int> rim, List<Triangle> caps) {
+        rim = new(rim);
         while (rim.Count != 0) {
             List<int> loop = [];
             int first = rim.Keys.First(), current = first;
@@ -69,25 +81,28 @@ internal static class RegionSplit {
             } while (current != first);
             if (loop.Count < 3 || !Triangulate(points, loop, caps)) return false;
         }
-        // A cap diagonal already used by the skin would create a nonmanifold edge.
-        foreach (var t in caps)
-            if (Used(t.A, t.B) || Used(t.B, t.C) || Used(t.C, t.A)) return false;
-        if (caps.Count != 0) faces = [.. faces, .. caps];
-        double volume6 = 0;
-        var origin = points[faces[0].A];
-        foreach (var t in faces) {
+        foreach (var t in caps) {
             var a = points[t.A];
-            volume6 += Vector3.Dot(a - origin, Vector3.Cross(points[t.B] - a, points[t.C] - a));
+            if (!(Vector3.Cross(points[t.B] - a, points[t.C] - a).LengthSquared() > 0)) return false;
         }
-        return double.IsFinite(volume6) && volume6 != 0;
-
-        bool Used(int a, int b) => edges.GetValueOrDefault(a < b ? (a, b) : (b, a)).Count == 2;
+        return true;
     }
 
-    readonly record struct Corner(int Index, double U, double V);
+    internal readonly record struct Corner(int Index, double U, double V);
 
-    static double Turn(Corner a, Corner b, Corner c) =>
-        (b.U - a.U) * (c.V - a.V) - (b.V - a.V) * (c.U - a.U);
+    /// <summary>
+    /// Twice the signed area of a projected triangle. Evaluated on the corners sorted by index
+    /// and negated for an odd permutation, so any order of the same corners gives exactly the
+    /// same magnitude and the opposite sign for the opposite orientation, even when rounding.
+    /// </summary>
+    internal static double Turn(Corner a, Corner b, Corner c) {
+        bool odd = false;
+        if (a.Index > b.Index) { (a, b) = (b, a); odd = !odd; }
+        if (b.Index > c.Index) { (b, c) = (c, b); odd = !odd; }
+        if (a.Index > b.Index) { (a, b) = (b, a); odd = !odd; }
+        double turn = (b.U - a.U) * (c.V - a.V) - (b.V - a.V) * (c.U - a.U);
+        return odd ? -turn : turn;
+    }
 
     static bool Intersect(Corner a, Corner b, Corner c, Corner d) =>
         Math.Max(a.U, b.U) >= Math.Min(c.U, d.U) && Math.Max(c.U, d.U) >= Math.Min(a.U, b.U) &&
@@ -122,7 +137,7 @@ internal static class RegionSplit {
             }
         }
 
-        // Both sides must select the same diagonals even when the loop is reversed or rotated.
+        // The result depends only on the cyclic polygon, not on its start or direction.
         while (ring.Count > 3) {
             double shortest = double.PositiveInfinity;
             int best = -1;

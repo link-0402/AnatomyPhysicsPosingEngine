@@ -20,12 +20,13 @@ static class Human
     }
 
     static float Waist(float y) => MathF.Exp(-MathF.Pow((y - 1.08f) / .115f, 2));
-    static float Width(float y) => .17f - .031f * Waist(y);
-    static float Depth(float y) => .107f - .022f * Waist(y);
+    public static float Width(float y) => .17f - .031f * Waist(y);
+    public static float Depth(float y) => .107f - .022f * Waist(y);
     static float ArmRadius(float t) => .056f - .024f * t / .69f;
     static float LegRadius(float y) => .044f + .038f * y / .78f;
 
-    public static BodyData Build()
+    // Without the split the same skin is one region, the truth that does not depend on caps.
+    public static BodyData Build(bool split = true)
     {
         List<Vector3> pos = [];
         List<Influence[]> weights = [];
@@ -163,7 +164,8 @@ static class Human
             }
             End(arm, new(.88f * side, 1.34f, 0), bone + 6);
         }
-        return new BodyData(rig, pos.ToArray(), weights.ToArray(), [new("skin")], [triangles.ToArray()], regions);
+        return new BodyData(rig, pos.ToArray(), weights.ToArray(), [new("skin")], [triangles.ToArray()],
+            split ? regions : null);
     }
 
     static Influence[] Chain(int start, int count, float t)

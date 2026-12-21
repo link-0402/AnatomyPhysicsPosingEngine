@@ -1,11 +1,12 @@
 namespace LinkIk;
 
-// Reconstruct each region directly from the input faces. Any discrepancy with the
-// live provider's cuts should be visible when comparing the two measurements.
+// Reconstruct each region and every cut's cap directly from the input faces, written apart
+// from the live split. Any discrepancy should show when comparing the two measurements.
 internal static class ReferenceSplit {
-    internal readonly record struct Patch(int Region, List<Triangle> Faces, bool Reliable);
+    internal sealed record Cut(int Owner, int Neighbour, List<Triangle> Cap, bool Valid);
+    internal sealed record Split(int[] Ids, List<Triangle>[] Faces, List<Cut> Cuts);
 
-    public static IEnumerable<Patch> Build(BodyData body, int piece) {
+    public static Split Build(BodyData body, int piece) {
         int Bone(int vertex) {
             var weights = body.Weights(vertex);
             int best = 0;
@@ -19,51 +20,39 @@ internal static class ReferenceSplit {
             return body.BoneRegions[b == Bone(t.C) ? b : Bone(t.A)];
         }
 
-        var groups = body.Faces(piece).ToArray().GroupBy(Region).ToArray();
-        if (groups.Length == 0) return [new Patch(0, [], false)];
-        bool split = groups.Length > 1 && body.Pieces[piece].Mode != PieceMode.Barrier;
-        bool reliable = body.Reliable(piece) && (!split || SimpleCuts(groups));
-        var patches = new List<Patch>();
-        foreach (var group in groups) {
-            var triangles = group.ToList();
-            bool valid = reliable && (!split || Close(body, triangles));
-            patches.Add(new Patch(group.Key, triangles, valid));
-        }
-        return patches;
-    }
+        var groups = body.Faces(piece).ToArray().GroupBy(Region).OrderBy(g => g.Key).ToArray();
+        var split = new Split(groups.Select(g => g.Key).ToArray(), groups.Select(g => g.ToList()).ToArray(), []);
+        if (groups.Length < 2 || body.Pieces[piece].Mode == PieceMode.Barrier || !body.Reliable(piece)) return split;
 
-    static bool SimpleCuts(IGrouping<int, Triangle>[] groups) {
-        Dictionary<(int, int), int> owner = [];
+        // Which region owns each directed edge. A cut edge has its twin in another region.
+        Dictionary<(int From, int To), int> side = [];
+        for (int r = 0; r < groups.Length; r++)
+            foreach (var t in split.Faces[r]) {
+                side[(t.A, t.B)] = r;
+                side[(t.B, t.C)] = r;
+                side[(t.C, t.A)] = r;
+            }
         Dictionary<int, int> degree = [];
-        foreach (var group in groups)
-            foreach (var t in group) {
-                Pair(t.A, t.B, group.Key);
-                Pair(t.B, t.C, group.Key);
-                Pair(t.C, t.A, group.Key);
-            }
-        return owner.Count == 0 && degree.Values.All(d => d == 2);
-
-        void Pair(int from, int to, int region) {
-            if (!owner.Remove((to, from), out int other)) owner.Add((from, to), region);
-            else if (other != region) {
-                degree[from] = degree.GetValueOrDefault(from) + 1;
-                degree[to] = degree.GetValueOrDefault(to) + 1;
-            }
+        SortedDictionary<(int, int), Dictionary<int, int>> next = [];
+        foreach (var ((from, to), r) in side) {
+            int other = side[(to, from)];
+            if (other <= r) continue;
+            degree[from] = degree.GetValueOrDefault(from) + 1;
+            degree[to] = degree.GetValueOrDefault(to) + 1;
+            if (!next.TryGetValue((r, other), out var successor)) next.Add((r, other), successor = []);
+            // The owner's rim runs against its own boundary edges.
+            successor[to] = from;
         }
+        foreach (var ((owner, neighbour), successor) in next) {
+            var cap = new List<Triangle>();
+            bool valid = successor.Keys.All(v => degree[v] == 2) && Loops(body, successor, cap);
+            split.Cuts.Add(new(owner, neighbour, cap, valid));
+        }
+        return split;
     }
 
-    static bool Close(BodyData body, List<Triangle> triangles) {
-        // Opposite half-edges cancel. A remaining half-edge belongs to the cut.
-        HashSet<(int From, int To)> edges = [];
-        bool Add(int from, int to) => edges.Remove((to, from)) || edges.Add((from, to));
-        foreach (var t in triangles)
-            if (!Add(t.A, t.B) || !Add(t.B, t.C) || !Add(t.C, t.A)) return false;
-
-        Dictionary<int, int> successor = [];
-        HashSet<int> incoming = [];
-        foreach (var edge in edges)
-            if (!successor.TryAdd(edge.To, edge.From) || !incoming.Add(edge.From)) return false;
-
+    static bool Loops(BodyData body, Dictionary<int, int> successor, List<Triangle> cap) {
+        successor = new(successor);
         while (successor.Count != 0) {
             var loop = new List<int>();
             int first = successor.Keys.First(), current = first;
@@ -72,26 +61,35 @@ internal static class ReferenceSplit {
                 if (!successor.Remove(current, out int next)) return false;
                 current = next;
             } while (current != first);
-            if (loop.Count < 3 || !Triangulate(body, loop, triangles)) return false;
+            if (loop.Count < 3 || !Triangulate(body, loop, cap)) return false;
         }
-        // A cap diagonal cannot reuse an interior skin edge. Verify half-edge
-        // uniqueness after filling all loops, including the new triangles.
-        edges.Clear();
-        foreach (var t in triangles)
-            if (!edges.Add((t.A, t.B)) || !edges.Add((t.B, t.C)) || !edges.Add((t.C, t.A))) return false;
         return true;
     }
 
     readonly record struct Corner(int Index, double U, double V) {
-        public double Side(Corner b, Corner p) => (b.U - U) * (p.V - V) - (b.V - V) * (p.U - U);
         public double Distance2(Corner b) => (U - b.U) * (U - b.U) + (V - b.V) * (V - b.V);
+    }
+
+    // Orientation from the corners in index order, negated for an odd permutation. Reordering
+    // the same corners can then never change the sign through rounding.
+    static double Side(Corner a, Corner b, Corner p) {
+        Span<Corner> c = [a, b, p];
+        int swaps = 0;
+        for (int i = 0; i < 2; i++)
+            for (int j = 0; j < 2 - i; j++)
+                if (c[j].Index > c[j + 1].Index) {
+                    (c[j], c[j + 1]) = (c[j + 1], c[j]);
+                    swaps++;
+                }
+        double side = (c[1].U - c[0].U) * (c[2].V - c[0].V) - (c[1].V - c[0].V) * (c[2].U - c[0].U);
+        return swaps % 2 == 0 ? side : -side;
     }
 
     static bool Intersect(Corner a, Corner b, Corner c, Corner d) {
         static bool Overlap(double a, double b, double c, double d) =>
             Math.Max(a, b) >= Math.Min(c, d) && Math.Max(c, d) >= Math.Min(a, b);
         return Overlap(a.U, b.U, c.U, d.U) && Overlap(a.V, b.V, c.V, d.V)
-            && a.Side(b, c) * a.Side(b, d) <= 0 && c.Side(d, a) * c.Side(d, b) <= 0;
+            && Side(a, b, c) * Side(a, b, d) <= 0 && Side(c, d, a) * Side(c, d, b) <= 0;
     }
 
     static bool Triangulate(BodyData body, List<int> loop, List<Triangle> triangles) {
@@ -128,8 +126,8 @@ internal static class ReferenceSplit {
             }
         }
 
-        // Choose by projected diagonal length and vertex index on both sides
-        // of a cut. Reusing the rim indices makes the cap follow the skinned rim.
+        // Choose by projected diagonal length and vertex index, so the cap depends
+        // only on the loop. Reusing the rim indices makes the cap follow the skinned rim.
         while (polygon.Count >= 3) {
             int tip = -1;
             double best = double.PositiveInfinity;
@@ -139,9 +137,9 @@ internal static class ReferenceSplit {
                 var b = polygon[i];
                 var c = polygon[(i + 1) % count];
                 double cost = a.Distance2(c);
-                if (a.Side(b, c) <= 0 || cost > best || (cost == best && b.Index >= polygon[tip].Index)) continue;
+                if (Side(a, b, c) <= 0 || cost > best || (cost == best && b.Index >= polygon[tip].Index)) continue;
                 if (polygon.Exists(p => p.Index != a.Index && p.Index != b.Index && p.Index != c.Index &&
-                    a.Side(b, p) >= 0 && b.Side(c, p) >= 0 && c.Side(a, p) >= 0)) continue;
+                    Side(a, b, p) >= 0 && Side(b, c, p) >= 0 && Side(c, a, p) >= 0)) continue;
                 best = cost;
                 tip = i;
             }

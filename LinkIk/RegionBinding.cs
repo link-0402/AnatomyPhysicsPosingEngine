@@ -3,123 +3,325 @@ using System.Numerics;
 namespace LinkIk;
 
 public sealed partial class RigidSurface {
-    sealed partial class Tree {
-        // Runs only share a transform when the full influence lists match, not just the bone masks.
-        public (int Start, int Count)[][] Runs = [];
-        public double[] LeafVolumes = [];
-        public double Volume;
+    // Rigid: every bone of the group has the main bone's transform, so rest positions are exact.
+    // Lazy: vertices are blended when a query reaches them, and boxes grow by Delta.
+    // Explicit: posed in world metres at bind, for a distorting main bone or a blend that could fold.
+    enum Mode : byte { Rigid, Lazy, Explicit }
 
-        void BuildBinding(BodyData body) {
-            LeafVolumes = new double[Nodes.Length];
-            for (int id = 0; id < Nodes.Length; id++) {
-                ref readonly var n = ref Nodes[id];
-                for (int j = n.Start; j < n.Start + n.Count; j++) {
-                    var t = Faces[j];
-                    var a = Rest[t.A];
-                    LeafVolumes[id] += Vector3.Dot(a, Vector3.Cross(Rest[t.B] - a, Rest[t.C] - a));
-                }
-                Volume += LeafVolumes[id];
-            }
-            Runs = new (int, int)[Batches.Length][];
-            for (int batch = 0; batch < Batches.Length; batch++) {
-                var ids = Batches[batch].Indices;
-                List<(int, int)> runs = [];
-                for (int i = 0; i < ids.Length;) {
-                    int first = ids[i++];
-                    var weights = body.Weights(Vertices[first]);
-                    int end = first + 1;
-                    while (i < ids.Length && ids[i] == end && weights.SequenceEqual(body.Weights(Vertices[end]))) {
-                        i++;
-                        end++;
-                    }
-                    runs.Add((first, end - first));
-                }
-                Runs[batch] = runs.ToArray();
-            }
-        }
+    struct State {
+        public Matrix4x4 Inverse; // world to the group's frame
+        public float Scale, Delta; // world metres per frame unit; largest blend drift in frame units
+        public Mode Mode;
+    }
+
+    // A region's grid frame and the swept boxes of its groups that moved relative to it.
+    struct Field {
+        public bool Valid;
+        public Matrix4x4 Inverse;
+        public float Scale;
+        public int Moved;
+        public Node Union;
     }
 
     sealed partial class Obstacle {
-        public void Bind() {
-            Reliable = region.Reliable;
-            if (!Reliable) return;
-            var skin = pose.Skin;
-            var main = skin[tree!.Bones[0]];
-            // Measure directly in world space if the inverse would distort distances.
-            var gram = main * Matrix4x4.Transpose(main);
-            bool rigid = MathF.Abs(gram.M11 - 1) + MathF.Abs(gram.M22 - 1) + MathF.Abs(gram.M33 - 1)
-                + MathF.Abs(gram.M12) + MathF.Abs(gram.M13) + MathF.Abs(gram.M23) < 1e-6f;
-            Inverse = Matrix4x4.Identity;
-            ulong moved = 0;
-            if (rigid) {
-                Matrix4x4.Invert(main, out Inverse);
-                foreach (int i in tree.Bones)
-                    if (skin[i] != main) moved |= 1UL << i;
-            } else moved = ulong.MaxValue;
+        readonly BodyPose pose;
+        readonly Layout layout;
+        readonly int actor, piece;
+        readonly Matrix4x4[] inverse, relative;
+        readonly float[] scale, stretch;
+        readonly bool[] similar, same, capBroken;
+        readonly State[] states;
+        readonly Vector3[][] points;
+        readonly Node[][] posed;
+        readonly Node[] top, boxes, regionBoxes;
+        readonly DistanceGrid?[]? grids;
+        readonly Field[] fields = [];
+        readonly Node[][] moved = [];
+        // Per main bone, its map into the principal bone's frame of the region being bound.
+        readonly Matrix4x4[] toPrincipal = [];
+        readonly int[] mapped = [];
+        ulong skipped, broken;
+        bool reliable;
 
-            ulong changed = moved | previous;
-            previous = moved;
-            if (changed == 0) return;
-            for (int i = 0; i < tree.Batches.Length; i++) {
-                var mask = tree.Batches[i].Mask;
-                if ((mask & changed) == 0) continue;
-                foreach (var (first, count) in tree.Runs[i]) {
-                    if ((mask & moved) == 0) {
-                        tree.Rest.AsSpan(first, count).CopyTo(points.AsSpan(first));
-                    } else if (count < 4) {
-                        for (int v = first; v < first + count; v++)
-                            points[v] = Vector3.Transform(pose.Blend(tree.Vertices[v]), Inverse);
-                    } else {
-                        Matrix4x4 blend = default;
-                        foreach (var w in pose.Body.Weights(tree.Vertices[first]))
-                            blend += skin[w.Bone] * w.Weight;
-                        var transform = blend * Inverse;
-                        for (int v = first; v < first + count; v++)
-                            points[v] = Vector3.Transform(tree.Rest[v], transform);
-                    }
-                }
-            }
-            motion.Low = new(float.PositiveInfinity);
-            motion.High = new(float.NegativeInfinity);
-            // Replace the rest contribution of just the deformed leaves. A solid
-            // can flatten completely while each individual face still has area.
-            double volume = tree.Volume;
-            Refit(0, changed, moved, ref volume);
-            if (solid && !(Math.Abs(volume) > 1e-6 * Math.Abs(tree.Volume))) Reliable = false;
+        public Obstacle(BodyPose pose, int piece, Layout layout, bool useGrid) {
+            this.pose = pose;
+            this.layout = layout;
+            this.piece = piece;
+            actor = pose.Actor;
+            inverse = new Matrix4x4[layout.Mains.Length];
+            scale = new float[layout.Mains.Length];
+            similar = new bool[layout.Mains.Length];
+            relative = new Matrix4x4[layout.Links.Length];
+            stretch = new float[layout.Links.Length];
+            same = new bool[layout.Links.Length];
+            capBroken = new bool[layout.Pairs.Length];
+            var segments = layout.Segments;
+            states = new State[segments.Length];
+            points = segments.Select(s => new Vector3[s.Rest.Length]).ToArray();
+            posed = segments.Select(s => (Node[])s.Nodes.Clone()).ToArray();
+            top = (Node[])layout.Top.Clone();
+            boxes = new Node[segments.Length];
+            regionBoxes = new Node[layout.Ids.Length];
+            if (!useGrid) return;
+            grids = Enumerable.Range(0, layout.Ids.Length).Select(layout.Grid).ToArray();
+            fields = new Field[layout.Ids.Length];
+            moved = layout.Solids.Select(s => new Node[s.Length]).ToArray();
+            toPrincipal = new Matrix4x4[layout.Mains.Length];
+            mapped = new int[layout.Mains.Length];
         }
 
-        void Refit(int id, ulong changed, ulong moved, ref double volume) {
-            ulong mask = tree!.Masks[id];
-            if ((mask & changed) == 0) return;
-            ref var n = ref Nodes[id];
-            if (n.Count == 0) {
-                Refit(n.Start, changed, moved, ref volume);
-                Refit(n.Start + 1, changed, moved, ref volume);
-                n.Enclose(Nodes[n.Start], Nodes[n.Start + 1]);
-            } else if ((mask & moved) == 0) {
-                // This leaf has returned to the validated rest shape.
-                n = tree.Nodes[id];
-            } else {
+        public ulong Excluded(ReadOnlySpan<Part> exclude) {
+            ulong mask = 0;
+            if (exclude.IsEmpty) return 0;
+            for (int r = 0; r < layout.Ids.Length && r < 64; r++)
+                if (exclude.Contains(new Part(actor, piece, layout.Ids[r]))) mask |= 1UL << r;
+            return mask;
+        }
+
+        public Readiness Prepare(ReadOnlySpan<Part> exclude, out ulong mask) {
+            mask = Excluded(exclude);
+            // The mask holds 64 regions. Past that a piece is in play unless every region is named.
+            if (layout.Ids.Length > 64) {
+                foreach (int id in layout.Ids)
+                    if (!exclude.Contains(new Part(actor, piece, id))) return Readiness.Unknown;
+                return Readiness.Ineligible;
+            }
+            if ((mask & layout.All) == layout.All) return Readiness.Ineligible;
+            if ((skipped & ~mask) != 0) return Readiness.Unavailable;
+            if (!reliable || (broken & ~mask) != 0) return Readiness.Unknown;
+            // A cap counts only between a region in play and an excluded one.
+            for (int p = 0; p < layout.Pairs.Length; p++) {
+                var pair = layout.Pairs[p];
+                if ((((mask >> pair.Owner) ^ (mask >> pair.Neighbour)) & 1) != 0 && (!pair.Valid || capBroken[p]))
+                    return Readiness.Unknown;
+            }
+            return Readiness.Ready;
+        }
+
+        public float Lower(Vector3 p) => top[0].Distance2(p);
+
+        public int ExplicitGroups => states.Count(s => s.Mode == Mode.Explicit);
+
+        Part Part(int region) => new(actor, piece, region < 0 ? 0 : layout.Ids[region]);
+
+        public void Bind(ulong skip) {
+            skipped = skip;
+            reliable = layout.Reliable;
+            broken = 0;
+            Array.Clear(capBroken);
+            var skin = pose.Skin;
+            for (int i = 0; i < layout.Mains.Length; i++) {
+                var m = skin[layout.Mains[i]];
+                similar[i] = Similar(m, out scale[i]) && Invert(m, out inverse[i]);
+            }
+            for (int j = 0; j < relative.Length; j++) {
+                var (main, bone) = layout.Links[j];
+                same[j] = skin[bone] == skin[layout.Mains[main]];
+                if (same[j] || !similar[main]) continue;
+                relative[j] = skin[bone] * inverse[main];
+                stretch[j] = Stretch(relative[j]);
+            }
+
+            var segments = layout.Segments;
+            double volume = 0;
+            bool posedAll = layout.Solid;
+            for (int g = 0; g < segments.Length; g++) {
+                var s = segments[g];
+                ref var st = ref states[g];
+                bool skipping = s.Region >= 0 ? (skip >> s.Region & 1) != 0 :
+                    (skip >> layout.Pairs[s.Pair].Owner & 1) != 0 && (skip >> layout.Pairs[s.Pair].Neighbour & 1) != 0;
+                st.Mode = Mode.Explicit;
+                if (similar[s.MainIndex]) {
+                    float delta = 0, risk = 0, worst = 0;
+                    bool rigid = true;
+                    for (int k = 0; k < s.Slots.Length; k++) {
+                        int j = s.Slots[k];
+                        if (same[j]) continue;
+                        rigid = false;
+                        risk += s.Most[k] * stretch[j];
+                        worst = MathF.Max(worst, stretch[j]);
+                        delta += s.Most[k] * Drift(relative[j], s.Center, s.Half);
+                    }
+                    // A blend of maps all within distance one of the identity cannot fold.
+                    // Beyond that, pose explicitly so that collapsed faces are caught. Per vertex the
+                    // blend is also within the other bones' total weight times the largest stretch.
+                    risk = MathF.Min(risk, s.Off * worst);
+                    if (rigid || risk < 1 || skipping) {
+                        st.Mode = rigid ? Mode.Rigid : Mode.Lazy;
+                        st.Inverse = inverse[s.MainIndex];
+                        st.Scale = scale[s.MainIndex];
+                        st.Delta = rigid ? 0 : delta;
+                        boxes[g] = Box(s.Center, s.Half + new Vector3(st.Delta), skin[s.Main]);
+                        if (s.Region >= 0) posedAll = false;
+                    }
+                }
+                if (st.Mode != Mode.Explicit) continue;
+                st.Inverse = Matrix4x4.Identity;
+                st.Scale = 1;
+                st.Delta = 0;
+                if (!Pose(g, ref volume)) {
+                    if (s.Region >= 0) broken |= 1UL << s.Region;
+                    else capBroken[s.Pair] = true;
+                }
+                boxes[g] = posed[g][0];
+            }
+            // Only a fully posed solid has a meaningful signed volume to check.
+            if (posedAll && !(Math.Abs(volume) > 1e-6 * Math.Abs(layout.Volume * pose.ModelToWorld.GetDeterminant())))
+                reliable = false;
+
+            for (int id = top.Length - 1; id >= 0; id--) {
+                ref var n = ref top[id];
+                if (n.Count != 0) (n.Low, n.High) = (boxes[n.Start].Low, boxes[n.Start].High);
+                else n.Enclose(top[n.Start], top[n.Start + 1]);
+            }
+            for (int r = 0; r < regionBoxes.Length; r++) {
+                ref var box = ref regionBoxes[r];
+                box.Low = new(float.PositiveInfinity);
+                box.High = new(float.NegativeInfinity);
+                foreach (var (g, _) in layout.Solids[r]) box.Enclose(box, boxes[g]);
+            }
+            if (grids != null) BindFields(skin);
+        }
+
+        void BindFields(ReadOnlySpan<Matrix4x4> skin) {
+            Array.Clear(mapped);
+            for (int r = 0; r < fields.Length; r++) {
+                ref var f = ref fields[r];
+                int main = layout.Principal[r];
+                f.Valid = grids![r] != null && similar[main];
+                if (!f.Valid) continue;
+                f.Inverse = inverse[main];
+                f.Scale = scale[main];
+                f.Moved = 0;
+                f.Union.Low = new(float.PositiveInfinity);
+                f.Union.High = new(float.NegativeInfinity);
+                var principal = skin[layout.Mains[main]];
+                foreach (var (g, _) in layout.Solids[r]) {
+                    var s = layout.Segments[g];
+                    bool still = states[g].Mode != Mode.Explicit && skin[s.Main] == principal;
+                    for (int k = 0; still && k < s.SlotBones.Length; k++) still = skin[s.SlotBones[k]] == principal;
+                    if (still) continue;
+                    // A face moving linearly from rest stays within its rest and posed boxes.
+                    Node box;
+                    if (states[g].Mode == Mode.Explicit)
+                        box = Box((boxes[g].Low + boxes[g].High) * .5f, (boxes[g].High - boxes[g].Low) * .5f, f.Inverse);
+                    else {
+                        // Once per main bone and region.
+                        int m = s.MainIndex;
+                        if (mapped[m] != r + 1) {
+                            toPrincipal[m] = skin[s.Main] * f.Inverse;
+                            mapped[m] = r + 1;
+                        }
+                        box = Box(s.Center, s.Half + new Vector3(states[g].Delta), toPrincipal[m]);
+                    }
+                    box.Low = Vector3.Min(box.Low, s.Nodes[0].Low);
+                    box.High = Vector3.Max(box.High, s.Nodes[0].High);
+                    moved[r][f.Moved++] = box;
+                    f.Union.Enclose(f.Union, box);
+                }
+            }
+        }
+
+        // Blend every vertex in world metres and refit the copy of the rest tree.
+        bool Pose(int g, ref double volume) {
+            var s = layout.Segments[g];
+            var p = points[g];
+            for (int v = 0; v < p.Length; v++) p[v] = pose.Blend(s.Vertices[v]);
+            var nodes = posed[g];
+            bool ok = true;
+            for (int id = nodes.Length - 1; id >= 0; id--) {
+                ref var n = ref nodes[id];
+                if (n.Count == 0) {
+                    n.Enclose(nodes[n.Start], nodes[n.Start + 1]);
+                    continue;
+                }
                 var low = new Vector3(float.PositiveInfinity);
                 var high = new Vector3(float.NegativeInfinity);
-                volume -= tree.LeafVolumes[id];
                 for (int i = n.Start; i < n.Start + n.Count; i++) {
-                    var t = tree.Faces[i];
-                    var a = points[t.A];
-                    var b = points[t.B];
-                    var c = points[t.C];
+                    var t = s.Faces[i];
+                    Vector3 a = p[t.A], b = p[t.B], c = p[t.C];
                     low = Vector3.Min(low, Vector3.Min(a, Vector3.Min(b, c)));
                     high = Vector3.Max(high, Vector3.Max(a, Vector3.Max(b, c)));
                     var normal = Vector3.Cross(b - a, c - a);
-                    volume += Vector3.Dot(a, normal);
+                    if (s.Region >= 0) volume += Vector3.Dot(a, normal);
                     float area = normal.LengthSquared();
-                    if (!(area > 0 && float.IsFinite(area))) Reliable = false;
+                    ok &= area > 0 && float.IsFinite(area);
                 }
                 n.Low = low;
                 n.High = high;
-                motion.Low = Vector3.Min(motion.Low, Vector3.Min(low, tree.Nodes[id].Low));
-                motion.High = Vector3.Max(motion.High, Vector3.Max(high, tree.Nodes[id].High));
             }
+            return ok;
+        }
+
+        // An affine inverse from the cofactors of the linear part. The general 4x4 inverse costs
+        // about 200 ns, most of a bind that every weighted bone moves in.
+        static bool Invert(in Matrix4x4 m, out Matrix4x4 inverse) {
+            if (m.M14 != 0 || m.M24 != 0 || m.M34 != 0 || m.M44 != 1) return Matrix4x4.Invert(m, out inverse);
+            float c11 = m.M22 * m.M33 - m.M23 * m.M32, c12 = m.M23 * m.M31 - m.M21 * m.M33, c13 = m.M21 * m.M32 - m.M22 * m.M31;
+            float det = m.M11 * c11 + m.M12 * c12 + m.M13 * c13;
+            inverse = default;
+            if (!(MathF.Abs(det) > 0) || !float.IsFinite(det)) return false;
+            float d = 1 / det;
+            inverse.M11 = c11 * d;
+            inverse.M21 = c12 * d;
+            inverse.M31 = c13 * d;
+            inverse.M12 = (m.M13 * m.M32 - m.M12 * m.M33) * d;
+            inverse.M22 = (m.M11 * m.M33 - m.M13 * m.M31) * d;
+            inverse.M32 = (m.M12 * m.M31 - m.M11 * m.M32) * d;
+            inverse.M13 = (m.M12 * m.M23 - m.M13 * m.M22) * d;
+            inverse.M23 = (m.M13 * m.M21 - m.M11 * m.M23) * d;
+            inverse.M33 = (m.M11 * m.M22 - m.M12 * m.M21) * d;
+            inverse.M41 = -(m.M41 * inverse.M11 + m.M42 * inverse.M21 + m.M43 * inverse.M31);
+            inverse.M42 = -(m.M41 * inverse.M12 + m.M42 * inverse.M22 + m.M43 * inverse.M32);
+            inverse.M43 = -(m.M41 * inverse.M13 + m.M42 * inverse.M23 + m.M43 * inverse.M33);
+            inverse.M44 = 1;
+            return true;
+        }
+
+        // Distances in a similarity's frame times its scale are world metres.
+        static bool Similar(in Matrix4x4 m, out float scale) {
+            var gram = m * Matrix4x4.Transpose(m);
+            float s2 = (gram.M11 + gram.M22 + gram.M33) / 3;
+            scale = MathF.Sqrt(s2);
+            return s2 > 0 && float.IsFinite(s2) &&
+                MathF.Abs(gram.M11 - s2) + MathF.Abs(gram.M22 - s2) + MathF.Abs(gram.M33 - s2) +
+                MathF.Abs(gram.M12) + MathF.Abs(gram.M13) + MathF.Abs(gram.M23) < 1e-6f * s2;
+        }
+
+        // An upper bound on the spectral norm of the linear part minus the identity. For a rotation
+        // times a scale s by an angle t it is exactly sqrt(s^2 - 2 s cos t + 1), with 2 s cos t the
+        // trace minus s. Within the similarity tolerance the linear part is s U, U a rotation, to
+        // 1e-6 s, so its trace is off by at most 3e-6 s: that slack goes under the root, the
+        // distance to s U outside it. Otherwise the Frobenius norm bounds it.
+        static float Stretch(in Matrix4x4 r) {
+            float det = r.M11 * (r.M22 * r.M33 - r.M23 * r.M32) - r.M12 * (r.M21 * r.M33 - r.M23 * r.M31) +
+                r.M13 * (r.M21 * r.M32 - r.M22 * r.M31);
+            if (det > 0 && Similar(r, out float s)) {
+                float trace = r.M11 + r.M22 + r.M33;
+                return MathF.Sqrt(MathF.Max(0, s * s - (trace - s) + 1) + 4e-6f * (1 + s)) + 2e-6f * (1 + s);
+            }
+            float a = r.M11 - 1, b = r.M22 - 1, c = r.M33 - 1;
+            return MathF.Sqrt(a * a + b * b + c * c + r.M12 * r.M12 + r.M13 * r.M13 + r.M21 * r.M21 +
+                r.M23 * r.M23 + r.M31 * r.M31 + r.M32 * r.M32);
+        }
+
+        // The largest |(R - I) v| over the box around c with half extents h.
+        static float Drift(in Matrix4x4 r, Vector3 c, Vector3 h) {
+            var spread = new Vector3(
+                MathF.Abs(r.M11 - 1) * h.X + MathF.Abs(r.M21) * h.Y + MathF.Abs(r.M31) * h.Z,
+                MathF.Abs(r.M12) * h.X + MathF.Abs(r.M22 - 1) * h.Y + MathF.Abs(r.M32) * h.Z,
+                MathF.Abs(r.M13) * h.X + MathF.Abs(r.M23) * h.Y + MathF.Abs(r.M33 - 1) * h.Z);
+            return Vector3.Distance(Vector3.Transform(c, r), c) + spread.Length();
+        }
+
+        // The box around c with half extents h, mapped by an affine transform.
+        static Node Box(Vector3 c, Vector3 h, in Matrix4x4 m) {
+            var center = Vector3.Transform(c, m);
+            var extent = new Vector3(
+                MathF.Abs(m.M11) * h.X + MathF.Abs(m.M21) * h.Y + MathF.Abs(m.M31) * h.Z,
+                MathF.Abs(m.M12) * h.X + MathF.Abs(m.M22) * h.Y + MathF.Abs(m.M32) * h.Z,
+                MathF.Abs(m.M13) * h.X + MathF.Abs(m.M23) * h.Y + MathF.Abs(m.M33) * h.Z);
+            return new() { Low = center - extent, High = center + extent };
         }
     }
 }

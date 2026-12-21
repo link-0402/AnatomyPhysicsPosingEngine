@@ -12,6 +12,19 @@ void Check(string name, bool ok, string detail = "") {
 static bool Near(float actual, float expected, float tolerance = 1e-5f) =>
     MathF.Abs(actual - expected) <= tolerance;
 
+// "round3" and "round4" run only the clearance's edge cases.
+if (args.Contains("round3")) {
+    RoundThree.Run(Check);
+    Console.WriteLine(failed == 0 ? "all passed" : $"{failed} failed");
+    return failed;
+}
+
+if (args.Contains("round4")) {
+    RoundFour.Run(Check);
+    Console.WriteLine(failed == 0 ? "all passed" : $"{failed} failed");
+    return failed;
+}
+
 var identity = Matrix4x4.Identity;
 var x = Vector3.UnitX;
 var y = Vector3.UnitY;
@@ -169,6 +182,8 @@ foreach (var provider in all) {
 }
 Check("queries allocate nothing and intervals cover the reference", Bench.Run());
 RegionTests.Run(Check);
+RoundThree.Run(Check);
+RoundFour.Run(Check);
 HumanBench.Run(Check);
 
 Console.WriteLine(failed == 0 ? "all passed" : $"{failed} failed");

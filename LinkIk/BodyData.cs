@@ -21,7 +21,7 @@ public sealed class BodyData {
     readonly Bone[] bones;
     readonly Matrix4x4[] inverseBind;
     readonly int[] boneRegions;
-    readonly RegionMesh[][] regions;
+    readonly PieceSplit[] splits;
     readonly Vector3[] positions;
     readonly Influence[][] weights;
     readonly Piece[] pieces;
@@ -32,7 +32,8 @@ public sealed class BodyData {
     /// <summary>Caller-defined mask region of each bone. The default assigns every bone to zero.</summary>
     public ReadOnlySpan<int> BoneRegions => boneRegions;
     internal ReadOnlySpan<Matrix4x4> InverseBind => inverseBind;
-    internal ReadOnlySpan<RegionMesh> Regions(int piece) => regions[piece];
+    internal ReadOnlySpan<RegionMesh> Regions(int piece) => splits[piece].Regions;
+    internal PieceSplit Split(int piece) => splits[piece];
     public ReadOnlySpan<Vector3> Positions => positions;
     public ReadOnlySpan<Piece> Pieces => pieces;
     public ReadOnlySpan<Influence> Weights(int vertex) => weights[vertex];
@@ -51,7 +52,7 @@ public sealed class BodyData {
             throw new ArgumentException("Expected one region ID per bone.", nameof(boneRegions));
         this.boneRegions = boneRegions == null ? new int[bones.Length] : (int[])boneRegions.Clone();
         inverseBind = new Matrix4x4[bones.Length];
-        regions = new RegionMesh[pieces.Length][];
+        splits = new PieceSplit[pieces.Length];
         this.positions = (Vector3[])positions.Clone();
         this.pieces = (Piece[])pieces.Clone();
         this.weights = new Influence[weights.Length][];
@@ -90,7 +91,7 @@ public sealed class BodyData {
                 if ((uint)t.A >= positions.Length || (uint)t.B >= positions.Length || (uint)t.C >= positions.Length)
                     throw new ArgumentException("Invalid triangle index.");
             reliable[i] = Validate(pieces[i], ref this.faces[i]);
-            regions[i] = pieces[i].Mode == PieceMode.Ignore ? [] :
+            splits[i] = pieces[i].Mode == PieceMode.Ignore ? new([], []) :
                 RegionSplit.Build(this, this.faces[i], pieces[i].Mode, reliable[i]);
         }
     }

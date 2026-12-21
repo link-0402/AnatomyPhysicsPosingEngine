@@ -8,8 +8,8 @@ static class RegionTests
     public static void Run(Action<string, bool, string> check)
     {
         var body = Human.Build();
-        check("one indexed skin has six separately closed regions", body.Pieces.Length == 1 &&
-            body.Regions(0).Length == 6 && body.Regions(0).ToArray().All(region => region.Reliable),
+        check("one indexed skin has six regions and five capped cuts", body.Pieces.Length == 1 &&
+            body.Regions(0).Length == 6 && body.Split(0).Pairs.Length == 5 && body.Split(0).Pairs.All(pair => pair.Valid),
             $"{body.Faces(0).Length} triangles, {body.Bones.Length} bones");
 
         foreach (bool across in new[] { false, true })
@@ -84,6 +84,8 @@ static class RegionTests
 
         // Three sectors meet at each pole. Every sector in isolation has a simple rim,
         // but independently capping them would leave the centre of the solid empty.
+        // With nothing excluded the union is the original solid; excluding a sector needs
+        // the branched cuts, which cannot be capped.
         var ring = new Vector3[8];
         ring[6] = y;
         ring[7] = -y;
@@ -102,8 +104,11 @@ static class RegionTests
             [new("junction")], [sides.ToArray()], [0, 0, 1, 1, 2, 2, 0, 0]);
         var scene3 = new BodySnapshot(new BodyPose(1, junction, joints.Select(b => b.Reference).ToArray(),
             Vector3.One, Matrix4x4.Identity));
+        var centre = Sweep.Ball(default);
+        var results = new IBodyClearance[] { new RigidSurface(scene3), new MeshReference(scene3) }
+            .Select(p => (whole: p.Query(centre).Quality, masked: p.Query(centre, [Left]).Quality)).ToArray();
         check("three-way cut cannot clear the centre", junction.Reliable(0) &&
-            new RigidSurface(scene3).Query(Sweep.Ball(default)).Quality == Quality.Unknown &&
-            new MeshReference(scene3).Query(Sweep.Ball(default)).Quality == Quality.Unknown, "");
+            results.All(r => r.whole == Quality.ProvenInside && r.masked == Quality.Unknown),
+            string.Join(", ", results));
     }
 }

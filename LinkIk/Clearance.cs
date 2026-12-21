@@ -27,6 +27,8 @@ public enum Quality {
 /// Minimum signed gap over eligible parts and the sweep, positive outside.
 /// Gap ± Error includes approximation and sampling. Part minimizes the estimate, not necessarily
 /// the true gap in a tie or within error. Ignore Part when Gap is not finite.
+/// With a region excluded, outside the body in play and nearest to a cap, Gap is a lower bound
+/// only: the true gap can be larger than Gap + Error. Such an answer is never ProvenInside.
 /// </summary>
 public readonly record struct Clearance(float Gap, float Error, Part Part, Quality Quality) {
     public static Clearance Unavailable => new(float.NaN, float.PositiveInfinity, default, Quality.Unavailable);
@@ -79,6 +81,9 @@ public abstract class SampledClearance(BodySnapshot snapshot) : IBodyClearance {
         if (!float.IsFinite(b.Gap)) return b;
         var best = a.Gap < b.Gap ? a : b;
         float error = MathF.Max(a.Error, b.Error);
+        // A sample's gap can be a lower bound that its own answer did not call inside. The sweep
+        // is inside only when some sample is.
+        bool inside = a.Quality == Quality.ProvenInside || b.Quality == Quality.ProvenInside;
         float step = travel / steps;
 
         // Bisect at most six times. The lower bounds from both ends hold everywhere
@@ -97,12 +102,14 @@ public abstract class SampledClearance(BodySnapshot snapshot) : IBodyClearance {
                 exclude, compression);
             if (!float.IsFinite(hit.Gap)) return hit;
             if (hit.Gap < best.Gap) best = hit;
+            inside |= hit.Quality == Quality.ProvenInside;
             error = MathF.Max(error, hit.Error);
             stack[count++] = (mid, right, hit.Gap, gb);
             stack[count++] = (left, mid, ga, hit.Gap);
         }
         // On each remaining step the nearest endpoint is at most half a step away.
-        return Clearance.From(best.Gap, error + step * .5f, best.Part, compression);
+        var result = Clearance.From(best.Gap, error + step * .5f, best.Part, compression);
+        return result.Quality == Quality.ProvenInside && !inside ? result with { Quality = Quality.Unknown } : result;
     }
 }
 
