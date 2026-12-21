@@ -25,6 +25,22 @@ if (args.Contains("round4")) {
     return failed;
 }
 
+// "fixture <folder>" describes a recording and checks its checksum; "fixtures" runs only the loader's tests.
+if (args.Length >= 2 && args[0] == "fixture")
+    return FixtureTests.Describe(args[1]);
+
+// "fixture-write <new folder>" writes the loader tests' recording, to try "fixture" on.
+if (args.Length >= 2 && args[0] == "fixture-write") {
+    FixtureWriter.Write(args[1]);
+    return 0;
+}
+
+if (args.Contains("fixtures")) {
+    FixtureTests.Run(Check);
+    Console.WriteLine(failed == 0 ? "all passed" : $"{failed} failed");
+    return failed;
+}
+
 var identity = Matrix4x4.Identity;
 var x = Vector3.UnitX;
 var y = Vector3.UnitY;
@@ -184,6 +200,7 @@ Check("queries allocate nothing and intervals cover the reference", Bench.Run())
 RegionTests.Run(Check);
 RoundThree.Run(Check);
 RoundFour.Run(Check);
+FixtureTests.Run(Check);
 HumanBench.Run(Check);
 
 Console.WriteLine(failed == 0 ? "all passed" : $"{failed} failed");
