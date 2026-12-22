@@ -54,6 +54,13 @@ public sealed partial class RigidSurface : SampledClearance {
         return float.NaN;
     }
 
+    /// <summary>How far p is from the nearest skin of one piece, on either side of it.</summary>
+    internal float SkinAt(int actor, int piece, Vector3 p) {
+        foreach (var obstacle in obstacles)
+            if (obstacle.Is(actor, piece)) return obstacle.SkinAt(p);
+        return float.PositiveInfinity;
+    }
+
     /// <summary>Test aid: the uncancelled edges of a piece's crossing chain, and its winding number
     /// counted without pruning.</summary>
     internal int OpenEdges(int actor, int piece, ReadOnlySpan<Part> exclude, bool skin) {

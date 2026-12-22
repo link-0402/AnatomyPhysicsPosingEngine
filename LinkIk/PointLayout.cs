@@ -19,6 +19,8 @@ sealed class PointLayout {
     const float Layer = .2f;
 
     static readonly ConditionalWeakTable<BodyData, List<PointLayout>> Built = [];
+    // It is built while a game runs: half the machine at most.
+    static readonly ParallelOptions Half = new() { MaxDegreeOfParallelism = Math.Max(1, Environment.ProcessorCount / 2) };
 
     /// <summary>One region of one piece, with its ranges in <see cref="Samples"/> and <see cref="Guards"/>.</summary>
     public readonly record struct Patch(int Piece, int Region, bool Solid, bool Reliable,
@@ -70,6 +72,8 @@ sealed class PointLayout {
         var boxes = new (Vector3 Low, Vector3 High)[pieces.Length];
         for (int p = 0; p < pieces.Length; p++) boxes[p] = Box(body, p);
         bool Solid(int p) => pieces[p].Mode is PieceMode.Closed or PieceMode.BodySurface && body.Reliable(p);
+        var winding = new RestWinding[pieces.Length];
+        for (int p = 0; p < pieces.Length; p++) if (Solid(p)) winding[p] = new(body, p);
 
         List<Patch> patches = [];
         Builder samples = new(body), guards = new(body);
@@ -86,18 +90,20 @@ sealed class PointLayout {
             var kept = new List<Candidate>[regions.Length];
             for (int r = 0; r < regions.Length; r++) {
                 var all = Candidates(body, regions[r].Faces, normals, spacing);
-                kept[r] = Thin(signed ? Outward(all, rest, p, near, boxes) : all, spacing);
+                kept[r] = Thin(signed ? Outward(all, rest, winding, p, near, boxes) : all, spacing);
                 Inner += kept[r].Count(c => c.Inner);
             }
-            var held = (signed ? Balls(rest, p, boxes[p], kept, spacing) : []).ToLookup(b => b.Region);
+            var held = (signed ? Balls(rest, winding[p], p, boxes[p], kept, spacing) : []).ToLookup(b => b.Region);
             for (int r = 0; r < regions.Length; r++) {
                 int sample = samples.Count, guard = guards.Count;
                 foreach (var c in kept[r]) samples.Add(c.Face, c.Share, c.Way);
-                depths.AddRange(Behind(signed ? rest : null, p, kept[r], spacing));
-                foreach (var (at, radius, _) in held[r]) {
-                    guards.Add(at, kept[r], radius + Margin + 1.5f * spacing);
-                    balls.Add(new(at, radius));
-                }
+                depths.AddRange(Behind(signed ? rest : null, winding[p], p, kept[r], spacing));
+                var own = held[r].ToArray();
+                var each = new Builder[own.Length];
+                var skin = kept[r];
+                Parallel.For(0, own.Length, Half, i => (each[i] = new(body)).Add(own[i].At, skin, own[i].Radius + Margin + 1.5f * spacing));
+                foreach (var one in each) guards.Add(one);
+                foreach (var (at, radius, _) in own) balls.Add(new(at, radius));
                 patches.Add(new(p, regions[r].Id, solid, body.Reliable(p) && regions.Length <= 64, sample, samples.Count, guard, guards.Count));
             }
         }
@@ -185,17 +191,16 @@ sealed class PointLayout {
 
     // Turn every normal to the side with less winding, and mark the candidates with the body on both. Those
     // stay: another pose, or a mask that takes the solid over them away, can lay them bare.
-    static List<Candidate> Outward(List<Candidate> all, RigidSurface rest, int piece, int[] near,
+    static List<Candidate> Outward(List<Candidate> all, RigidSurface rest, RestWinding[] winding, int piece, int[] near,
         (Vector3 Low, Vector3 High)[] boxes) {
         var turned = new Candidate[all.Count];
         // Where both sides are empty (a shell thinner than the test) the faces' order decides.
         int along = 0, against = 0;
         var unsure = new bool[all.Count];
-        Parallel.For(0, all.Count, i => {
+        Parallel.For(0, all.Count, Half, i => {
             var c = turned[i] = all[i];
-            float above = Wound(piece, c.At + c.Way * Aside), below = Wound(piece, c.At - c.Way * Aside);
-            if (above >= .75f && below >= .75f || near.Any(o => Holds(boxes[o], c.At) &&
-                    Wound(o, c.At + c.Way * Aside) >= .75f && Wound(o, c.At - c.Way * Aside) >= .75f)) {
+            var (above, below) = Sides(piece, c);
+            if (above >= .75f && below >= .75f || near.Any(o => Holds(boxes[o], c.At) && Sides(o, c) is (>= .75f, >= .75f))) {
                 turned[i] = c with { Inner = true };
                 return;
             }
@@ -210,26 +215,37 @@ sealed class PointLayout {
             if (unsure[i] && against > along) turned[i] = turned[i] with { Way = -turned[i].Way };
         return [.. turned];
 
-        float Wound(int p, Vector3 at) => MathF.Abs(rest.WindingAt(0, p, at, default, true, out _));
+        (float, float) Sides(int p, in Candidate c) {
+            Vector3 over = c.At + c.Way * Aside, under = c.At - c.Way * Aside;
+            float above = winding[p].At(over), below = winding[p].At(under);
+            return Close(above, .75f) || Close(below, .75f) || Close(MathF.Abs(above - below), .25f)
+                ? (Wound(rest, p, over), Wound(rest, p, under)) : (above, below);
+        }
     }
+
+    static bool Close(float winding, float threshold) => MathF.Abs(winding - threshold) < RestWinding.Slack;
+
+    static float Wound(RigidSurface rest, int piece, Vector3 at) => MathF.Abs(rest.WindingAt(0, piece, at, default, true, out _));
 
     // Walk in from each sample until the winding number says the body has ended, half a spacing at a
     // time for ten. An open patch of skin has no body behind it, however long its normal line is.
-    static float[] Behind(RigidSurface? rest, int piece, List<Candidate> kept, float spacing) {
+    static float[] Behind(RigidSurface? rest, RestWinding winding, int piece, List<Candidate> kept, float spacing) {
         const int most = 20;
         var depth = new float[kept.Count];
         if (rest == null) return depth;
-        Parallel.For(0, kept.Count, i => {
+        Parallel.For(0, kept.Count, Half, i => {
             if (kept[i].Inner) {
                 depth[i] = -1;
                 return;
             }
             float step = spacing * .5f;
             int n = 0;
-            while (n < most && MathF.Abs(rest.WindingAt(0, piece, kept[i].At - kept[i].Way * (Aside + n * step), default, true, out _)) >= .5f) n++;
+            while (n < most && Within(kept[i].At - kept[i].Way * (Aside + n * step))) n++;
             depth[i] = n == most ? float.PositiveInfinity : n * step;
         });
         return depth;
+
+        bool Within(Vector3 at) => winding.At(at) is var w && Close(w, .5f) ? Wound(rest, piece, at) >= .5f : w >= .5f;
     }
 
     // Greedy: a candidate is dropped only next to a kept one of the same layer that faces its way. Rims go first and
@@ -265,61 +281,123 @@ sealed class PointLayout {
     // largest ball that can, so few balls are needed. A spot belongs to the region of its nearest
     // skin, and a ball reaches at most Deep past its own region: an excluded arm leaves no ball
     // where it was.
-    static List<(Vector3 At, float Radius, int Region)> Balls(RigidSurface rest, int piece, (Vector3 Low, Vector3 High) box,
-        List<Candidate>[] skin, float spacing) {
+    static List<(Vector3 At, float Radius, int Region)> Balls(RigidSurface rest, RestWinding winding, int piece,
+        (Vector3 Low, Vector3 High) box, List<Candidate>[] skin, float spacing) {
         var (low, size) = (box.Low, box.High - box.Low);
         float deep = Deep * spacing;
         if (!(MathF.Min(size.X, MathF.Min(size.Y, size.Z)) > 2 * deep) || skin.All(s => s.Count == 0)) return [];
         // At most 512 steps along an axis, for a body in odd units.
         float step = MathF.Max(spacing * .75f, MathF.Max(size.X, MathF.Max(size.Y, size.Z)) / 512);
         int nx = (int)(size.X / step) + 1, ny = (int)(size.Y / step) + 1, nz = (int)(size.Z / step) + 1;
-        var rows = new List<(Vector3 At, float Radius, int Region)>[ny];
-        Parallel.For(0, ny, y => {
-            var row = rows[y] = [];
-            for (int z = 0; z < nz; z++)
-                for (int x = 0; x < nx; x++) {
-                    var p = low + new Vector3(x, y, z) * step;
-                    float depth = -rest.SignedAt(0, piece, p, default);
-                    if (!(depth >= deep)) continue;
-                    float own = float.PositiveInfinity, other = own;
-                    int region = 0;
-                    for (int r = 0; r < skin.Length; r++) {
-                        float least = float.PositiveInfinity;
-                        foreach (var c in skin[r]) least = MathF.Min(least, Vector3.DistanceSquared(c.At, p));
-                        if (least < own) (own, other, region) = (least, own, r);
-                        else other = MathF.Min(other, least);
+        var near = Array.ConvertAll(skin, s => new Cloud([.. s.Select(c => c.At)]));
+        // In blocks: one with no skin near and its middle outside lies outside as a whole.
+        const int block = 4;
+        float half = step * (block - 1) * .5f, corner = half * MathF.Sqrt(3);
+        int across = (nx + block - 1) / block, blocks = across * ((nz + block - 1) / block);
+        var found = new List<(int Order, Vector3 At, float Radius, int Region)>[(ny + block - 1) / block * blocks];
+        Parallel.For(0, found.Length, Half, b => {
+            var list = found[b] = [];
+            int x0 = b % blocks % across * block, z0 = b % blocks / across * block, y0 = b / blocks * block;
+            var middle = low + new Vector3(x0, y0, z0) * step + new Vector3(half);
+            if (rest.SkinAt(0, piece, middle) > 2 * corner && winding.At(middle) < RestWinding.Slack) return;
+            for (int y = y0; y < Math.Min(y0 + block, ny); y++)
+                for (int z = z0; z < Math.Min(z0 + block, nz); z++)
+                    for (int x = x0; x < Math.Min(x0 + block, nx); x++) {
+                        var p = low + new Vector3(x, y, z) * step;
+                        float w = winding.At(p);
+                        if (w < .75f - RestWinding.Slack) continue;
+                        float depth = Close(w, .75f) ? -rest.SignedAt(0, piece, p, default) : rest.SkinAt(0, piece, p);
+                        if (!(depth >= deep)) continue;
+                        float own = float.PositiveInfinity, other = own;
+                        int region = 0;
+                        for (int r = 0; r < near.Length; r++) {
+                            float least = near[r].Nearest(p);
+                            if (least < own) (own, other, region) = (least, own, r);
+                            else other = MathF.Min(other, least);
+                        }
+                        // Whatever lies within half the difference of the two distances is nearer to the own skin.
+                        float room = (MathF.Sqrt(other) - MathF.Sqrt(own)) * .5f + deep;
+                        list.Add(((y * nz + z) * nx + x, p, MathF.Min(depth - Margin, room), region));
                     }
-                    // Whatever lies within half the difference of the two distances is nearer to the own skin.
-                    float room = (MathF.Sqrt(other) - MathF.Sqrt(own)) * .5f + deep;
-                    row.Add((p, MathF.Min(depth - Margin, room), region));
-                }
         });
-        var points = rows.SelectMany(r => r).OrderByDescending(p => p.Radius).ToArray();
-        var reach = Array.ConvertAll(points, p => p.Radius - step * .87f is > 0 and var r ? r * r : -1);
-        var held = new bool[points.Length];
-        List<(Vector3, float, int)> balls = [];
-        for (int i = points.Length - 1; i >= 0; i--) {
-            if (held[i]) continue;
-            int k = 0;
-            while (k < i && !Holds(k, i)) k++;
-            balls.Add(points[k]);
-            for (int j = 0; j <= i; j++) held[j] = held[j] || Holds(k, j);
-        }
-        return balls;
+        var balls = new List<(Vector3, float, int)>[skin.Length];
+        Parallel.For(0, skin.Length, Half, r => {
+            var points = found.SelectMany(f => f).Where(f => f.Region == r).OrderByDescending(f => f.Radius).ThenBy(f => f.Order).ToArray();
+            var cloud = new Cloud(Array.ConvertAll(points, f => f.At));
+            var reach = cloud.Row(Array.ConvertAll(points, f => f.Radius - step * .87f is > 0 and var room ? room * room : -1), -1);
+            var held = new bool[points.Length];
+            var own = balls[r] = [];
+            for (int i = points.Length - 1; i >= 0; i--) {
+                if (held[i]) continue;
+                int k = cloud.Holder(i, reach);
+                own.Add((points[k].At, points[k].Radius, r));
+                cloud.Hold(points[k].At, reach[k], held);
+            }
+        });
+        return [.. balls.SelectMany(b => b)];
+    }
 
-        bool Holds(int ball, int point) => points[ball].Region == points[point].Region &&
-            Vector3.DistanceSquared(points[ball].At, points[point].At) <= reach[ball];
+    // Points in rows, to measure from one to all of them at once.
+    sealed class Cloud(Vector3[] points) {
+        readonly float[] x = Row(points, 0), y = Row(points, 1), z = Row(points, 2);
+
+        static float[] Row(Vector3[] points, int axis) => Fill(Array.ConvertAll(points, p => p[axis]), float.PositiveInfinity);
+
+        // To a whole number of vectors, with entries that are never near.
+        static float[] Fill(float[] row, float rest) {
+            int count = row.Length;
+            Array.Resize(ref row, (count + Vector<float>.Count - 1) / Vector<float>.Count * Vector<float>.Count);
+            Array.Fill(row, rest, count, row.Length - count);
+            return row;
+        }
+
+        public float[] Row(float[] row, float rest) => Fill(row, rest);
+
+        Vector<float> Squared(Vector3 p, int i) {
+            var (dx, dy, dz) = (new Vector<float>(x, i) - new Vector<float>(p.X), new Vector<float>(y, i) - new Vector<float>(p.Y),
+                new Vector<float>(z, i) - new Vector<float>(p.Z));
+            return dx * dx + dy * dy + dz * dz;
+        }
+
+        /// <summary>The squared distance to the nearest point.</summary>
+        public float Nearest(Vector3 p) {
+            var least = new Vector<float>(float.PositiveInfinity);
+            for (int i = 0; i < x.Length; i += Vector<float>.Count) least = Vector.Min(least, Squared(p, i));
+            float result = float.PositiveInfinity;
+            for (int i = 0; i < Vector<float>.Count; i++) result = MathF.Min(result, least[i]);
+            return result;
+        }
+
+        /// <summary>The first point whose reach (squared) holds the given one, at most that one itself.</summary>
+        public int Holder(int point, float[] reach) {
+            for (int i = 0; i <= point; i += Vector<float>.Count) {
+                var holds = Vector.LessThanOrEqual(Squared(points[point], i), new Vector<float>(reach, i));
+                if (holds == Vector<int>.Zero) continue;
+                for (int k = 0; k < Vector<float>.Count; k++) if (holds[k] != 0) return Math.Min(i + k, point);
+            }
+            return point;
+        }
+
+        /// <summary>Mark every point within the reach (squared) of a spot.</summary>
+        public void Hold(Vector3 at, float reach, bool[] held) {
+            for (int i = 0; i < x.Length; i += Vector<float>.Count) {
+                var holds = Vector.LessThanOrEqual(Squared(at, i), new Vector<float>(reach));
+                if (holds == Vector<int>.Zero) continue;
+                for (int k = 0; k < Vector<float>.Count; k++) if (holds[k] != 0) held[i + k] = true;
+            }
+        }
     }
 
     // Collects points with their summed influences per bone.
     sealed class Builder(BodyData body) {
         readonly List<int> first = [0], bones = [];
         readonly List<Vector4> at = [], way = [];
-        readonly SortedDictionary<int, (Vector4 At, Vector4 Way)> sum = [];
+        // The point being added: its sums, by bone.
+        readonly Vector4[] sumAt = new Vector4[body.Bones.Length], sumWay = new Vector4[body.Bones.Length];
+        readonly bool[] moves = new bool[body.Bones.Length];
         public int Count => first.Count - 1;
 
         public void Add(Triangle face, Vector3 share, Vector3 normal) {
-            sum.Clear();
             Corner(face.A, share.X);
             Corner(face.B, share.Y);
             Corner(face.C, share.Z);
@@ -333,34 +411,46 @@ sealed class PointLayout {
 
         // A guard ball moves like the skin around it: the mean of the samples it nearly touches.
         public void Add(Vector3 center, List<Candidate> skin, float reach) {
-            sum.Clear();
-            Candidate? nearest = null;
+            int nearest = 0;
             float best = float.PositiveInfinity;
-            int count = 0;
-            foreach (var c in skin) {
-                float d = Vector3.Distance(c.At, center);
-                if (d < best) (best, nearest) = (d, c);
-                if (d <= reach) count++;
+            List<int> around = [];
+            for (int i = 0; i < skin.Count; i++) {
+                float d = Vector3.Distance(skin[i].At, center);
+                if (d < best) (best, nearest) = (d, i);
+                if (d <= reach) around.Add(i);
             }
-            foreach (var c in skin)
-                if (count > 0 ? Vector3.Distance(c.At, center) <= reach : c == nearest)
-                    foreach (var (vertex, part) in (ReadOnlySpan<(int, float)>)[(c.Face.A, c.Share.X), (c.Face.B, c.Share.Y), (c.Face.C, c.Share.Z)])
-                        if (part > 0)
-                            foreach (var w in body.Weights(vertex)) Sum(w.Bone, w.Weight * part / Math.Max(count, 1), center, default);
+            if (around.Count == 0) around.Add(nearest);
+            foreach (int i in around) {
+                var c = skin[i];
+                foreach (var (vertex, part) in (ReadOnlySpan<(int, float)>)[(c.Face.A, c.Share.X), (c.Face.B, c.Share.Y), (c.Face.C, c.Share.Z)])
+                    if (part > 0)
+                        foreach (var w in body.Weights(vertex)) Sum(w.Bone, w.Weight * part / around.Count, center, default);
+            }
             Close();
+        }
+
+        public void Add(Builder other) {
+            first.AddRange(other.first.Skip(1).Select(f => f + bones.Count));
+            bones.AddRange(other.bones);
+            at.AddRange(other.at);
+            way.AddRange(other.way);
         }
 
         void Sum(int bone, float weight, Vector3 rest, Vector3 normal) {
             if (weight == 0) return;
-            var (a, n) = sum.GetValueOrDefault(bone);
-            sum[bone] = (a + new Vector4(rest * weight, weight), n + new Vector4(normal * weight, 0));
+            moves[bone] = true;
+            sumAt[bone] += new Vector4(rest * weight, weight);
+            sumWay[bone] += new Vector4(normal * weight, 0);
         }
 
         void Close() {
-            foreach (var (bone, (a, n)) in sum) {
+            for (int bone = 0; bone < moves.Length; bone++) {
+                if (!moves[bone]) continue;
                 bones.Add(bone);
-                at.Add(a);
-                way.Add(n);
+                at.Add(sumAt[bone]);
+                way.Add(sumWay[bone]);
+                moves[bone] = false;
+                sumAt[bone] = sumWay[bone] = default;
             }
             first.Add(bones.Count);
         }

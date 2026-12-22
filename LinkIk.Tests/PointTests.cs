@@ -15,6 +15,37 @@ static class PointTests
         Nested(check);
         Dressed(check);
         HumanBody(check);
+        Windings(check);
+    }
+
+    // The estimate a layout is built with, against the exact winding number: closed, and with a hole cut into it.
+    static void Windings(Action<string, bool, string> check)
+    {
+        var human = Human.Build();
+        var sphere = Synthetic.Sphere().Snapshot.Bodies[0].Body;
+        var open = new BodyData(sphere.Bones.ToArray(), sphere.Positions.ToArray(),
+            Enumerable.Range(0, sphere.Positions.Length).Select(v => sphere.Weights(v).ToArray()).ToArray(), sphere.Pieces.ToArray(),
+            [sphere.Faces(0).ToArray().Where(t => (sphere.Positions[t.A] + sphere.Positions[t.B] + sphere.Positions[t.C]).Y < .2f).ToArray()]);
+        foreach (var (name, body) in new[] { ("human", human), ("sphere with a hole", open) })
+        {
+            var exact = new RigidSurface(new BodySnapshot(new BodyPose(0, body, body.Bones.ToArray().Select(b => b.Reference).ToArray(), Vector3.One, I)));
+            var estimate = new RestWinding(body, 0);
+            var low = body.Positions.ToArray().Aggregate(Vector3.Min);
+            var high = body.Positions.ToArray().Aggregate(Vector3.Max);
+            var random = new Random(3);
+            float worst = 0;
+            int part = 0;
+            for (int i = 0; i < 4000; i++)
+            {
+                var p = low + (high - low) * (new Vector3(random.NextSingle(), random.NextSingle(), random.NextSingle()) * 1.2f - new Vector3(.1f));
+                float w = MathF.Abs(exact.WindingAt(0, 0, p, default, true, out float bound));
+                if (bound > .01f) continue;
+                if (w is > .1f and < .9f) part++;
+                worst = MathF.Max(worst, MathF.Abs(estimate.At(p) - w));
+            }
+            check($"points: the quick winding number is near the exact one, {name}", worst < RestWinding.Slack && (name == "human" || part > 100),
+                $"off by {worst:F3} at most, {part} points part way");
+        }
     }
 
     static void Shapes(Action<string, bool, string> check)
