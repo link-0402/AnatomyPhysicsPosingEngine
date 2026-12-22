@@ -5,7 +5,8 @@ answer: an aim out of reach is come as near to as the arm or leg goes. For a liv
 for whether an arm is really clear of it, use `ArmSolver` ([arm.md](arm.md)), which may refuse.
 
 They came from Instant Edit and Instant Pose on 2026-12-22, the maths unchanged: both plugins' old code and this give the
-same bits, but for a whole arm that touches a body, which goes round it another way since ([below](#a-whole-arm-round-a-body)). **Until a plugin references this library it keeps its own copy**, so a fix in one goes into the other.
+same bits, but for a whole arm that touches a body, which goes round it another way since ([below](#a-whole-arm-round-a-body)), and a limb dragged from
+straight or a backward knee ([below](#where-a-drag-begins)). **Until a plugin references this library it keeps its own copy**, so a fix in one goes into the other.
 
 ## What is in it
 
@@ -68,6 +69,41 @@ PinSolver.Reach(rig, local, model, chain, aim, rest);
 if (ArmReachSolver.Chain(rig, "j_te_l") is { } arm)
     ArmReachSolver.Solve(rig, local, model, arm, aim, bend: 0, holdHead: true, start, arm.Body);
 ```
+
+### Where a drag begins
+
+A drag that hasn't moved is its start pose, to the bit, and from there the knee or elbow goes along with the aim. `PinSolver.Limb` gives a rest that says
+so (`LimbRest.Drag`). `PinSolver.Rest` gives one without, for a pin over a moving clip: there a backward knee is bent forward at once, whatever the aim, as
+before. **A program that builds its rest with `Rest`, or holds feet with `HipSolver.Anchors`, sets it itself for a drag**: `anchor with { Rest = anchor.Rest with { Drag = true } }`.
+
+- A knee bent backward, by even a degree as in many standing emotes, comes forward over the outside while the foot is dragged: half the way when the foot
+  has moved as far as the knee stood off the line from hip to foot (8 mm for a leg bent 1 degree backward, 38 for 5). A knee bent less than 5 degrees to a side goes the same way
+  to where the thigh's own hinge points.
+- From half the limb's length on, a drag and a pin give the same. So do they everywhere for a limb bent forward by 5 degrees or more.
+- **A straight limb still steps far, by geometry**: a foot 1 mm nearer the hip puts the knee of a straight leg 22 mm out, one 6.4 mm nearer 50. No solve changes that
+  while the foot stays on the aim.
+- **One direction for each limb has no natural side**: a leg straight up, an arm pointing back and across the body. A knee or elbow turns fast near it, by up to
+  180 degrees in one step for an aim that goes right through. It was so before.
+
+Measured on the reader's 37 rigs, both legs, start poses made on each, before and after. The knee's move in mm:
+
+| Knee at the start | not moved | after .01 mm | after 1 mm | after 2 mm | a step of 1 mm on the way, past what geometry forces |
+|---|---|---|---|---|---|
+| bent 40 forward, turned out by 50 or not | 0 -> 0 | .02 -> .02 | 1.6 -> 1.6 | 3.1 -> 3.1 | 1.1 -> 1.1 |
+| crossed, bent 60 | 0 -> 0 | .01 -> .01 | 1.1 -> 1.1 | 2.3 -> 2.3 | 3.1 -> 3.1 |
+| straight | .3 -> 0 | 2.2 -> 2.2 | 22 -> 22 | 32 -> 32 | .7 -> .7 |
+| bent 1 to the side | 0 -> 0 | .6 -> .6 | 20 -> 19 | 32 -> 28 | 11 -> 1.4 |
+| 1 backward | 8.7 -> 0 | 9.3 -> .5 | 27 -> 19 | 36 -> 30 | 9.4 -> 5.4 |
+| 3 backward | 26 -> 0 | 26 -> .2 | 39 -> 13 | 47 -> 23 | 27 -> 3.4 |
+| 5 backward | 44 -> 0 | 44 -> .1 | 53 -> 10 | 60 -> 18 | 44 -> 3.5 |
+| 10 backward | 87 -> 0 | 87 -> .1 | 92 -> 6 | 97 -> 12 | 88 -> 3.5 |
+
+- Elbows the same, a quarter less. On 3,224 arms from the game's own clips the most an elbow moved without a drag was 2.95 mm, now 0.
+- In steps of 6.4 mm, as a quick mouse makes: the knee's largest was 62, 71 and 96 mm from 3, 5 and 10 degrees backward, now 48, 43 and 34, of which 40, 35 and 25 are forced.
+- What it costs: the knee isn't quite forward yet for a while. From 3 degrees backward it is up to 30 degrees off after 5 cm, 15 after 10, 5 after 20; from 10 degrees
+  72, 40 and 14.
+- The hips dragged with the feet held, on knees 3 degrees backward: 21 mm without moving, now 0; 33 after 1 mm, now 13.
+- 643,356 solves without `Drag` are the same to the bit as before.
 
 ## Contact with bodies
 

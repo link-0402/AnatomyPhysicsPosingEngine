@@ -19,6 +19,8 @@ static class PosingTests
         ManyThreads();
         LimbReach();
         LimbReachKeepsOtherBones();
+        DragBeginsWhereThePoseIs();
+        DragEndsWhereAPinDoes();
         Tongue();
         HeadTwistClamps();
         HipDragHoldsFeet();
@@ -319,6 +321,106 @@ static class PosingTests
         var target = body.Drag("j_te_l", body.Place("j_te_l") + new Vector3(-.05f, .04f, .12f)).Pose;
         var arm = new[] { "j_ude_a_l", "j_ude_b_l", "j_te_l", "n_hte_l" }.Select(body.At).ToHashSet();
         Check("every bone outside the arm comes back bit for bit", Enumerable.Range(0, target.Length).All(b => arm.Contains(b) || target[b] == body.Pose[b]));
+    }
+
+    /// <summary>
+    /// The idle with a limb bent this many degrees about its rest hinge, that hinge turned about the upper bone (180: a joint bent backward), and
+    /// the whole limb turned at its root.
+    /// </summary>
+    static Figure WithLimb(string end, float bend, float hinge, Quaternion whole)
+    {
+        var idle = Read.Value.Idle;
+        var (chain, rest) = PinSolver.Limb(idle.Rig, end);
+        var (local, model) = (MotionMath.LocalSpace(idle.Rig, idle.Pose), (MotionTransform[])idle.Pose.Clone());
+        var along = Vector3.Normalize(model[chain.Mid].Position - model[chain.Root].Position);
+        var about = Vector3.Transform(Vector3.Transform(rest.Normal, model[chain.Root].Rotation), About(along, hinge));
+        var straight = PinSolver.Between(model[chain.End].Position - model[chain.Mid].Position, along);
+        PinSolver.HoldTurn(idle.Rig, local, model, chain.Mid, About(Vector3.Normalize(about), bend) * straight * model[chain.Mid].Rotation);
+        PinSolver.HoldTurn(idle.Rig, local, model, chain.Root, whole * model[chain.Root].Rotation);
+        return new(idle.Rig, model);
+    }
+
+    static IEnumerable<(string Name, string End, Figure Body)> LimbStarts()
+    {
+        foreach (var end in new[] { PinChains.FootL, PinChains.FootR, PinChains.HandL, PinChains.HandR })
+        {
+            float side = end.EndsWith("_r") ? -1 : 1;
+            foreach (var (name, bend, hinge, axis, turn) in new[]
+            {
+                ("natural", 40f, 0f, Vector3.UnitX, 0f), ("seated", 90, 0, Vector3.UnitX, -80), ("turned out", 60, 60, Vector3.UnitX, -40), ("crossed", 60, 20, Vector3.Normalize(new(-1, 0, side)), -40),
+                ("straight", 0, 0, Vector3.UnitX, 0), ("bent 1 degree aside", 1, 90, Vector3.UnitX, 0), ("bent 3 degrees aside", 3, 90, Vector3.UnitX, 0),
+                ("1 degree backward", 1, 178, Vector3.UnitX, 0), ("3 degrees backward", 3, 180, Vector3.UnitX, 0), ("10 degrees backward", 10, 175, Vector3.UnitX, 0), ("40 degrees backward", 40, 165, Vector3.UnitX, 0),
+            })
+                yield return ($"{end} {name}", end, WithLimb(end, bend, hinge * side, About(axis, turn)));
+        }
+    }
+
+    static readonly Vector3[] LimbWays = [Vector3.UnitX, -Vector3.UnitX, Vector3.UnitY, Vector3.UnitZ, -Vector3.UnitZ, Vector3.Normalize(new(-.35f, .45f, .05f)), Vector3.Normalize(new(.5f, .5f, -.5f))];
+
+    /// <summary>How much further a mid joint moved than the aim forces it: it lies on a circle about the line from the limb's root to its end.</summary>
+    static float Unforced(MotionTransform[] was, MotionTransform[] now, PinChain limb)
+    {
+        var root = now[limb.Root].Position;
+        var line = Vector3.Normalize(now[limb.End].Position - root);
+        (float Along, float Off) From(Vector3 mid) => Vector3.Dot(mid - root, line) is var along ? (along, (mid - root - along * line).Length()) : default;
+        var ((a, r), (b, s)) = (From(was[limb.Mid].Position), From(now[limb.Mid].Position));
+        return Vector3.Distance(was[limb.Mid].Position, now[limb.Mid].Position) - MathF.Sqrt((a - b) * (a - b) + (r - s) * (r - s));
+    }
+
+    static void DragBeginsWhereThePoseIs()
+    {
+        foreach (var (name, end, body) in LimbStarts())
+        {
+            var limb = PinSolver.Limb(body.Rig, end).Chain;
+            var hand = body.Place(end);
+            Check($"{name}: not moved yet, a drag is the pose it began from to the bit", body.Drag(end, hand).Pose.SequenceEqual(body.Pose));
+            // What a millimetre of the aim turns the joint by, over what bending the limb takes: the same few millimetres at every size of step.
+            float first = 0, along = 0;
+            foreach (var way in LimbWays)
+            {
+                foreach (float by in new[] { .00001f, .0001f, .001f, .002f })
+                    first = MathF.Max(first, Unforced(body.Pose, body.Drag(end, hand + way * by).Pose, limb) / by);
+                var last = body.Pose;
+                for (int i = 1; i <= 200; i++)
+                {
+                    var next = body.Drag(end, hand + way * (i * .001f)).Pose;
+                    along = MathF.Max(along, Unforced(last, next, limb) / .001f);
+                    last = next;
+                }
+            }
+            Check($"{name}: from the first hundredth of a millimetre on the joint goes along with the aim", first < 5 && along < 6, $"{first:F1} mm a mm at the start, {along:F1} on the way");
+            if (!name.Contains("backward") || !end.StartsWith("j_asi_")) continue;
+            // Half way round once the foot has moved as far as the knee stood off the line.
+            var up = Vector3.Normalize(body.Pose[limb.Root].Position - hand);
+            var off = Vector3.Cross(body.Pose[limb.Mid].Position - hand, up).Length();
+            var pose = body.Drag(end, hand + up * off).Pose;
+            var middle = Vector3.Lerp(pose[limb.Root].Position, pose[limb.End].Position, .5f);
+            Check($"{name}: the knee comes forward over the outside", (pose[limb.Mid].Position.X - middle.X) * (end.EndsWith("_r") ? -1 : 1) > .01f, Mm(pose[limb.Mid].Position.X - middle.X));
+        }
+    }
+
+    // Without Drag, as a pin over a moving clip solves, a backward joint comes forward at once; half the limb's length away the two are one.
+    static void DragEndsWhereAPinDoes()
+    {
+        foreach (var (name, end, body) in LimbStarts())
+        {
+            var (limb, rest) = PinSolver.Limb(body.Rig, end);
+            var pin = PinSolver.Rest(body.Rig, limb);
+            Vector3 root = body.Pose[limb.Root].Position, foot = body.Place(end);
+            MotionTransform[] Solve(Vector3 aim, LimbRest by)
+            {
+                var (local, model) = (MotionMath.LocalSpace(body.Rig, body.Pose), (MotionTransform[])body.Pose.Clone());
+                PinSolver.Reach(body.Rig, local, model, limb, aim, by);
+                return model;
+            }
+            float reach = Vector3.Distance(root, body.Pose[limb.Mid].Position) + Vector3.Distance(body.Pose[limb.Mid].Position, foot);
+            float worst = LimbWays.Max(way => Vector3.Distance(Solve(foot + way * reach * .51f, rest)[limb.Mid].Position, Solve(foot + way * reach * .51f, pin)[limb.Mid].Position));
+            Check($"{name}: half its length away a drag bends the limb as a pin does", worst < 1e-5f, Mm(worst));
+            if (!name.Contains("backward")) continue;
+            var held = Solve(foot, pin);
+            Vector3 Hinge(MotionTransform[] pose) => Vector3.Transform(Vector3.Cross(pose[limb.Mid].Position - root, pose[limb.End].Position - pose[limb.Mid].Position), Quaternion.Inverse(pose[limb.Root].Rotation));
+            Check($"{name}: pinned where it is it bends forward", Vector3.Dot(Hinge(body.Pose), pin.Normal) < 0 && Vector3.Dot(Hinge(held), pin.Normal) > 0 && Vector3.Distance(held[limb.End].Position, foot) < 1e-4f);
+        }
     }
 
     static void Tongue()
