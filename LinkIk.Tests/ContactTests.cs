@@ -76,6 +76,8 @@ static class ContactTests
         LeastBadWhenNothingClears();
         ScalesStay();
         ElbowOutOfTheTorso();
+        DrawnPoseFollowsAProfile();
+        KneeOutWhereItIsDrawn();
     }
 
     // --- made shapes ---
@@ -1555,18 +1557,22 @@ static class ContactTests
         public LimbClear Clear { get; private set; }
         public PinChain Chain => chain;
 
-        public Kick(Doll doll, string end, ContactSurface surface)
+        readonly DrawnPose? drawn;
+
+        /// <param name="seen">The doll's pose as drawn, the surface's; null for as it is.</param>
+        public Kick(Doll doll, string end, ContactSurface surface, MotionTransform[]? seen = null)
         {
             this.doll = doll;
             (chain, rest) = PinSolver.Limb(doll.Rig, end);
-            body = new PosedSurface(surface, doll.Rig, doll.Pose, chain.Bones, Own, triangles: true, limb: LimbBones.Of(doll.Rig, end));
-            Clear = LimbClear.For(doll.Rig, end, doll.Pose, body)!;
+            drawn = seen == null ? null : DrawnPose.For(doll.Rig, doll.Pose, seen);
+            body = new PosedSurface(surface, doll.Rig, seen ?? doll.Pose, chain.Bones, Own, triangles: true, limb: LimbBones.Of(doll.Rig, end));
+            Clear = LimbClear.For(doll.Rig, end, doll.Pose, body, null, drawn)!;
         }
 
         /// <summary>Forgets the side, as a new drag does.</summary>
         public Kick Fresh()
         {
-            Clear = LimbClear.For(doll.Rig, doll.Rig.Bones[chain.End].Name, doll.Pose, body)!;
+            Clear = LimbClear.For(doll.Rig, doll.Rig.Bones[chain.End].Name, doll.Pose, body, null, drawn)!;
             return this;
         }
 
@@ -1801,5 +1807,79 @@ static class ContactTests
             if (kick.Broken(plain, pose) is { Length: > 0 } wrong) broken.Add($"{bend}: {wrong}");
         }
         Check("an elbow turned into the side comes out, the hand kept", pushed >= 3 && deepest > .01f && left <= LimbClear.Sinks + .0003f && broken.Count == 0, $"{pushed} pushed in, up to {Mm(deepest)}, left {Mm(left)}; {string.Join("; ", broken.Take(3))}");
+    }
+
+    static void DrawnPoseFollowsAProfile()
+    {
+        var (rig, start) = (Whole.Rig, Whole.Pose);
+        Check("a pose drawn as it is built needs no drawn one", DrawnPose.For(rig, start, [.. start]) == null);
+        var random = new Random(5);
+        float worst = 0, apart = 0, turned = 0, off = 0, again = 0;
+        string where = "";
+        foreach (var profile in Profile.All)
+        {
+            var drawn = DrawnPose.For(rig, start, profile.On(rig, start))!;
+            for (int i = 0; i < 40; i++)
+            {
+                // Every joint of the trunk and the limbs turned, the hips moved.
+                var (local, model) = (MotionMath.LocalSpace(rig, start), (MotionTransform[])start.Clone());
+                foreach (string bone in new[] { "j_kosi", "j_sebo_a", "j_sebo_b", "j_asi_a_l", "j_asi_b_l", "j_ude_a_l", "j_ude_b_l", "j_te_l" })
+                {
+                    var axis = Vector3.Normalize(new Vector3(random.NextSingle(), random.NextSingle(), random.NextSingle()) - new Vector3(.5f));
+                    int b = Whole.At(bone);
+                    if (bone == "j_kosi") local[b] = local[b] with { Position = local[b].Position + axis * .2f };
+                    PinSolver.HoldTurn(rig, local, model, b, Quaternion.Normalize(Quaternion.CreateFromAxisAngle(axis, random.NextSingle() * 1.2f) * model[b].Rotation));
+                }
+                var (told, truth) = (drawn.Of(model), profile.On(rig, model));
+                for (int b = 0; b < truth.Length; b++)
+                {
+                    if (Vector3.Distance(told[b].Position, truth[b].Position) is var miss && miss > worst) (worst, where) = (miss, $"{profile.Name}, {rig.Bones[b].Name}");
+                    turned = MathF.Max(turned, Degrees(told[b].Rotation, truth[b].Rotation));
+                    apart = MathF.Max(apart, Vector3.Distance(model[b].Position, truth[b].Position));
+                }
+                // One constant shift from each built bone, as a simpler way would have it.
+                var seen = profile.On(rig, start);
+                foreach (int b in new[] { Whole.At("j_asi_b_l"), Whole.At("j_ude_b_l") })
+                    off = MathF.Max(off, Vector3.Distance(truth[b].Position, model[b].Position + Vector3.Transform(seen[b].Position - start[b].Position, Quaternion.Normalize(model[b].Rotation * Quaternion.Inverse(start[b].Rotation)))));
+                int leg = Whole.At("j_asi_a_l");
+                PinSolver.HoldTurn(rig, local, model, leg, Quaternion.Normalize(Quaternion.CreateFromAxisAngle(Vector3.UnitX, .3f) * model[leg].Rotation));
+                drawn.Refresh(model, told, leg);
+                again = MathF.Max(again, told.Zip(drawn.Of(model)).Max(b => Vector3.Distance(b.First.Position, b.Second.Position)));
+            }
+        }
+        Check("any pose is told where a Customize+ profile draws it", worst < .0005f && turned < .1f && apart > .1f, $"{Mm(worst)} and {turned:F3} degrees off at most ({where}), drawn up to {Mm(apart)} from the built bones; {Mm(off)} by one shift a bone");
+        Check("a limb brought up to date is the whole pose anew", again < 1e-6f, Mm(again));
+    }
+
+    static void KneeOutWhereItIsDrawn()
+    {
+        foreach (var profile in Profile.All.Where(p => p.Name != "arms"))
+        {
+            var seen = profile.On(Seated.Rig, Seated.Pose);
+            int knee = Seated.At("j_asi_b_l");
+            // A partner's arm along the leg, where the drawn knee is pushed to.
+            Vector3 there = profile.On(Seated.Rig, new Kick(Seated, "j_asi_d_l", Here(OwnTorso)).Solve(new(.03f, .05f, .02f), -60))[knee].Position;
+            Vector3 along = Vector3.Normalize(seen[Seated.At("j_asi_d_l")].Position - seen[Seated.At("j_asi_a_l")].Position), to = there - seen[knee].Position;
+            var middle = there + Vector3.Normalize(to - Vector3.Dot(to, along) * along) * .02f;
+            var partner = On(Capsule(middle - along * .15f, middle + along * .15f, .05f), "j_ude_a_l", 1);
+            var (surface, post) = (Here([OwnTorso, .. Limbs(seen, Seated), partner]), Here(partner));
+            Kick kick = new(Seated, "j_asi_d_l", surface, seen), built = new(Seated, "j_asi_d_l", surface);
+            float free = post.Signed(seen[knee].Position, .3f), deepest = free, near = free, nearBuilt = free, step = 0, plainStep = 0, foot = 0;
+            Vector3? last = null, lastPlain = null;
+            const int steps = 2000;
+            for (int i = 0; i <= steps; i++)
+            {
+                float t = (1 - MathF.Cos(MathF.Tau * i / steps)) / 2;
+                var (plain, pose, _) = kick.Drag(new Vector3(.03f, .05f, .02f) * t, -60 * t);
+                Vector3 was = profile.On(Seated.Rig, plain)[knee].Position, now = profile.On(Seated.Rig, pose)[knee].Position;
+                (deepest, near) = (MathF.Min(deepest, post.Signed(was, .3f)), MathF.Min(near, post.Signed(now, .3f)));
+                nearBuilt = MathF.Min(nearBuilt, post.Signed(profile.On(Seated.Rig, built.Clear.Apply(plain))[knee].Position, .3f));
+                foot = MathF.Max(foot, Vector3.Distance(plain[kick.Chain.End].Position, pose[kick.Chain.End].Position));
+                if (last != null) (step, plainStep) = (MathF.Max(step, Vector3.Distance(now, last.Value)), MathF.Max(plainStep, Vector3.Distance(was, lastPlain!.Value)));
+                (last, lastPlain) = (now, was);
+            }
+            Check($"a knee is kept out where it is drawn: {profile.Name}", deepest < .01f && near > .03f && step < .008f && foot < 1e-4f,
+                $"its middle {Mm(free)} from the partner's skin at first, {Mm(deepest)} without, {Mm(nearBuilt)} by the built bones, {Mm(near)} by the drawn ones; a step {Mm(step)} at most, {Mm(plainStep)} without");
+        }
     }
 }

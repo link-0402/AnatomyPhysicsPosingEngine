@@ -146,6 +146,9 @@ if (args.Length >= 2 && args[0] == "contact")
 // "limbs <folder> [name]" checks sides, foot and hip drags and palms on a face against the exact winding number.
 if (args.Length >= 2 && args[0] == "limbs")
     return LimbBench.Table(args[1], args.Length > 2 ? args[2] : "") ? 0 : 1;
+// "drawn <folder> [name]" drags feet, hips and hands on characters that Customize+ draws off their bones.
+if (args.Length >= 2 && args[0] == "drawn")
+    return DrawnBench.Table(args[1], args.Length > 2 ? args[2] : "") ? 0 : 1;
 // "armdrags <folder> [name]" drags a whole arm past real bodies in very small steps.
 if (args.Length >= 2 && args[0] == "armdrags")
     return ContactBench.Drags(args[1], args.Length > 2 ? args[2] : "") ? 0 : 1;

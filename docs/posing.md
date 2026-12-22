@@ -29,6 +29,7 @@ same bits, but for a whole arm that touches a body, which goes round it another 
 | `ReachWay` | The way round a body one drag's whole arm keeps to. | new |
 | `LimbBones` | The bones of an arm, a leg, or the head with the neck. | new |
 | `LimbClear` | Swings an elbow or knee out of a body, the hand or foot kept. | new |
+| `DrawnPose` | Where a posed character's bones are drawn when Customize+ or a body gaze changes them after the plugin. | new |
 | `HandRig`, `HandShapes` | A hand's finger bones; the built-in shapes, and saved ones (`FingerPose.Turns`). | both, saved ones Instant Edit |
 | `MotionMirror` | A bone's twin, and turns and places mirrored. | both |
 | `PosingText` | What a refusal says. A plugin sets its own words once, when it starts. | both |
@@ -157,6 +158,23 @@ range; the very edge of the range is tried too. The side it goes to is kept unti
 costs less than half. `Kept` is that turn, all a guard remembers: put it back after trying poses that aren't shown. When nothing clears the limb, it
 takes the turn it sinks least with, so a straight leg, or one at the end of its hip's range, may stay inside: look at `Last.After`.
 
+**A character that is drawn off its bones.** Customize+ scales, turns and shifts bones after the plugin has written them, and the surface is read as drawn.
+Hand both over as drawn, or the limb is looked for where it isn't seen:
+
+```csharp
+// drawn: the game's model pose at the drag's start; start: the same pose as the plugin wrote it. Null when the two are the same.
+var shown = DrawnPose.For(rig, start, drawn);
+var body = new PosedSurface(surface, rig, shown?.Of(start) ?? start, chain.Bones, self, triangles: true, limb: LimbBones.Of(rig, "j_asi_d_l"));
+var clear = LimbClear.For(rig, "j_asi_d_l", start, body, shape, shown)!;
+```
+
+`DrawnPose` finds out once which bones have a change of their own and which hand it on to what hangs from them, and then tells for any pose where it will be
+drawn. The limb's points, its thickness and the body all come from that; the swing itself is made on the built bones, so the built hand or foot stays
+exactly where the drag has it. There is no limit to how far off a limb may be drawn. Without a profile nothing changes, to the bit.
+
+One thing it can't give: when a profile hands a scale, shift or turn on along the limb, the drawn foot is not where the built one is, and it moves a
+little when the knee swings (below). A swing about the drawn line would move the built foot instead.
+
 Ask it with `triangles: true`. Without, `PosedSurface` measures against thinned points, good to a few millimetres, but the depth goes in steps: knees
 jumped by up to 48 mm.
 
@@ -235,6 +253,34 @@ The large steps seated come from the back, which jumps in the drag itself at 207
 On 17 clothed and modded characters (`reader-builds`, `reader-tops`) no side was wrong either, of 31,200 points. There the bench also names 90 leg
 positions as missed, 71 on one very heavy body. In the one looked at, bench and guard draw the line between hips and other thigh in different places;
 the others are open.
+
+`-- drawn <folder> [name]` puts Customize+ profiles on the characters, by the plugin's own rule, and drags feet, hips and hands in 1 mm steps. It measures the
+limb as drawn against the bodies as drawn. On the 18 vanilla characters, 180 foot drags, 288 of the hips and 72 of a hand for each profile: how much deeper than at
+the start the limb is at worst, on average over the drags in mm, without `LimbClear` / asked on the built bones / as drawn; then in how many drags it called the limb clear with
+it over 1 cm in, on the built bones -> as drawn:
+
+| Profile | foot | hips | hand |
+|---|---|---|---|
+| none | 43 / 32 / 32, 0 -> 0 | 28 / 24 / 24, 7 -> 7 | 48 / 15 / 15, 0 -> 0 |
+| hips 1, 1.12, 1.15 handed on, thigh 1.3, knee 1.25 | 64 / 46 / 46, 36 -> 11 | 39 / 34 / 34, 20 -> 11 | 49 / 17 / 17, 0 -> 0 |
+| the thigh moved by 3 cm alone, thigh 1.3, knee 1.25 | 62 / 44 / 44, 44 -> 0 | 32 / 28 / 27, 41 -> 19 | 49 / 17 / 17, 0 -> 0 |
+| thigh 1.3 and knee 1.25 handed on | 97 / 86 / 86, 146 -> 0 | 49 / 43 / 38, 111 -> 6 | 48 / 15 / 15, 0 -> 0 |
+| small: hips and thighs .85, arms .8 | 26 / 21 / 17, 43 -> 0 | 21 / 18 / 16, 40 -> 0 | 43 / 24 / 21, 23 -> 4 |
+| large: hips 1.2, thighs and arms 1.4 | 91 / 77 / 74, 69 -> 0 | 53 / 49 / 46, 54 -> 4 | 82 / 30 / 22, 21 -> 0 |
+| arms 1.25, forearms 1.1 | as none | as none | 69 / 26 / 22, 48 -> 0 |
+| bones shifted by 2 to 3 cm | 26 / 20 / 18, 10 -> 1 | 21 / 18 / 17, 21 -> 11 | 46 / 16 / 13, 8 -> 0 |
+| bones turned by 6 to 13 degrees | 37 / 29 / 30, 34 -> 0 | 29 / 25 / 25, 3 -> 1 | 61 / 44 / 42, 51 -> 0 |
+
+- What is left at worst is what a swing can't clear, as without a profile: a leg that is nearly straight. It is more here because the legs are thicker.
+- The 11 left for the first profile are all on one body, the biggest: the skin of its thighs reaches past the knee, and the knee is told up to 27 mm too thin.
+- Any bone is told where the profile draws it to under .1 mm, in every drag. One fixed shift for each bone would be up to 27 cm off.
+- A step that touches takes .5 to 1.2 ms (median by profile and kind of drag; .5 to .8 without a profile), 95% of them at most 2.6. On `hrbody_chubby` 1.1 to 2.7 (.9 to 1.5 without). PC under load.
+- The knee still changes sides at once now and then, by up to 35 cm with the largest profile and 17 without one; a plugin has to ease that, as before. A thicker leg has to more often: 52 steps
+  over 2 cm in the 180 foot drags for the first profile, 29 without one.
+- The swing takes the drawn foot up to 10 cm from where the drag had it when thigh and knee are both handed on, 5 with shifts and turns (a hand up to 15 when the upper arm is turned), not at all with one scale
+  for the whole leg or with scales that aren't handed on.
+- `HandContactDrag.Offset`, one shift that turns with the forearm, is up to 32 mm off by the end of these drags for the shifted arm. Past 5 cm it is left out altogether, which leaves the
+  palm 11 to 41 cm off for the profiles that scale or turn the arm.
 
 | Two bodies, ms | vanilla (16,912 triangles) | modded (504,048) |
 |---|---|---|
