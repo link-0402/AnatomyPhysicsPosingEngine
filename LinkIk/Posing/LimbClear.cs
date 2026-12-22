@@ -11,7 +11,8 @@ public readonly record struct LimbClearing(float Angle, float Before, float Afte
 /// keeps its place and its turn, the middle joint its bend, and the root and the end stay inside their ranges, taking in where the drag began and
 /// where the solve has them. When no swing brings it out, the one it sinks least with is taken. The skin the limb grows out of (a leg's own
 /// hips, buttocks and belly) doesn't count at the middle of its upper bone, and wholly from the middle joint on: every raised leg folds against it.
-/// Where the limb and the bodies are is asked as they are drawn (<see cref="DrawnPose"/>); the swing is made on the bones as built.
+/// Where the limb and the bodies are is asked as they are drawn (<see cref="IArmObstacle.Drawn"/>); the swing is made on the bones as built, about the line
+/// that keeps the end where and as it is drawn (<see cref="DrawnPose.Line"/>).
 /// <para>
 /// One object per drag: it remembers the last swing (<see cref="Kept"/>), so a limb pushed on into a body never flips to the other side, nor to
 /// another swing on its own side until that costs less than half; a pose that is clear again without a swing forgets it. Every pose given is a solve from the drag's start, never one of this class's own answers. For a pose
@@ -49,10 +50,16 @@ public sealed class LimbClear
     private readonly MotionTransform[] start;
     private readonly (int From, int To, float T, float Radius, float Root)[] samples;
     private readonly float[] allowed;
+    // The bones from the root to the end: all of the limb that is looked at.
+    private readonly int[] path;
 
-    private LimbClear(PoseRig skeleton, PinChain limb, MotionTransform[] start, IArmObstacle body, BodyShape? shape, DrawnPose? drawn)
+    private LimbClear(PoseRig skeleton, PinChain limb, MotionTransform[] start, IArmObstacle body, BodyShape? shape)
     {
-        (this.skeleton, this.limb, this.body, this.drawn, this.start) = (skeleton, limb, body, drawn, MotionMath.LocalSpace(skeleton, start));
+        (this.skeleton, this.limb, this.body, drawn, this.start) = (skeleton, limb, body, body.Drawn, MotionMath.LocalSpace(skeleton, start));
+        var up = new List<int>();
+        for (var b = limb.End; b != limb.Root; b = skeleton.Bones[b].Parent)
+            up.Add(b);
+        path = [limb.Root, .. up.AsEnumerable().Reverse()];
         var name = skeleton.Bones[limb.End].Name;
         helper = limb.End is var hand && name.StartsWith("j_te_", StringComparison.Ordinal) && MotionMath.Index(skeleton).TryGetValue("n_hte" + name[^2..], out var found) &&
                  skeleton.Bones[found].Parent == skeleton.Bones[hand].Parent ? found : -1;
@@ -99,12 +106,10 @@ public sealed class LimbClear
     /// For a drag of the limb that <paramref name="end"/> (a hand or a foot) ends, begun from <paramref name="start"/> (model space); null for any
     /// other bone. <paramref name="body"/> is what the limb keeps out of, that limb not in it (<see cref="PosedSurface"/> with
     /// <see cref="LimbBones.Of(PoseRig, string)"/>), and on its own triangles: a stand-in's depth goes in steps, which the limb would jump by.
-    ///  <paramref name="shape"/>, of the same character, says how thick the limb is; without it a share
-    /// of its length does. <paramref name="drawn"/> says where the bones are drawn when that isn't where <paramref name="start"/> has them; the body has
-    /// to be measured on the pose as drawn too (<see cref="DrawnPose.Of"/> <paramref name="start"/>).
+    /// <paramref name="shape"/>, of the same character, says how thick the limb is; without it a share of its length does.
     /// </summary>
-    public static LimbClear? For(PoseRig skeleton, string end, MotionTransform[] start, IArmObstacle body, BodyShape? shape = null, DrawnPose? drawn = null) =>
-        PinSolver.Limb(skeleton, end).Chain is { Shape: PinChainShape.Limb } limb ? new LimbClear(skeleton, limb, start, body, shape, drawn) : null;
+    public static LimbClear? For(PoseRig skeleton, string end, MotionTransform[] start, IArmObstacle body, BodyShape? shape = null) =>
+        PinSolver.Limb(skeleton, end).Chain is { Shape: PinChainShape.Limb } limb ? new LimbClear(skeleton, limb, start, body, shape) : null;
 
     /// <summary>
     /// The swing the next <see cref="Apply"/> starts from, in degrees, 0 for none: all that is kept from one to the next. Whoever tries poses that
@@ -124,7 +129,7 @@ public sealed class LimbClear
         var seen = Seen(solved);
         var before = Sunk(seen);
         Last = new LimbClearing(0, before, before);
-        var line = solved[limb.End].Position - solved[limb.Root].Position;
+        var line = drawn?.Line(solved, limb.Root, limb.End) ?? solved[limb.End].Position - solved[limb.Root].Position;
         if (!(before > Sinks) || line.Length() < 1e-6f)
         {
             Kept = 0;
@@ -140,14 +145,16 @@ public sealed class LimbClear
         var range = JointLimits.For(skeleton, limb.End);
         var (from, now) = (JointLimits.Angles(rest, start[limb.End].Rotation), JointLimits.Angles(rest, local[limb.End].Rotation));
         var side = MathF.Abs(Kept) >= SideFrom ? MathF.Sign(Kept) : 0;
-        // The end keeps its turn, so what the swing turns above it its own joint takes up.
-        bool May() => range is not { } limit || JointLimits.Angles(rest, Quaternion.Inverse(Quaternion.Normalize(model[above].Rotation)) * holds) is var angles &&
+        // The end keeps its turn as drawn, so what the swing turns above it its own joint takes up, with what the limb's bones hand on.
+        var turned = drawn?.Given(solved, limb.End);
+        Quaternion Held() => turned is { } was ? Quaternion.Normalize(Quaternion.Inverse(drawn!.Given(model, limb.End)) * was * holds) : holds;
+        bool May() => range is not { } limit || JointLimits.Angles(rest, Quaternion.Inverse(Quaternion.Normalize(model[above].Rotation)) * Held()) is var angles &&
             (JointLimits.Excess(limit, angles, from) <= Inside || JointLimits.Excess(limit, angles, now) <= Inside);
         // Without a drawn pose the one swung is the one seen.
         seen = drawn == null ? model : seen;
         var angle = new SwingOut(skeleton, local, model, limb.Root, line, start[limb.Root].Rotation).Least(May, cost =>
         {
-            drawn?.Refresh(model, seen, limb.Root);
+            drawn?.Refresh(model, seen, path);
             for (var s = 0; s < samples.Length; s++)
                 for (var p = 0; p < body.Parts; p++)
                     cost += MathF.Max(0, Deeper(s, p, seen) - Sinks) is var sunk ? sunk * sunk : 0;
@@ -157,7 +164,7 @@ public sealed class LimbClear
         Kept = side != 0 && MathF.Abs(angle) < SideFrom * Rad ? side * SideFrom : angle / Rad;
         if (angle == 0)
             return solved;
-        PinSolver.HoldTurn(skeleton, local, model, limb.End, holds);
+        PinSolver.HoldTurn(skeleton, local, model, limb.End, Held());
         if (helper >= 0)
         {
             local[helper] = local[helper] with

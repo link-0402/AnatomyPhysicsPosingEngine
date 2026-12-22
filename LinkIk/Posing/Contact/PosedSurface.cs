@@ -24,6 +24,7 @@ namespace LinkIk.Posing;
 /// body (the middle of the torso), and part 0 then tells by the winding number. That depth goes in steps, so <see cref="ArmReachSolver"/> asks the
 /// triangles all the same (<see cref="Exact"/>).</item>
 /// <item>The limb it is asked about (an arm, a leg, the head with the neck: <see cref="LimbBones"/>) isn't part of the posed actor's body.</item>
+/// <item>A surface is always read as drawn. Where that isn't as built (<see cref="Drawn"/>), it is asked with the points and the pose as drawn.</item>
 /// </list>
 /// Built once per drag, off the framework thread (tens of milliseconds on a full body). Pure in what it reads; one solve at a time.
 /// </summary>
@@ -56,16 +57,20 @@ public sealed class PosedSurface : IArmObstacle
 
     /// <param name="surface">The bodies as read where the drag began, seen from the posed actor's model space.</param>
     /// <param name="skeleton">The solve's skeleton (the body partial's).</param>
-    /// <param name="start">The model pose the drag began from, which the surface was read in.</param>
+    /// <param name="start">The model pose the drag began from, as built, which the surface was read in.</param>
     /// <param name="turned">Every bone the solve may turn (for a whole arm <see cref="ArmChain.Touched"/>, for a leg its chain).</param>
     /// <param name="ownActor">The posed actor's object index.</param>
     /// <param name="boneOf">A surface bone's name to its skeleton index, or the body bone its partial hangs from; -1 for none. By name in
     /// <paramref name="skeleton"/> when null.</param>
     /// <param name="triangles">Search the triangles instead of a stand-in, one part for each actor.</param>
     /// <param name="limb">The limb the drag moves (<see cref="LimbBones.Of"/>), left out of the posed actor's body; null when the surface was built without it.</param>
+    /// <param name="drawn">Where the bones are drawn; null when that is where <paramref name="start"/> has them.</param>
     public PosedSurface(ContactSurface surface, PoseRig skeleton, ReadOnlySpan<MotionTransform> start, IEnumerable<int> turned, int ownActor,
-        Func<string, int>? boneOf = null, bool triangles = false, IReadOnlySet<int>? limb = null)
+        Func<string, int>? boneOf = null, bool triangles = false, IReadOnlySet<int>? limb = null, DrawnPose? drawn = null)
     {
+        Drawn = drawn;
+        if (drawn != null)
+            start = drawn.Of(start);
         var index = MotionMath.Index(skeleton);
         boneOf ??= name => index.TryGetValue(name, out var found) ? found : -1;
         var bones = Enumerable.Range(0, surface.Surface.BoneCount).Select(n => boneOf(surface.Surface.BoneName(n))).ToArray();
@@ -167,6 +172,8 @@ public sealed class PosedSurface : IArmObstacle
 
     private static readonly string[] LimbStarts = ["j_asi_", "j_ude_", "j_sebo_", "j_sako_", "j_kubi", "n_sippo_"];
 
+    public DrawnPose? Drawn { get; }
+
     /// <summary>With the triangles the actors (<see cref="BodySurface.Actors"/>), otherwise what stays and one per ride bone.</summary>
     public int Parts => proxies == null ? surface.Surface.Actors.Count : rides.Length;
 
@@ -183,6 +190,8 @@ public sealed class PosedSurface : IArmObstacle
     private sealed class Triangles(PosedSurface body) : IArmObstacle
     {
         public int Parts => body.surface.Surface.Actors.Count;
+
+        public DrawnPose? Drawn => body.Drawn;
 
         public float Depth(int part, Vector3 point, float radius, ReadOnlySpan<MotionTransform> model) => body.Depth(part, point, radius, radius, model, true);
     }
