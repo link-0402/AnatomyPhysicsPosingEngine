@@ -23,6 +23,7 @@ static class ArmTests
             Way(check, s);
             Sliding(check, s);
             SomebodyElse(check, s);
+            Leaning(check, s);
         }
         Mirror(check, body);
         Limits(check, body);
@@ -626,6 +627,82 @@ static class ArmTests
         check($"{s} keeps out of somebody standing in the way", blocked > 0 && held > 0 && through == 0, $"in the way {blocked} times, held {held}, through them {through}");
     }
 
+    /// <summary>The trunk leaned for a spot on somebody else that no arm holds without.</summary>
+    static void Leaning(Action<string, bool, string> check, Scene s)
+    {
+        var b = s.Body;
+        var body = new BodyData(b.Bones.ToArray(), b.Positions.ToArray(), [.. Enumerable.Range(0, b.Positions.Length).Select(v => b.Weights(v).ToArray())], b.Pieces.ToArray(),
+            [.. Enumerable.Range(0, b.Pieces.Length).Select(p => b.Faces(p).ToArray())], BodyData.ArmRegions(b.Bones)).Joined();
+        var there = Matrix4x4.CreateRotationY(MathF.PI) * Matrix4x4.CreateTranslation(0, 0, .55f) * s.World;
+        PoseInput[] upright = [new(1, s.Model, Vector3.One, s.World), new(2, s.Model, Vector3.One, there)];
+        BodySnapshot Both(BodyData of, Matrix4x4[] model) => new(new BodyPose(1, of, model, Vector3.One, s.World), new BodyPose(2, of, s.Model, Vector3.One, there));
+        var rig = new ArmRig(body, s.Rig.Left);
+        Part[] own = [new(1, 0, rig.Left ? BodyData.LeftArm : BodyData.RightArm)];
+        (ArmSolver Solver, ArmFrame Frame, ArmState State) Find(Matrix4x4[] model, ArmAsk ask)
+        {
+            var points = new PointSurface(Both(body, model));
+            points.Rebind(own);
+            var (solver, frame) = (new ArmSolver(rig), rig.Read(model, s.World));
+            ArmState state;
+            int calls = 0;
+            do state = solver.Update(frame, ask, points, own, 1 / 60f);
+            while (state == ArmState.Searching && ++calls < 1000);
+            return (solver, frame, state);
+        }
+
+        var lean = new ArmLean(Both(body, s.Model), rig);
+        var by = new TrunkLean(20, -30, 10);
+        var turned = s.Model.ToArray();
+        lean.Apply(by, turned);
+        float moved = Enumerable.Range(0, turned.Length).Max(i => Vector3.Distance(turned[i].Translation, s.Model[i].Translation));
+        lean.Undo(by, turned);
+        float back = Enumerable.Range(0, turned.Length).Max(i => Apart(turned[i], s.Model[i]));
+        check($"{s} a lean taken off again leaves the pose as it was", moved > .1f && back < 1e-4f, $"moved {moved * 1000:F0} mm, off by {back:E1}");
+
+        ArmAsk On(Vector3 unit) => new(Vector3.Transform(Torso.At + Torso.Size * unit, there), Vector3.Normalize(Vector3.TransformNormal(unit / Torso.Size, there)));
+        var before = s.Model.ToArray();
+        int refused = 0, found = 0, held = 0, through = 0;
+        foreach (var unit in Enumerable.Range(0, 12).Select(i => Vector3.Normalize(new Vector3(s.Rig.Out * (i % 4 - 2) * .3f, i / 4 * .3f - .7f, 1))))
+        {
+            var ask = On(unit);
+            if (Find(s.Model, ask).State != ArmState.Refused) continue;
+            refused++;
+            if (lean.Find(upright, [new(0, ask)]) is not { } to) continue;
+            found++;
+            var model = s.Model.ToArray();
+            lean.Apply(to, model);
+            var (solver, frame, state) = Find(model, ask);
+            if (state != ArmState.Held || to.Size == 0) continue;
+            held++;
+            // Against the mesh of the body in its pieces: the arm is out of both.
+            var mesh = new MeshReference(Both(b, model));
+            foreach (var (sweep, press) in new[] { (solver.Pose.UpperSweep(rig, frame), ArmSolver.UpperPress), (solver.Pose.ForeSweep(rig, frame), ArmSolver.ForePress) })
+                if (mesh.Query(sweep, s.Own, press + ArmSolver.Soft) is var c && (c.Quality != Quality.ProvenClear || c.Gap + press + ArmSolver.Soft < 0)) through++;
+        }
+        check($"{s} leans to spots on somebody that it can't hold upright, and holds them", refused > 0 && found > 0 && held == found && through == 0,
+            $"{refused} refused upright, {found} with a lean, {held} held, through a body {through}");
+        check($"{s} a search for a lean leaves the pose it was given alone", before.AsSpan().SequenceEqual(s.Model), "");
+        // Stopped, and used again; from a lean there is already; and with the other hand to be held as well.
+        var far = On(Vector3.Normalize(new Vector3(-s.Rig.Out * .4f, -.4f, 1)));
+        var first = lean.Find(upright, [new(0, far)]);
+        bool stopped = false;
+        try
+        {
+            lean.Find(upright, [new(0, far)], stop: new CancellationToken(true));
+        }
+        catch (OperationCanceledException)
+        {
+            stopped = true;
+        }
+        var again = lean.Find(upright, [new(0, far)]);
+        check($"{s} a search for a lean can be stopped, and the next one is as good", stopped && first != null && first == again, $"{first}, then {again}");
+        var two = new ArmLean(Both(body, s.Model), new ArmRig(body, true), new ArmRig(body, false));
+        // One on each side of their front, low enough to need it. Rig 0 is the left arm, which faces their right side.
+        var both = Enumerable.Range(0, 8).Select(i => two.Find(upright, [new(0, On(new(-.3f, -.1f * i, .8f))), new(1, On(new(.3f, -.1f * i, .8f)))], by)).FirstOrDefault(l => l is { Size: > 0 });
+        check($"{s} finds a lean for both hands", both != null, both.ToString()!);
+        check($"{s} finds no lean for a spot on somebody's back", lean.Find(upright, [new(0, On(-Vector3.UnitZ))]) == null, "");
+    }
+
     static void Holding(Action<string, bool, string> check, Scene s)
     {
         foreach (var (name, at, unit) in new[] { ("belly", Torso, new Vector3(.5f, -.3f, .8f)), ("own hip", Hips, new(1, .1f, .1f)), ("chest", Torso, new(.35f, .3f, .9f)) })
@@ -966,7 +1043,9 @@ static class ArmTests
             bones.Add(new(name, parent, new(x.X, x.Y, x.Z, 0, y.X, y.Y, y.Z, 0, z.X, z.Y, z.Z, 0, at.X, at.Y, at.Z, 1)));
             return bones.Count - 1;
         }
-        int chest = Add("j_sebo_c", 0, new(0, 1.2f, 0), Vector3.UnitY, Vector3.UnitZ);
+        int low = Add("j_sebo_a", 0, new(0, 1, 0), Vector3.UnitY, Vector3.UnitZ);
+        int waist = Add("j_sebo_b", low, new(0, 1.1f, 0), Vector3.UnitY, Vector3.UnitZ);
+        int chest = Add("j_sebo_c", waist, new(0, 1.2f, 0), Vector3.UnitY, Vector3.UnitZ);
         int head = Add("j_kao", chest, new(0, 1.5f, 0), Vector3.UnitY, Vector3.UnitZ);
         List<(string Name, int Bone, Vector3 At, Vector3 Size, Quaternion Turn)> globes =
             [("trunk", chest, Torso.At, Torso.Size, Quaternion.Identity), ("hips", 0, Hips.At, Hips.Size, Quaternion.Identity), ("head", head, Head.At, Head.Size, Quaternion.Identity)];

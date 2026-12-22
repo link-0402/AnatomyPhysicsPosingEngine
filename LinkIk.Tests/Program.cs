@@ -108,6 +108,8 @@ if (args.Length >= 2 && args[0] == "slideoutfits")
 // "pair <recording> [frame] [right|left] [front|back|beside]" and "pairoutfits <recording> <folder> [names]": a hand on somebody else.
 if (args.Length >= 2 && args[0] == "pair")
     return PairBench.Table(args[1], args.Length > 2 ? int.Parse(args[2]) : 199, args.Length > 3 ? args[3] : "", args.Length > 4 ? args[4] : "") ? 0 : 1;
+if (args.Length >= 2 && args[0] == "lean")
+    return LeanBench.Table(args[1], args.Length > 2 ? args[2] : "", args.Length > 3 ? args[3] : "") ? 0 : 1;
 if (args.Length >= 3 && args[0] == "pairoutfits")
     return PairBench.OutfitTable(args[1], args[2], args.Length > 3 ? args[3] : "") ? 0 : 1;
 if (args.Length >= 2 && args[0] == "gripoutfits")

@@ -23,17 +23,19 @@ static class PairBench
         return Matrix4x4.CreateFromQuaternion(Quaternion.Normalize(root.R)) * Matrix4x4.CreateTranslation(root.T - origin);
     }
 
-    static PoseInput Input(Fixture f, FixtureBody holder, BodyData data, int actor, int frame, Vector3 origin, Matrix4x4? root = null)
+    internal static PoseInput Input(Fixture f, FixtureBody holder, BodyData data, int actor, int frame, Vector3 origin, Matrix4x4? root = null)
     {
         var record = f.Record(frame, holder.Gen)!;
         var pose = holder.Pose(record, "in", data, origin);
         return new(actor, pose.Model.ToArray(), pose.RootScale, root ?? Root(record, origin));
     }
 
-    static BodyPose Posed(BodyData data, PoseInput i) => new(i.Actor, data, i.Model, i.RootScale, i.Root);
+    internal static BodyPose Posed(BodyData data, PoseInput i) => new(i.Actor, data, i.Model, i.RootScale, i.Root);
 
     /// <summary>Both sway and breathe, for as long as is asked: the recording there and back again.</summary>
-    static PoseInput[] At(Fixture f, FixtureBody holder, BodyData data, string where, bool left, int t)
+    static PoseInput[] At(Fixture f, FixtureBody holder, BodyData data, string where, bool left, int t) => At(f, holder, data, Stand(where, left), t);
+
+    internal static PoseInput[] At(Fixture f, FixtureBody holder, BodyData data, Matrix4x4 stand, int t)
     {
         const int begin = 1;
         var origin = f.Record(begin, holder.Gen)!.Root("in").T;
@@ -41,7 +43,7 @@ static class PairBench
         int Fold(int n) => (n %= 2 * last) <= last ? n : 2 * last - n;
         // Their own breath, not mine, and they shift about: 3 cm to and fro, 1 cm aside, 5 degrees.
         float a = t * Tick * MathF.Tau * .3f;
-        var shift = Matrix4x4.CreateRotationY(.09f * MathF.Sin(a * .7f)) * Stand(where, left) * Matrix4x4.CreateTranslation(.01f * MathF.Sin(a * 1.3f), 0, .03f * MathF.Sin(a));
+        var shift = Matrix4x4.CreateRotationY(.09f * MathF.Sin(a * .7f)) * stand * Matrix4x4.CreateTranslation(.01f * MathF.Sin(a * 1.3f), 0, .03f * MathF.Sin(a));
         return [Input(f, holder, data, 0, begin + Fold(t), origin), Input(f, holder, data, 1, begin + Fold(t + last / 2), origin, shift * Root(f.Record(begin, holder.Gen)!, origin))];
     }
 

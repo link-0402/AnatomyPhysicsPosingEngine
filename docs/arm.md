@@ -159,6 +159,29 @@ surface.Rebind(own);                                              // only your o
 A spot on them goes with them (`Anchor`, `Where`). When they are gone, bind them where they were last for the way back: a scene
 with one body missing answers nothing.
 
+## Leaning
+
+Some spots on somebody no arm holds from where the shoulder is, above all the middle and the lower front of one who stands close
+before you. `ArmLean` finds the smallest turn and lean of the trunk from which there is an arm:
+
+```csharp
+var lean = new ArmLean(new BodySnapshot(me, them), rig);          // once per pair, on a worker thread
+
+// On a worker, with copies of this frame's poses, the trunk upright:
+if (lean.Find(poses, [new(0, new ArmAsk(spot, outward))], now, hung) is { } to)
+    // On the pose, over some time, before the arm is read:
+    lean.Apply(to * share, model, hung);
+// Once it is there, search the arm anew: Release, then Update as after a click.
+```
+
+`TrunkLean` is degrees forward, to the left and over to the left side, shared by the three joints of the spine as 40, 35 and 25 %. The search
+goes through 126 of them, -20 to 30 forward, 45 each way round, 15 aside, the smallest first, and makes a whole arm search at each one the joints
+allow. The trunk may not get deeper into the others than it is upright, or 1 cm. With two hands given both must have an arm. An arm
+that is not asked about goes along as it is and is in the way. It takes 0.1 to 0.9 s to find one, 2.7 s at most, and up to 3.5 s to know there is
+none. That is why it runs on a worker.
+
+Leaning forward alone does not help: from 10 degrees on the chests meet, and the shoulder is no better placed. What helps is mostly to turn the
+reaching shoulder forward, by 15 to 45 degrees.
 ## The way there
 
 ```csharp
@@ -195,6 +218,7 @@ dotnet run --project LinkIk.Tests -c Release -- slide <recording> [frame] [right
 dotnet run --project LinkIk.Tests -c Release -- slideoutfits <folder> [names]
 dotnet run --project LinkIk.Tests -c Release -- pair <recording> [frame] [right|left] [front|back|beside]
 dotnet run --project LinkIk.Tests -c Release -- pairoutfits <recording> <folder> [names]
+dotnet run --project LinkIk.Tests -c Release -- lean <recording> [cm] [right|left]
 ```
 
 The first two put a hand on spots all over the body, with any turn of the hand and with four given directions, and
@@ -214,6 +238,9 @@ solver alone at the same spot. It clicks all over the body, and leaves hands at 
 
 `pair` puts the hand on a second body: facing it 45 cm ahead, turned away, or beside it. The same checks, then hands left there while
 both bodies move. `pairoutfits` does it with a clothed one.
+
+`lean` clicks on the front of a second body 35, 45, 55 and 65 cm ahead, chest to hip, looks for a lean where no arm holds, and then leans and
+takes hold while both bodies move.
 
 On the recording (both arms) and 16 bodies:
 
@@ -243,3 +270,19 @@ On a second body, the recorded one from three sides (both arms) and 12 clothed o
 - Of 530 clicks while both bodies move each one is answered: after 40 calls at the median, 198 at most. 251 are held, against 240 on bodies
   that stand still. Before a drifting search was made to end, half of them never got an answer.
 - Of 506 hands left there while both bodies move 7 let go. For one of them there was still an arm within a step.
+
+Leaning, the recorded body before itself, 295 spots 5 cm apart on its front, both arms:
+
+| Distance | Spots | Held upright | More with a lean |
+| --- | --- | --- | --- |
+| 35 cm | 69 | 30 | 2 |
+| 45 cm | 71 | 36 | 9 |
+| 55 cm | 75 | 35 | 25 |
+| 65 cm | 80 | 20 | 45 |
+
+- Of the 81 with a lean 78 are held once it has leaned and both bodies move. 7 of them let go within 7 seconds.
+- One of 309 arms looked at was more than 2 mm deeper in a body than allowed.
+- At 35 and 45 cm the hip and the waist on the arm's own side stay out of reach for any lean: the shoulder is too high above them. With the
+
+
+  body 10 to 30 cm lower (bent knees) as well, 27 to 33 of 37 (right) and 26 to 32 of 34 (left) at 45 cm are held or within 5 cm of one that is.
