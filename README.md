@@ -2,8 +2,9 @@
 
 Arm IK for a hand that rests and slides on a body: the arm a person could make, or none.
 
-A pure C# library (`System.Numerics` only: no Dalamud, no game types), shared by the plugins that need it as a
-git submodule with a `ProjectReference`, the way LinkUi is.
+A C# library, shared by the plugins that need it as a git submodule with a `ProjectReference`, the way LinkUi is. Two
+projects: `LinkIk` is pure (`System.Numerics` only: no Dalamud, no game types), and `LinkIk.Game` is the only part that
+touches the game.
 
 ## What it holds
 
@@ -20,18 +21,21 @@ git submodule with a `ProjectReference`, the way LinkUi is.
   nearest skin, the skin round a spot, seating the hand. See [docs/surface.md](docs/surface.md).
 - **The body reader**: a character's whole surface from its model files, with bones, labels and lasting spots. It feeds
   the surface and the clearance. See [docs/reader.md](docs/reader.md).
+- **The game side** (`LinkIk.Game`): copies a drawn character for the body reader, follows its changes and gives its live
+  pose. See [docs/reader.md](docs/reader.md#in-the-game).
 - **Fixtures.** A recording format (rig, mesh, weights once; bones and hand records per frame), its loader, an
   offline reference measure against the skinned mesh, and a bench that replays recordings.
 
 ## What stays in each plugin
 
-Reading the game's bones into a snapshot, writing the accepted pose back, the contact adapter over that
-plugin's skin system, the recorder that writes fixtures, and the plugin's own interaction.
+Writing the accepted pose back, the contact adapter over that plugin's skin system, the recorder that writes
+fixtures, and the plugin's own interaction.
 
 ## Build and test
 
 ```powershell
 dotnet build LinkIk/LinkIk.csproj -c Debug
+dotnet build LinkIk.Game/LinkIk.Game.csproj -c Debug   # needs Dalamud's files (XIVLauncher's, or DALAMUD_HOME)
 dotnet run --project LinkIk.Tests/LinkIk.Tests.csproj -c Debug
 ```
 

@@ -32,6 +32,8 @@ public sealed class CharacterBody {
     public int[] Corners { get; }
     /// <summary>What couldn't be read, or was read with a gap: for a person to see.</summary>
     public string[] Problems { get; }
+    /// <summary>False when a file couldn't be read. It may have been locked or gone for a moment, so another read can do better.</summary>
+    public bool Whole { get; internal init; } = true;
 
     internal CharacterBody(Bone[] bones, Dictionary<string, int> byName, BodyMesh[] meshes, int vertices, int corners, string[] problems) {
         (Bones, this.byName, Meshes, Problems) = (bones, byName, meshes, problems);

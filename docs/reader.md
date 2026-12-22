@@ -20,6 +20,38 @@ spot = spot.Rebind(newBody);                                  // after a change 
 one with 200,000 vertices; surface and clearance take 15 ms and about 300 ms. A second read with one changed glove reads
 one file. A mod's file is read again once its size or write time has changed.
 
+## In the game
+
+`LinkIk.Game` fills these records from a drawn character and gives its live pose. It is the only project here that
+touches the game, and it finds Dalamud by path. Penumbra is asked over IPC and may be missing.
+
+```csharp
+var capture = new CharacterCapture(plugin, data, log);        // one per plugin
+var live = new LiveBody(capture);                             // one per character followed
+
+// Each frame, on the frame thread, with the character's address of that frame:
+if (live.Update(address)) {
+    var (at, facing) = spot.At(live.Pose.Bones);              // model space
+    var world = Vector3.Transform(at, live.Pose.World);
+}
+```
+
+`LiveBody` looks twice a second whether the clothes, race or skeletons changed, reads the new body and its surface in the
+background and swaps both at once. Spots and clearance made from the old body belong to it: `Rebind` them when `Body` is
+another object. The old body is used until then, as long as the skeleton is still its own. Another address starts over.
+`Failure` says why a read threw. A read that threw, missed a file or got no answer from Penumbra is tried again up to
+three times, ten seconds apart.
+
+`Update` is false while the character isn't drawn, is being redrawn, has a new skeleton whose body isn't read yet, or
+isn't a person. A model file overwritten in place under the same name isn't noticed, and neither is a mod that changes
+only the race file: call `ReadAgain` for those, on Penumbra's redraw event for example.
+
+The pose is what the game holds at that moment. At the framework update and the UI draw that is the drawn one, with physics
+and Customize+. In a hook on the bone update Customize+ hasn't run yet: put its change on yourself there.
+
+`CharacterCapture` has the parts for doing it otherwise: `Copy`, `Signature` and `Pose`. A copy takes a third of a
+millisecond, and a few when there are files Penumbra has to be asked about.
+
 ## What the caller gives
 
 - **Race**: the skeleton's, 801 for a Miqo'te woman.

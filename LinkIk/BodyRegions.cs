@@ -28,8 +28,13 @@ public sealed partial class BodyData {
         var faces = new List<Triangle>();
         for (int t = 0; t < surface.TriCount; t++) {
             int a = surface.Tri[t * 3];
-            if (body.Meshes[surface.Model[a]].Cover is not (Cover.Hair or Cover.Lashes or Cover.Eyes or Cover.Mouth))
-                faces.Add(new(a, surface.Tri[t * 3 + 1], surface.Tri[t * 3 + 2]));
+            if (body.Meshes[surface.Model[a]].Cover is Cover.Hair or Cover.Lashes or Cover.Eyes or Cover.Mouth) continue;
+            // What dangles from an ear gives way to an arm, as hair does.
+            int main = a * CharacterBody.Slots;
+            for (int k = main + 1; k < (a + 1) * CharacterBody.Slots; k++)
+                if (surface.Weights[k] > surface.Weights[main]) main = k;
+            if (body.Bones[surface.Bones[main]].Name.StartsWith("j_ex_earring", StringComparison.Ordinal)) continue;
+            faces.Add(new(a, surface.Tri[t * 3 + 1], surface.Tri[t * 3 + 2]));
         }
         if (faces.Count == 0) return null;
         var weights = new Influence[surface.Rest.Length][];

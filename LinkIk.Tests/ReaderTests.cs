@@ -199,8 +199,13 @@ static class ReaderTests
         Check("reader: a race the race file lacks is said once", stranger.Problems.Length == 1 && stranger.Problems[0].Contains("1234"), string.Join(" ", stranger.Problems));
         var failing = new BodyReader(_ => throw new InvalidOperationException("no game")).Read(Wearing(Drawn("c0801e0001_top.mdl")));
         Check("reader: a failing way to the game's files is a problem, not a crash", failing.Problems.Length == 1 && failing.Problems[0].Contains("no game"));
+        Check("reader: a body knows whether every file was read", !failing.Whole && !lame.Whole && dressed.Whole && far.Whole);
         var bald = reader.Read(Wearing(Drawn("c0801h0001_hir.mdl")));
         Check("reader: a body with nothing solid has no clearance", failing.Clearance(failing.Surface()) == null && bald.Clearance(bald.Surface()) == null);
+
+        files["c0801a0001_ear.mdl"] = Model([], Ball("/mt_c0801a0001_ear_a.mtrl", new(0, 1.5f, 0), .02f, "j_ex_earring_a_l"));
+        var earring = reader.Read(new(801, [new(["j_kao", "j_ex_earring_a_l"], [-1, 0], [Up(1.5f), Still])], [Drawn("c0801a0001_ear.mdl")]));
+        Check("reader: what dangles from an ear isn't solid", earring.Meshes.Length == 1 && earring.Clearance(earring.Surface()) == null);
 
         // A vertex in the middle: 40 on each side's bone and 40 between them is 120 of the groin's, over a quarter.
         var hips = new SkeletonInput(["j_kosi", "iv_inshin_l", "iv_inshin_r", "iv_kuritto"], [-1, 0, 0, 0], [Up(1), Still, Still, Still]);

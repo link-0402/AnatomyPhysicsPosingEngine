@@ -34,6 +34,7 @@ public sealed class BodyReader(Func<string, byte[]?> gameFile) {
         var meshes = new List<BodyMesh>();
         var plans = new List<Plan>();
         int vertices = 0, corners = 0, lost = 0;
+        bool whole = true;
         RaceDeformer? races = null;
         var missing = new SortedSet<string>(StringComparer.Ordinal);
         var unknown = new SortedSet<int>();
@@ -42,6 +43,7 @@ public sealed class BodyReader(Func<string, byte[]?> gameFile) {
             string name = Path.GetFileName(path ?? file);
             if (loads[i].Model is not { } model) {
                 problems.Add($"{name}: {loads[i].Problem}");
+                whole = false;
                 continue;
             }
             var made = BodyLabels.Model(path ?? file);
@@ -53,6 +55,7 @@ public sealed class BodyReader(Func<string, byte[]?> gameFile) {
                 if (races == null) {
                     (races, var problem) = Load(input.RaceFile ?? RaceDeformer.GamePath, 0, 0, bytes => new RaceDeformer(bytes));
                     if (problem != null) problems.Add($"The race file: {problem}");
+                    whole &= problem == null;
                     // Without one nothing is reshaped, and saying so once is enough.
                     races ??= RaceDeformer.None;
                 }
@@ -85,7 +88,7 @@ public sealed class BodyReader(Func<string, byte[]?> gameFile) {
         if (lost > 0) problems.Add($"{lost} triangles follow no bone or lie over {Far} m away and are left out.");
         if (unknown.Count > 0) problems.Add($"The race file lacks race {string.Join(", ", unknown)}, so models aren't reshaped for it.");
 
-        var body = new CharacterBody(bones, byName, [.. meshes], vertices, corners, [.. problems]);
+        var body = new CharacterBody(bones, byName, [.. meshes], vertices, corners, [.. problems]) { Whole = whole };
         Parallel.For(0, plans.Count, i => Fill(body, body.Meshes[i], plans[i], labels));
         return body;
     }
