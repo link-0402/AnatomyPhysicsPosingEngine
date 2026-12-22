@@ -142,11 +142,18 @@ static class PartsTests
     static Mesh Loose(string material, string bone, params Vector3[] corners) =>
         new(material, corners, [.. corners.Select(_ => Vector3.UnitZ)], [.. corners.Select(_ => new[] { (bone, (byte)255) })], [new([0, 1, 2])]);
 
-    static CharacterBody Body(ushort race, SkeletonInput? skeleton, params (string File, Mesh[] Meshes)[] models)
+    static CharacterBody Body(ushort race, SkeletonInput? skeleton, params (string File, Mesh[] Meshes)[] models) =>
+        Files(race, skeleton, models) is var (input, files) ? new BodyReader(files.GetValueOrDefault).Read(input) : null!;
+
+    static (CharacterInput Input, Dictionary<string, byte[]> Files) Files(ushort race, SkeletonInput? skeleton, params (string File, Mesh[] Meshes)[] models)
     {
         var files = models.ToDictionary(m => m.File, m => Model([], m.Meshes));
-        return new BodyReader(files.GetValueOrDefault).Read(new(race, [skeleton ?? Bones()], [.. files.Keys.Select(f => new ModelInput(f, f))]));
+        return (new(race, [skeleton ?? Bones()], [.. files.Keys.Select(f => new ModelInput(f, f))]), files);
     }
+
+    /// <summary>Somebody with all the parts, as files.</summary>
+    public static (CharacterInput Input, Dictionary<string, byte[]> Files) Everything() => Files(801, null, (Legs, [Shaft(Skin, .02f), .. Opening()]), (TailModel, [TailMesh(8, 5)]),
+        (HairModel, [.. Both.Select(left => EarMesh(Hair, left, "j_mimi"))]), (FaceModel, Lips()));
     static BodyParts Legged(params Mesh[] meshes) => Body(801, null, (Legs, meshes)).Parts();
     static BodyParts Whole(ushort race, SkeletonInput? skeleton = null) => Body(race, skeleton, (Legs, [Shaft(Skin, .02f), .. Opening(), .. Opening(off: new(0, 0, -.05f), bone: "iv_koumon", side: "iv_koumon")]),
         (TailModel, [TailMesh(8, 5)]), (HairModel, [.. Both.Select(left => EarMesh(Hair, left, "j_mimi"))]), (FaceModel, Lips())).Parts();
@@ -297,7 +304,8 @@ static class PartsTests
             Check($"parts: nothing on c{race:0000}, and it says so", Whole(race) is { Front: null, Rear: null, Shaft: null, ShaftSoft: false, Tail: null, Lips: null, Missing.Length: 1 } small && small.Ear(true) == null && small.Ear(false) == null && small.Missing[0].Contains("Lalafell"));
 
         // ---- Live
-        var full = Body(801, null, (Legs, [Shaft(Skin, .02f), .. Opening()]), (TailModel, [TailMesh(8, 5)]), (HairModel, [.. Both.Select(left => EarMesh(Hair, left, "j_mimi"))]), (FaceModel, Lips()));
+        var (input, files) = Everything();
+        var full = new BodyReader(files.GetValueOrDefault).Read(input);
         var parts = full.Parts();
         var model = Array.ConvertAll(full.Bones, b => b.Reference);
         var turn = Matrix4x4.CreateFromYawPitchRoll(.5f, .2f, .1f) * Matrix4x4.CreateTranslation(1, 2, 3);

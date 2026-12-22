@@ -77,9 +77,16 @@ public sealed class BodyParts {
     /// <summary>What couldn't be measured and why, for a person to read.</summary>
     public string[] Missing { get; }
 
-    internal static BodyParts Measure(CharacterBody body) => new(body);
+    /// <summary>All there are.</summary>
+    internal IEnumerable<BodySpot> Spots() {
+        var openings = new[] { Front, Rear }.OfType<BodyOpening>().SelectMany(o => o.Left.Concat(o.Right).Append(o.Spot));
+        var tubes = ears.Append(Shaft).Append(Tail).OfType<BodyTube>().SelectMany(t => t.Rings.Select(r => r.Middle).Append(t.Tip));
+        return openings.Concat(tubes).Concat(Lips is { } l ? [l.Upper, l.Lower, l.LeftCorner, l.RightCorner, l.Middle] : []);
+    }
 
-    BodyParts(CharacterBody body) {
+    internal static BodyParts Measure(CharacterBody body, Scratch scratch) => new(body, scratch);
+
+    BodyParts(CharacterBody body, Scratch scratch) {
         if (body.Race / 100 is 11 or 12 || body.Race % 100 == 4) {
             Missing = ["Openings, shaft, tail, ears and lips: never measured on Lalafell or children."];
             return;
@@ -109,7 +116,7 @@ public sealed class BodyParts {
 
         bool[] upper = Lip("j_f_u"), lower = Lip("j_f_d");
         if (!upper.Contains(true) || !lower.Contains(true)) missing.Add("Lips: the skeleton lacks their bones.");
-        else if ((Lips = Mouth(body, upper, lower)) == null) missing.Add("Lips: no skin of the face goes with their bones.");
+        else if ((Lips = Mouth(body, scratch, upper, lower)) == null) missing.Add("Lips: no skin of the face goes with their bones.");
         Missing = [.. missing];
 
         static string[] Row(string name, string letters, string end = "") => [.. letters.Select(letter => name + letter + end)];
@@ -117,6 +124,7 @@ public sealed class BodyParts {
 
         // The row of bones that carries the most.
         (BodyTube?, int) Tube(string name, string[][] rows, Func<BodyMesh, bool> take) {
+            using var some = scratch.Open();
             (Source Source, int[] Bones, List<Face> Faces, float[] Hold, float Least) best = default;
             float most = 0;
             int row = -1;
@@ -124,7 +132,7 @@ public sealed class BodyParts {
             for (int i = 0; i < rows.Length; i++) {
                 int[] bones = [.. rows[i].Select(body.BoneNamed).Where(b => b >= 0)];
                 if (bones.Length == 0) continue;
-                var source = Read(body, mesh => take(mesh) && bones.Any(b => follows[mesh][b]));
+                var source = Read(body, scratch, mesh => take(mesh) && bones.Any(b => follows[mesh][b]));
                 bones = [.. bones.Where(b => source.Sound[b])];
                 if (bones.Length == 0) continue;
                 known = true;
@@ -134,7 +142,7 @@ public sealed class BodyParts {
                 float whole = held.Sum(h => h.Hold * h.Size);
                 if (!(whole > most)) continue;
                 (most, row) = (whole, i);
-                best = (source, bones, faces, hold, Share(held, .98f) / 2);
+                best = (source, bones, faces, hold, Share(scratch, held, .98f) / 2);
             }
             var tube = row >= 0 ? Along(best.Source, best.Bones!, best.Faces!, best.Hold!, best.Least) : null;
             if (tube != null) return (tube, row);
@@ -144,14 +152,15 @@ public sealed class BodyParts {
 
         // The skin its bone carries at least three quarters as much of as where it carries the most.
         BodyOpening? Opening(string name, string bone, string sides) {
+            using var some = scratch.Open();
             int own = body.BoneNamed(bone), left = body.BoneNamed(sides + "_l"), right = body.BoneNamed(sides + "_r");
-            var source = Read(body, mesh => mesh.Cover == Cover.Skin && !Shell(mesh) && new[] { own, left, right }.Any(b => b >= 0 && follows[mesh][b])) with { Step = .0015f };
+            var source = Read(body, scratch, mesh => mesh.Cover == Cover.Skin && !Shell(mesh) && new[] { own, left, right }.Any(b => b >= 0 && follows[mesh][b])) with { Step = .0015f };
             if (own < 0 || !source.Sound[own]) {
                 missing.Add($"{name}: the skeleton lacks its bone.");
                 return null;
             }
             var points = Carried([own]);
-            float peak = points.Count > 0 ? Share([.. points.Select(p => (p.Share, p.Size))], .98f) : 0;
+            float peak = points.Count > 0 ? Share(scratch, points.Select(p => (p.Share, p.Size)), .98f) : 0;
             points.RemoveAll(p => p.Share < peak * .75f);
             var way = Vector3.Zero;
             foreach (var p in points) way += p.Facing * p.Size;
@@ -172,7 +181,7 @@ public sealed class BodyParts {
             var onRight = Part(source, b => b == right, 1, 0).Hold;
             var both = Carried([left, right]);
             both.RemoveAll(p => Vector3.Distance(p.At, spot.Rest) > .08f);
-            var opening = new BodyOpening(spot, Spread(both.FindAll(p => Lefter(p) > 0)), Spread(both.FindAll(p => Lefter(p) < 0)));
+            var opening = new BodyOpening(spot, Spread(p => Lefter(p) > 0), Spread(p => Lefter(p) < 0));
             // Some bodies hang a hand's breadth of skin on these bones, for something else: the middle of that is no opening.
             if (opening.HalfWidth(Array.ConvertAll(body.Bones, b => b.Reference), spot.Rest, way) > Widest) {
                 missing.Add($"{name}: its bones carry a wide patch of skin, not an opening.");
@@ -194,16 +203,34 @@ public sealed class BodyParts {
 
             // Three quarters of what the side's bones hold at most: a fixed 0.35 finds one to three vertices on some bodies, whose
             // most is 0.41. Every spot stands for as much skin as the others, so a share of them is a share of the skin.
-            BodySpot[] Spread(List<Point> side) {
+            BodySpot[] Spread(Func<Point, bool> mine) {
+                using var some = scratch.Open();
+                var side = scratch.List<Point>();
+                foreach (var p in both)
+                    if (mine(p)) side.Add(p);
                 if (side.Count == 0) return [];
-                float least = Share([.. side.Select(p => (p.Share, p.Size))], .98f) * .75f;
-                var near = side.Where(p => p.Share >= least).OrderBy(p => Vector3.DistanceSquared(p.At, spot.Rest)).ToArray();
-                float each = near.Sum(p => p.Size) / BodyOpening.Most, passed = 0;
+                float least = Share(scratch, side.Select(p => (p.Share, p.Size)), .98f) * .75f;
+                // The nearest first, and of two as near the first.
+                var near = scratch.List<(float Off, int At)>();
+                for (int i = 0; i < side.Count; i++)
+                    if (side[i].Share >= least) near.Add((Vector3.DistanceSquared(side[i].At, spot.Rest), i));
+                near.Sort((a, b) => a.Off.CompareTo(b.Off) is var order && order != 0 ? order : a.At.CompareTo(b.At));
+                float each = near.Sum(n => side[n.At].Size) / BodyOpening.Most, passed = 0;
                 var taken = new List<Point>();
-                for (int i = 0, k = 1; i < near.Length; k++) {
+                for (int i = 0, k = 1; i < near.Count; k++) {
+                    // Of each run the one furthest from those taken.
                     int first = i;
-                    while (i < near.Length && (i == first || passed + near[i].Size / 2 < each * k || k == BodyOpening.Most)) passed += near[i++].Size;
-                    taken.Add(near[first..i].MaxBy(p => taken.Count == 0 ? 0 : taken.Min(t => Vector3.DistanceSquared(t.At, p.At))));
+                    Point best = default;
+                    float most = 0;
+                    while (i < near.Count && (i == first || passed + side[near[i].At].Size / 2 < each * k || k == BodyOpening.Most)) {
+                        var p = side[near[i].At];
+                        float apart = taken.Count == 0 ? 0 : float.PositiveInfinity;
+                        foreach (ref readonly var t in CollectionsMarshal.AsSpan(taken)) apart = MathF.Min(apart, Vector3.DistanceSquared(t.At, p.At));
+                        if (i == first || apart > most) (best, most) = (p, apart);
+                        passed += p.Size;
+                        i++;
+                    }
+                    taken.Add(best);
                     if (k == BodyOpening.Most) break;
                 }
                 return [.. taken.OrderBy(p => Vector3.DistanceSquared(p.At, spot.Rest)).Select(p => BodySpot.On(body, p.Face.Triangle, p.Bary))];
@@ -217,7 +244,7 @@ public sealed class BodyParts {
     static float Corner(float[] hold, Face f, Vector3 bary) => hold[f.A] * bary.X + hold[f.B] * bary.Y + hold[f.C] * bary.Z;
 
     static void Carry(CharacterBody body, SortedDictionary<int, float> carried, Face face, Vector3 bary, float share) {
-        foreach (var (vertex, part) in new[] { (face.A, bary.X), (face.B, bary.Y), (face.C, bary.Z) })
+        foreach (var (vertex, part) in (ReadOnlySpan<(int, float)>)[(face.A, bary.X), (face.B, bary.Y), (face.C, bary.Z)])
             for (int k = vertex * CharacterBody.Slots; k < (vertex + 1) * CharacterBody.Slots; k++)
                 if (body.SkinWeights[k] > 0) carried[body.SkinBones[k]] = carried.GetValueOrDefault(body.SkinBones[k]) + body.SkinWeights[k] / 255f * part * share;
     }
@@ -339,7 +366,7 @@ public sealed class BodyParts {
         var tipSpot = BodySpot.On(body, tipmost.Face.Triangle, tipmost.Bary);
         var middles = rings.Select(r => r.Ring.Middle.Rest).Append(tipSpot.Rest).ToArray();
         float run = rings[0].Along + middles.Zip(middles.Skip(1), Vector3.Distance).Sum();
-        float usual = Share([.. rings.Select((r, i) => (r.Ring.Radius, (i + 1 < rings.Count ? rings[i + 1].Along : end) - (i > 0 ? rings[i - 1].Along : 0)))], .5f);
+        float usual = Share(source.Scratch, rings.Select((r, i) => (r.Ring.Radius, (i + 1 < rings.Count ? rings[i + 1].Along : end) - (i > 0 ? rings[i - 1].Along : 0))), .5f);
         return new(bones, [.. rings.Select(r => r.Ring)], tipSpot, run, usual, kept.Count > skin.Count ? Ground.Cloth : Ground.Skin);
 
         IEnumerable<(Face Face, Vector3 Bary, Vector3 At)> Held(List<Face> some) {
@@ -362,7 +389,7 @@ public sealed class BodyParts {
             var (at, way) = line.At(along);
             var left = Vector3.Normalize(Vector3.Cross(MathF.Abs(way.Y) < .9f ? Vector3.UnitY : Vector3.UnitZ, way));
             var front = Vector3.Cross(way, left);
-            var edges = new List<(Edge Edge, float Length)>();
+            var edges = source.Scratch.List<(Edge Edge, float Length)>();
             var (sum, whole) = (Vector2.Zero, 0f);
             bool goesOn = false;
             foreach (var found in Across(source, some, at, way, left, front)) {
@@ -403,9 +430,10 @@ public sealed class BodyParts {
     /// <summary>What is seen first from the front: a face runs on into the mouth, and its teeth are often skin by their name.</summary>
     readonly record struct Seen(Face Face, Vector3 Bary, float Z, float Upper, float Lower);
 
-    static BodyLips? Mouth(CharacterBody body, bool[] upper, bool[] lower) {
+    static BodyLips? Mouth(CharacterBody body, Scratch scratch, bool[] upper, bool[] lower) {
         const float torn = .15f;
-        var source = Read(body, mesh => Kind(mesh) == 'f' && mesh.Cover is Cover.Skin or Cover.Mouth && !Shell(mesh));
+        using var some = scratch.Open();
+        var source = Read(body, scratch, mesh => Kind(mesh) == 'f' && mesh.Cover is Cover.Skin or Cover.Mouth && !Shell(mesh));
         var (above, up) = Part(source, b => upper[b] && source.Sound[b], Partly, torn);
         var (below, down) = Part(source, b => lower[b] && source.Sound[b], Partly, torn);
         if (above.Count == 0 || below.Count == 0) return null;
@@ -415,7 +443,8 @@ public sealed class BodyParts {
         // Half a millimetre a cell.
         float cell = MathF.Max(.0005f, MathF.Max(high.X - low.X, high.Y - low.Y) / 400);
         int wide = (int)((high.X - low.X) / cell) + 1, tall = (int)((high.Y - low.Y) / cell) + 1;
-        var view = new Seen?[wide, tall];
+        // By column.
+        var view = scratch.Array<Seen?>(wide * tall);
         foreach (var f in source.Faces) {
             if (f.Longest > torn) continue;
             Vector2 p = Flat(f.A), q = Flat(f.B), r = Flat(f.C), first = (Vector2.Min(p, Vector2.Min(q, r)) - low) / cell, last = (Vector2.Max(p, Vector2.Max(q, r)) - low) / cell;
@@ -428,15 +457,15 @@ public sealed class BodyParts {
                     if (b < 0 || c < 0 || b + c > 1) continue;
                     var bary = new Vector3(1 - b - c, b, c);
                     float z = body.Rest[f.A].Z * bary.X + body.Rest[f.B].Z * b + body.Rest[f.C].Z * c;
-                    if (view[x, y] is { } before && before.Z >= z) continue;
-                    view[x, y] = new(f, bary, z, Corner(up, f, bary), Corner(down, f, bary));
+                    if (view[x * tall + y] is { } before && before.Z >= z) continue;
+                    view[x * tall + y] = new(f, bary, z, Corner(up, f, bary), Corner(down, f, bary));
                 }
         }
 
-        var seen = new List<(int X, int Y, Seen At)>();
+        var seen = scratch.List<(int X, int Y, Seen At)>();
         for (int x = 0; x < wide; x++)
             for (int y = 0; y < tall; y++)
-                if (view[x, y] is { } s && s.Upper + s.Lower >= Partly && BodySpot.Facing(body, s.Face.A, s.Face.B, s.Face.C, s.Bary).Z > 0) seen.Add((x, y, s));
+                if (view[x * tall + y] is { } s && s.Upper + s.Lower >= Partly && BodySpot.Facing(body, s.Face.A, s.Face.B, s.Face.C, s.Bary).Z > 0) seen.Add((x, y, s));
         if (seen.Count == 0) return null;
         float most = Peak(seen.Select(s => s.At.Upper)), least = Peak(seen.Select(s => s.At.Lower));
         if (MathF.Min(most, least) < Mostly / 2) return null;
@@ -465,7 +494,7 @@ public sealed class BodyParts {
         Vector2 Flat(int v) => new(body.Rest[v].X, body.Rest[v].Y);
         static float Cross(Vector2 a, Vector2 b) => a.X * b.Y - a.Y * b.X;
         static float Both(Seen s) => MathF.Min(s.Upper, s.Lower);
-        static float Peak(IEnumerable<float> values) => Share([.. values.Select(v => (v, 1f))], .98f);
+        float Peak(IEnumerable<float> values) => Share(scratch, values.Select(v => (v, 1f)), .98f);
         BodySpot On((int, int, Seen At) s) => BodySpot.On(body, s.At.Face.Triangle, s.At.Bary);
 
         // The one nearest to the middle of them all.

@@ -168,6 +168,9 @@ static class ReaderTests
             lame.Meshes[0].CornerCount == (chest.Parts[0].Triangles.Length - 24 * 3));
         Check("reader: what is missing is said", lame.Problems.Length == 3 && lame.Problems.Any(p => p.Contains("gone")) && lame.Problems.Any(p => p.StartsWith("24 triangles")) &&
             lame.Problems.Any(p => p.Contains("nothing.mdl")), string.Join(" / ", lame.Problems));
+        var lamed = Wearing(Drawn("c0801e0003_top.mdl"), Drawn("nothing.mdl"), Drawn("c0801e0004_top.mdl"));
+        Check("reader: the light way says the same of a body with gaps", reader.Measure(lamed) is { Whole: false } light && light.Problems.SequenceEqual(lame.Problems) &&
+            CrowdBench.Digest(light.Shape) == CrowdBench.Digest(lame.Shape()) && CrowdBench.Digest(new BodyReader(path => files.GetValueOrDefault(path)).Measure(lamed).Shape) == CrowdBench.Digest(lame.Shape()));
         Check("reader: a mesh without bones goes with the character", lame.Meshes.Length == 2 &&
             lame.SkinBones[lame.Meshes[1].FirstVertex * 8] == 0 && lame.SkinWeights[lame.Meshes[1].FirstVertex * 8] == 255);
         var unnamed = reader.Read(Wearing(new ModelInput("c0801e0001_top.mdl", "strange.mdl")));

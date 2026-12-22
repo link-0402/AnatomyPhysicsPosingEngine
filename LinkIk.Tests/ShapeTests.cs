@@ -114,12 +114,18 @@ static class ShapeTests
             .Concat([Breast(Skin, left, around * 3), Butt(Skin, left, around * 3), Cap(Skin, Place("j_ude_a", left), .045f, Vector3.Normalize(new(left ? .1f : -.1f, 1, 0)), 1.4f, 24, left ? "j_ude_a_l" : "j_ude_a_r")])),
         .. torso ? [Around(Skin, around)] : Array.Empty<Mesh>()];
 
-    static CharacterBody Body(IEnumerable<Mesh> meshes, ushort race = 801, SkeletonInput? skeleton = null)
+    static CharacterBody Body(IEnumerable<Mesh> meshes, ushort race = 801, SkeletonInput? skeleton = null) =>
+        Files(meshes, race, skeleton) is var (input, files) ? new BodyReader(files.GetValueOrDefault).Read(input) : null!;
+
+    static (CharacterInput Input, Dictionary<string, byte[]> Files) Files(IEnumerable<Mesh> meshes, ushort race = 801, SkeletonInput? skeleton = null)
     {
         // A model file has room for as many vertices as fit 16 bits.
         var files = meshes.Chunk(8).Select((m, i) => (Path: $"c{race:0000}e{i:0000}_top.mdl", Bytes: Model([], m))).ToDictionary(f => f.Path, f => f.Bytes);
-        return new BodyReader(files.GetValueOrDefault).Read(new(race, [skeleton ?? Bones()], [.. files.Keys.Select(f => new ModelInput(f, f))]));
+        return (new(race, [skeleton ?? Bones()], [.. files.Keys.Select(f => new ModelInput(f, f))]), files);
     }
+
+    /// <summary>Somebody with nothing on, as files.</summary>
+    public static (CharacterInput Input, Dictionary<string, byte[]> Files) Bare() => Files(Naked());
 
     /// <summary>The furthest any limb is off its true size, in mm: widths, depths and middles.</summary>
     static float LimbsOff(BodyShape shape, float more = 0)

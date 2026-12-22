@@ -61,6 +61,12 @@ if (args.Contains("partstests")) {
     return failed;
 }
 
+if (args.Contains("crowdtests")) {
+    CrowdTests.Run(Check);
+    Console.WriteLine(failed == 0 ? "all passed" : $"{failed} failed");
+    return failed;
+}
+
 if (args.Contains("posingtests")) {
     PosingTests.Run(Check);
     Console.WriteLine(failed == 0 ? "all passed" : $"{failed} failed");
@@ -138,6 +144,11 @@ if (args.Length >= 2 && args[0] == "parts")
 if (args.Length >= 2 && args[0] == "contact")
     return ContactBench.Table(args[1], args.Length > 2 ? args[2] : "") ? 0 : 1;
 
+// "crowd <folder>..." measures what a crowd costs, "crowddigest <folder>..." prints a number for all that is read, to compare versions.
+if (args.Length >= 2 && args[0] == "crowd")
+    return CrowdBench.Table(args[1..]) ? 0 : 1;
+if (args.Length >= 2 && args[0] == "crowddigest")
+    return CrowdBench.Digests(args[1..]) ? 0 : 1;
 // "reader <folder> [name]" reads real characters and measures what comes out.
 if (args.Length >= 2 && args[0] == "reader")
     return ReaderCases.Table(args[1], args.Length > 2 ? args[2] : "") ? 0 : 1;
@@ -331,6 +342,7 @@ ArmTests.Run(Check);
 ReaderTests.Run(Check);
 ShapeTests.Run(Check);
 PartsTests.Run(Check);
+CrowdTests.Run(Check);
 PosingTests.Run(Check);
 ContactTests.Run(Check);
 FixtureTests.Run(Check);

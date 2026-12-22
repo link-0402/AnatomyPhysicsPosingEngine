@@ -18,7 +18,8 @@ spot = spot.Rebind(newBody);                                  // after a change 
 
 `Read` may run on any thread but not the game's own. It takes 2 to 5 ms for a vanilla outfit and about 20 ms for a modded
 one with 200,000 vertices; surface and clearance take 15 ms and about 300 ms. A second read with one changed glove reads
-one file. A mod's file is read again once its size or write time has changed.
+one file: a reader keeps 32 MB of decoded files, of these 2 MB of race files. `Measure` keeps only race files. A mod's file is read
+again once its size or write time has changed.
 
 ## In the game
 
@@ -50,8 +51,47 @@ The pose is what the game holds at that moment. At the framework update and the 
 it. In a hook on the bone update Customize+ hasn't run yet: put its change on yourself there. The picture is a frame late:
 what is drawn over it from the UI draw needs the bones of the UI draw before, with the camera of now.
 
+A `LiveBody` keeps 1 to 14 MB. For more than a few people there is `LiveCrowd`, below.
+
 `CharacterCapture` has the parts for doing it otherwise: `Copy`, `Signature` and `Pose`. A copy takes a third of a
 millisecond, and a few when there are files Penumbra has to be asked about.
+
+## Many people
+
+`LiveCrowd` keeps the measures of everybody around (`Shape` and `Parts`, below) without their bodies. It is made for 48
+people, all dressed differently and all in use.
+
+```csharp
+var crowd = new LiveCrowd(capture);                           // one per plugin, Dispose it with the plugin
+
+// Once a frame, with everybody of interest that exists in it, the most important first:
+crowd.Update(addresses);
+// Then for whoever is in use this frame, once each:
+if (crowd.Pose(address) is { Measures: { } body } person) {
+    var (middle, radius) = body.Shape.Breast(left: true)!.At(person.Pose.Bones);
+}
+```
+
+`BodyMeasures` has the race, the bones with their rest places, `Shape`, `Parts`, `Problems` and which bones the spots need
+(`Needed`). It holds nothing of the body, so there is nothing to pick on and no `Rebind`. `reader.Measure(input)` and
+`body.Measures()` give the same without a crowd.
+
+- **Reading**: one person at a time on one thread below normal priority, in the order `Update` got them, once what they wear
+  has stayed the same for 100 ms. The thread ends after two seconds without work and lets go of its buffers.
+- **Results are kept by what is worn**, the signature and the race file, for 96 outfits, the longest unused out first. Who
+  changes back, leaves and returns or wears the same as another isn't read. The old measures stay until the new ones are there.
+  Retries, `ReadAgain` and what isn't noticed are as with `LiveBody`. The same files that Penumbra serves two people as
+  something else count as the same.
+- **On the game's thread** each `Update` looks at or copies one person. So everybody is looked at about once a second, and a
+  redraw first. Somebody not named for two seconds is forgotten.
+- **`Pose` reads only the bones needed**, about 50 of 270. `BodyMeasures.NeededBy(spots)` says which some spots need: hand that
+  array over, kept, to read fewer. All others in `Pose.Bones` hold anything, also ones a caller looks up by name.
+- **`Times`** has the milliseconds of the last frame, with Penumbra's answers apart.
+
+Measured with `crowd` on 48 of the real characters outside the game, the modded ones first: 7 MB kept with every pose, 2 of
+them race files; 0.11 ms a frame for the bones and 827 spots, without garbage; about 6 MB of garbage a reading, a quarter of
+it the game's own files, and 3 to 9 s until all are known. While it reads the buffers take 5 to 25 MB for one person, 80 for a
+crowd with the largest. A copy from the game and Penumbra's answers come on top.
 
 ## What the caller gives
 
@@ -200,6 +240,10 @@ when a limb, a woman's breast or a cheek is missing, the torso has a hole, the w
 aside), a cheek's front lies near the body's middle, left and right differ by over 3 mm on the game's own bodies, or a spot is
 off the mesh or faces in. A second folder has 11 more: body mods of other sizes, men, a coat, a skirt.
 A third has one body in six of the game's tops.
+
+`crowdtests` measures made-up bodies the light way and runs `LiveCrowd`'s rules on a made-up game. `crowd <folder>...` compares both
+ways on the real ones to the bit and measures a crowd. `crowddigest <folder>...` prints a number for everything read, to compare
+two versions of the library.
 
 `partstests` and `parts <folder>` do the same for the parts. It fails when one of the game's own bodies lacks the tail or ears
 its race has or has one it hasn't, a woman has a shaft, a face no lips, left and right ears differ by over 2 mm on the game's own

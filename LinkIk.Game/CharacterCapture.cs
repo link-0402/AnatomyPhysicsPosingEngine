@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Text;
 using Dalamud.Plugin;
 using Dalamud.Plugin.Ipc;
@@ -31,6 +32,7 @@ public sealed unsafe class CharacterCapture {
     readonly Dictionary<(ushort Index, string File, ushort Race), string?> gamePaths = [];
     // By draw object, compared and never followed: when Penumbra is asked again after it had no answer.
     readonly Dictionary<nint, long> askAgain = [];
+    readonly BoneFinder finder = new();
 
     public CharacterCapture(IDalamudPluginInterface plugin, IDataManager data, IPluginLog log) {
         this.log = log;
@@ -41,6 +43,9 @@ public sealed unsafe class CharacterCapture {
 
     /// <summary>Reads what Copy gives. Not on the frame thread.</summary>
     public BodyReader Reader { get; }
+
+    /// <summary>Milliseconds spent waiting for Penumbra's answers so far.</summary>
+    internal double Asking { get; private set; }
 
     /// <summary>
     /// The character as it is drawn now. Null while it isn't drawn (yet), and for anything but a person. Under a
@@ -80,6 +85,12 @@ public sealed unsafe class CharacterCapture {
     /// <summary>Tells apart two people who had the same address one after the other.</summary>
     internal static uint Person(nint character) => character == 0 ? 0 : ((GameObject*)character)->EntityId;
 
+    /// <summary>What it is drawn by, 0 for nothing. To compare, never to follow.</summary>
+    internal static nint DrawObject(nint character) => character == 0 ? 0 : (nint)((GameObject*)character)->DrawObject;
+
+    /// <summary>The human.pbd the character's collection serves. Null: the game's own.</summary>
+    internal string? RaceFile(nint character) => RaceFile(((GameObject*)character)->ObjectIndex);
+
     /// <summary>
     /// A number that changes with the character's race, models, their masks, hidden gear and skeletons, 0 while Copy
     /// would give null. Quick, without garbage. It goes by file names: a file overwritten in place doesn't change it.
@@ -115,7 +126,15 @@ public sealed unsafe class CharacterCapture {
     /// drawn, in the first frame it is, or when its skeleton isn't the one the body was read on. Each frame. Garbage only
     /// the first time and after a change of body or skeleton, so keep one LivePose per character.
     /// </summary>
-    public bool Pose(nint character, CharacterBody body, LivePose into) {
+    public bool Pose(nint character, CharacterBody body, LivePose into) => Pose(character, body.Bones, null, into);
+
+    /// <summary>
+    /// The same for a body that was measured and let go of: only the bones its spots need, or only these, as from
+    /// BodyMeasures.NeededBy. The others in into.Bones hold anything.
+    /// </summary>
+    public bool Pose(nint character, BodyMeasures body, LivePose into, int[]? only = null) => Pose(character, body.Bones, only ?? body.Needed, into);
+
+    bool Pose(nint character, Bone[] body, int[]? only, LivePose into) {
         var human = Drawn(character);
         if (human == null) {
             into.Drawn = 0;
@@ -133,20 +152,26 @@ public sealed unsafe class CharacterCapture {
         if (!same) {
             into.Partials.Clear();
             for (int p = 0; p < count; p++) into.Partials.Add(Identity(&skeleton->PartialSkeletons[p]));
-            into.Fit(body, Skeletons(skeleton));
+            into.Fit(body, Find(body, skeleton, count));
         }
         // A skeleton that doesn't fit is remembered too.
         if (into.Map is not { } map) return false;
 
         var poses = stackalloc hkQsTransformf*[MaxPartials];
-        for (int p = 0; p < count; p++) {
-            poses[p] = null;
-            if (into.Partials[p].Bones == 0) continue;
+        for (int p = 0; p < count; p++) poses[p] = null;
+        // First the skeletons they are in, as a pose that isn't whole must change nothing.
+        int needed = only?.Length ?? map.Length;
+        for (int i = 0; i < needed; i++) {
+            int p = map[only != null ? only[i] : i].Partial;
+            if (poses[p] != null) continue;
             var pose = skeleton->PartialSkeletons[p].GetHavokPose(0)->GetSyncedPoseModelSpace();
             if (pose == null || pose->Data == null || pose->Length != into.Partials[p].Bones) return false;
             poses[p] = pose->Data;
         }
-        for (int b = 0; b < map.Length; b++) into.Bones[b] = Transform(poses[map[b].Partial][map[b].Bone]).Matrix;
+        for (int i = 0; i < needed; i++) {
+            int b = only != null ? only[i] : i;
+            into.Bones[b] = Transform(poses[map[b].Partial][map[b].Bone]).Matrix;
+        }
         var place = skeleton->Transform;
         into.World = new BoneTransform(place.Position, place.Rotation, place.Scale).Matrix;
         return true;
@@ -201,6 +226,21 @@ public sealed unsafe class CharacterCapture {
         return new((nint)havok, havok != null ? havok->Bones.Length : 0, handle != null ? handle->Id : 0);
     }
 
+    // Where the body's bones are in these skeletons, null when they aren't its own.
+    (int Partial, int Bone)[]? Find(Bone[] body, Skeleton* skeleton, int count) {
+        finder.Start(body);
+        for (int p = 0; p < count; p++) {
+            var havok = Readable(skeleton->PartialSkeletons[p].GetHavokPose(0));
+            if (havok == null) continue;
+            for (int b = 0; b < havok->Bones.Length; b++) {
+                // The lowest bit is a flag.
+                var name = System.Runtime.InteropServices.MemoryMarshal.CreateReadOnlySpanFromNullTerminated((byte*)((nint)havok->Bones[b].Name.StringAndFlag & ~1));
+                if (!finder.Add(p, b, name, havok->ParentIndices[b], Transform(havok->ReferencePose[b]))) return null;
+            }
+        }
+        return finder.Finish();
+    }
+
     // The partial skeletons at rest, the body's first, null for one that isn't loaded.
     static SkeletonInput?[] Skeletons(Skeleton* skeleton) {
         var skeletons = new SkeletonInput?[Partials(skeleton)];
@@ -231,11 +271,13 @@ public sealed unsafe class CharacterCapture {
         long now = Environment.TickCount64;
         if (askAgain.TryGetValue(drawn, out long until) && now < until) return false;
         Dictionary<string, HashSet<string>>? listed = null;
+        long start = Stopwatch.GetTimestamp();
         try {
             listed = resourcePaths.InvokeFunc([index]) is [var first, ..] ? first : null;
         } catch (Exception e) {
             log.Debug(e, "Penumbra didn't say which game paths a character's files stand for.");
         }
+        Asking += Stopwatch.GetElapsedTime(start).TotalMilliseconds;
         if (listed is not { Count: > 0 }) {
             if (askAgain.Count > 64) askAgain.Clear();
             askAgain[drawn] = now + AskAgainMs;
@@ -255,13 +297,15 @@ public sealed unsafe class CharacterCapture {
         return true;
     }
 
-    // The human.pbd the character's collection serves. Null: the game's own.
     string? RaceFile(ushort index) {
+        long start = Stopwatch.GetTimestamp();
         try {
             return resolvePath.HasFunction && resolvePath.InvokeFunc("chara/xls/boneDeformer/human.pbd", index) is { Length: > 0 } file ? file : null;
         } catch (Exception e) {
             log.Debug(e, "Penumbra didn't say which race file a character has.");
             return null;
+        } finally {
+            Asking += Stopwatch.GetElapsedTime(start).TotalMilliseconds;
         }
     }
 }

@@ -8,7 +8,7 @@ namespace LinkIk;
 /// The game's race file (chara/xls/boneDeformer/human.pbd): per race and bone, the matrix that takes a model made
 /// for the race above it onto its own skeleton. Came from Instant Edit's RacialDeformer.
 /// </summary>
-sealed class RaceDeformer {
+sealed class RaceDeformer : IKept {
     public const string GamePath = "chara/xls/boneDeformer/human.pbd";
     /// <summary>Reshapes nothing.</summary>
     public static readonly RaceDeformer None = new();
@@ -18,6 +18,7 @@ sealed class RaceDeformer {
     const float MaxValue = 100;
 
     readonly byte[] bytes;
+    public long Bytes => bytes.Length + 20L * races.Length;
     readonly (int Race, int Node, int Matrices)[] races;
     /// <summary>Per tree node, the node above it and the race it stands for, or -1.</summary>
     readonly (int Parent, int Race)[] nodes;

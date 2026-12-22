@@ -23,6 +23,11 @@ public sealed class BodySpot {
     public Vector3 Rest { get; }
     public Vector3 RestFacing { get; }
 
+    /// <summary>How many bones it goes with.</summary>
+    public int BoneCount => holds.Length;
+    /// <summary>One of them, an index into the body's bones. -1: that body lacks it.</summary>
+    public int BoneAt(int i) => holds[i].Index;
+
     BodySpot(BodyArea area, BodySide side, Cover cover, Vector3 rest, Vector3 facing, Hold[] holds) =>
         (Area, Side, Cover, Rest, RestFacing, this.holds) = (area, side, cover, rest, facing, holds);
 

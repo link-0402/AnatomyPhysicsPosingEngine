@@ -14,6 +14,7 @@
 
   <ItemGroup>
     <InternalsVisibleTo Include="LinkIk.Tests" />
+    <InternalsVisibleTo Include="LinkIk.Game" />
   </ItemGroup>
 
 </Project>

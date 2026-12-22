@@ -36,17 +36,24 @@ public sealed class CharacterBody {
     public string[] Problems { get; }
     /// <summary>False when a file couldn't be read. It may have been locked or gone for a moment, so another read can do better.</summary>
     public bool Whole { get; internal init; } = true;
+    /// <summary>How many there are. The arrays are longer in a body made of scratch, which never leaves the reader.</summary>
+    internal int Vertices { get; }
 
-    internal CharacterBody(Bone[] bones, Dictionary<string, int> byName, BodyMesh[] meshes, int vertices, int corners, string[] problems) {
-        (Bones, this.byName, Meshes, Problems) = (bones, byName, meshes, problems);
-        Rest = new Vector3[vertices];
-        Normals = new Vector3[vertices];
-        SkinBones = new ushort[vertices * Slots];
-        SkinWeights = new byte[vertices * Slots];
-        Areas = new BodyArea[vertices];
-        Sides = new BodySide[vertices];
-        Corners = new int[corners];
+    internal CharacterBody(Bone[] bones, Dictionary<string, int> byName, BodyMesh[] meshes, int vertices, int corners, string[] problems, Scratch? scratch = null) {
+        (Bones, this.byName, Meshes, Problems, Vertices) = (bones, byName, meshes, problems, vertices);
+        Rest = Take<Vector3>(vertices);
+        Normals = Take<Vector3>(vertices);
+        SkinBones = Take<ushort>(vertices * Slots);
+        SkinWeights = Take<byte>(vertices * Slots);
+        Areas = Take<BodyArea>(vertices);
+        Sides = Take<BodySide>(vertices);
+        Corners = Take<int>(corners);
+
+        T[] Take<T>(int length) => scratch != null ? scratch.Array<T>(length) : new T[length];
     }
+
+    /// <summary>For BodyMeasures, which outlives the body.</summary>
+    internal IReadOnlyDictionary<string, int> ByName => byName;
 
     /// <summary>The mesh a vertex belongs to.</summary>
     public int MeshOf(int vertex) {
@@ -65,7 +72,7 @@ public sealed class CharacterBody {
 
     /// <summary>Limbs, torso, breasts and butt as the skin has them, or what is worn. Measured once, some tenths of a second at most.</summary>
     public BodyShape Shape() {
-        lock (measuring) return shape ??= BodyShape.Measure(this);
+        lock (measuring) return shape ??= BodyShape.Measure(this, new());
     }
 
     readonly Lock measuringParts = new();
@@ -73,8 +80,11 @@ public sealed class CharacterBody {
 
     /// <summary>Openings, shaft, tail, ears and lips. Measured once, some tenths of a second at most.</summary>
     public BodyParts Parts() {
-        lock (measuringParts) return parts ??= BodyParts.Measure(this);
+        lock (measuringParts) return parts ??= BodyParts.Measure(this, new());
     }
+
+    /// <summary>Its shape and parts and what they need to be posed, without the body: for whoever keeps many people.</summary>
+    public BodyMeasures Measures() => new(this, Shape(), Parts());
 
     /// <summary>The bone's index, or -1.</summary>
     public int BoneNamed(string name) => byName.GetValueOrDefault(name, -1);

@@ -63,6 +63,13 @@ public sealed class BodyShape {
     public BodyBall? Breast(bool left) => breasts[left ? 1 : 0];
     public BodyBall? Butt(bool left) => butts[left ? 1 : 0];
 
+    /// <summary>All there are.</summary>
+    internal IEnumerable<BodySpot> Spots() {
+        var cuts = Limbs.SelectMany(l => l.Cuts).Concat(Torso).Append(Waist).Append(Hips).OfType<BodyCut>();
+        return cuts.SelectMany(c => new[] { c.Front, c.Back, c.Left, c.Right }).Concat(shoulders.OfType<BodySpot>())
+            .Concat(breasts.Concat(butts).OfType<BodyBall>().SelectMany(b => new[] { b.Middle, b.Front }));
+    }
+
     // BodyParts measures with these too.
     internal readonly record struct Face(int Triangle, int A, int B, int C, int Piece, float Longest);
     /// <summary>Where a cut crosses a triangle: both ends in the cut, and as weights of the triangle's corners.</summary>
@@ -74,16 +81,17 @@ public sealed class BodyShape {
     }
 
     // Only needed while measuring.
-    internal readonly record struct Source(CharacterBody Body, BodyArea[] Areas, BodySide[] Sides, bool[] Sound, List<Face> Faces) {
+    internal readonly record struct Source(CharacterBody Body, BodyArea[] Areas, BodySide[] Sides, bool[] Sound, List<Face> Faces, Scratch Scratch) {
         /// <summary>Metres between two points on a triangle.</summary>
         public float Step { get; init; }
     }
 
-    internal static BodyShape Measure(CharacterBody body) => new(body);
+    internal static BodyShape Measure(CharacterBody body, Scratch scratch) => new(body, scratch);
 
-    BodyShape(CharacterBody body) {
+    BodyShape(CharacterBody body, Scratch scratch) {
+        using var all = scratch.Open();
         var missing = new List<string>();
-        var source = Read(body);
+        var source = Read(body, scratch);
         float spine = At("j_kosi") is { } low && At("j_kubi") is { } high ? Vector3.Distance(low, high) : 0;
         // Without a spine it is taken for a middling one, for what doesn't need it.
         float size = spine > .01f ? spine : .35f;
@@ -103,6 +111,7 @@ public sealed class BodyShape {
                     missing.Add($"{name}: the skeleton lacks its bones.");
                     continue;
                 }
+                using var some = scratch.Open();
                 var axis = Vector3.Normalize(b - a);
                 var front = Square(Vector3.UnitZ, axis);
                 var (faces, hold) = Part(source, bone => source.Sides[bone] == side && own.Contains(source.Areas[bone]), Mostly, Vector3.Distance(a, b) * 1.5f);
@@ -110,7 +119,7 @@ public sealed class BodyShape {
                 var (wider, share) = (faces, hold);
                 if (area == BodyArea.Thigh && At("j_kosi") is { } between) {
                     (wider, share) = Part(source, bone => source.Sides[bone] == side && own.Contains(source.Areas[bone]) || source.Areas[bone] == BodyArea.Hips, Mostly, Vector3.Distance(a, b) * 1.5f);
-                    for (int v = 0; v < share.Length; v++)
+                    for (int v = 0; v < body.Vertices; v++)
                         if ((body.Rest[v].X - between.X) * (a.X - between.X) < 0) share[v] = 0;
                 }
                 var cuts = new List<BodyCut>();
@@ -179,13 +188,13 @@ public sealed class BodyShape {
                 int bone = body.BoneNamed("j_mune" + end);
                 if (bone < 0 || !source.Sound[bone]) missing.Add($"{name} breast: the skeleton lacks its bone.");
                 else {
-                    breasts[side] = Ball(source, Points(source, bust[side], size * .3f, bust[1 - side]), body.Bones[bone].Reference.Translation, float.PositiveInfinity, BodyArea.Breast, left);
+                    using (scratch.Open()) breasts[side] = Ball(source, Points(source, bust[side], size * .3f, bust[1 - side]), body.Bones[bone].Reference.Translation, float.PositiveInfinity, BodyArea.Breast, left);
                     if (breasts[side] == null) missing.Add($"{name} breast: neither skin nor cloth goes with its bone.");
                 }
                 var butt = Butt(end);
                 if (butt.Length > 0) {
                     var root = butt.Aggregate(Vector3.Zero, (sum, b) => sum + body.Bones[b].Reference.Translation) / butt.Length;
-                    butts[side] = Ball(source, Points(source, cheeks[side], size * .3f, cheeks[1 - side]), root, cheek, BodyArea.Butt, left);
+                    using (scratch.Open()) butts[side] = Ball(source, Points(source, cheeks[side], size * .3f, cheeks[1 - side]), root, cheek, BodyArea.Butt, left);
                 }
                 // A body without bones for it, or whose clothes don't follow them.
                 butts[side] ??= Cheek(left);
@@ -202,6 +211,7 @@ public sealed class BodyShape {
         bool[][] Sides(Func<string, int[]> bones) => [Below(body, bones("_r")), Below(body, bones("_l"))];
 
         BodySpot? Top(Vector3 joint) {
+            using var some = scratch.Open();
             var (faces, hold) = Part(source, bone => source.Areas[bone] is BodyArea.Shoulder or BodyArea.UpperArm or BodyArea.Collar or BodyArea.Chest or BodyArea.Neck, Mostly, size * .75f);
             var hits = Hits(source, Across(source, faces, joint, Vector3.UnitZ, Vector3.UnitX, Vector3.UnitY), hold, default, Vector3.UnitX, Vector3.UnitY);
             var top = Near(Outermost(hits, h => h.Piece < 0), Quarter) ?? Near(Outermost(hits, _ => true), Quarter);
@@ -210,13 +220,14 @@ public sealed class BodyShape {
 
         BodyBall? Cheek(bool left) {
             if (At("j_kosi") is not { } hips || At(left ? "j_asi_a_l" : "j_asi_a_r") is not { } joint) return null;
+            using var some = scratch.Open();
             float drop = hips.Y - joint.Y, side = MathF.Sign(joint.X - hips.X);
-            var points = Points(source, Array.ConvertAll(source.Areas, area => area is BodyArea.Hips or BodyArea.Butt or BodyArea.Thigh), size * .75f);
             // Not down into the cleft, which faces the other cheek, nor the inside of the cloth in front.
             float cleft = MathF.Abs(joint.X - hips.X) * .25f;
             var inside = joint with { Z = joint.Z - drop * .5f };
-            points = [.. points.Where(p => p.Share >= Mostly && p.Facing.Z < 0 && Vector3.Dot(p.Facing, p.At - inside) > 0 && (p.At.X - hips.X) * side > cleft &&
-                p.At.Y > joint.Y - drop * .6f && p.At.Y < joint.Y + drop * .8f).Select(p => p with { Share = 1 })];
+            var points = Points(source, Array.ConvertAll(source.Areas, area => area is BodyArea.Hips or BodyArea.Butt or BodyArea.Thigh), size * .75f, take: p =>
+                p.Share >= Mostly && p.Facing.Z < 0 && Vector3.Dot(p.Facing, p.At - inside) > 0 && (p.At.X - hips.X) * side > cleft && p.At.Y > joint.Y - drop * .6f && p.At.Y < joint.Y + drop * .8f);
+            foreach (ref var p in CollectionsMarshal.AsSpan(points)) p = p with { Share = 1 };
             return Ball(source, points, inside, cheek, BodyArea.Butt, left);
         }
     }
@@ -235,11 +246,13 @@ public sealed class BodyShape {
 
     // The skin and the cloth, without what follows a bone that isn't a place. A bone whose name says nothing carries
     // something that dangles, so it has no area here.
-    internal static Source Read(CharacterBody body, Func<BodyMesh, bool>? take = null) {
+    internal static Source Read(CharacterBody body, Scratch scratch, Func<BodyMesh, bool>? take = null) {
         var bones = body.Bones;
         var sound = Array.ConvertAll(bones, b => MathF.Abs(b.Reference.GetDeterminant()) is > 1e-9f and < 1e9f && b.Reference.Translation.Length() < 100);
-        var faces = new List<Face>();
-        var (up, first) = (new Dictionary<int, int>(), new Dictionary<Vector3, int>());
+        var faces = scratch.List<Face>();
+        var (up, first) = (scratch.Welds, scratch.Places);
+        up.Clear();
+        first.Clear();
         foreach (var mesh in body.Meshes) {
             // An Au Ra's tail is skin.
             if (!(take?.Invoke(mesh) ?? mesh.Cover is Cover.Skin or Cover.Cloth && BodyLabels.Model(mesh.GamePath)?.Kind != 't' && !Shell(mesh))) continue;
@@ -261,7 +274,7 @@ public sealed class BodyShape {
         // Cloth by its connected pieces: a belt is another piece than the trousers it holds.
         foreach (ref var face in CollectionsMarshal.AsSpan(faces))
             if (face.Piece >= 0) face = face with { Piece = Root(face.Piece) };
-        return new(body, Array.ConvertAll(bones, b => BodyLabels.Area(b.Name)), Array.ConvertAll(bones, b => BodyLabels.Side(b.Name)), sound, faces);
+        return new(body, Array.ConvertAll(bones, b => BodyLabels.Area(b.Name)), Array.ConvertAll(bones, b => BodyLabels.Side(b.Name)), sound, faces, scratch);
 
         bool Follows(int v) {
             for (int k = v * CharacterBody.Slots; k < (v + 1) * CharacterBody.Slots; k++)
@@ -288,25 +301,30 @@ public sealed class BodyShape {
         var body = source.Body;
         var mine = new bool[body.Bones.Length];
         for (int b = 0; b < mine.Length; b++) mine[b] = own(b);
-        var hold = new float[body.Rest.Length];
-        for (int v = 0; v < hold.Length; v++) {
+        var hold = source.Scratch.Array<float>(body.Vertices);
+        for (int v = 0; v < body.Vertices; v++) {
             int sum = 0;
             for (int k = v * CharacterBody.Slots; k < (v + 1) * CharacterBody.Slots; k++)
                 if (mine[body.SkinBones[k]]) sum += body.SkinWeights[k];
             hold[v] = sum / 255f;
         }
-        return ([.. source.Faces.Where(f => f.Longest < torn && MathF.Max(hold[f.A], MathF.Max(hold[f.B], hold[f.C])) >= least)], hold);
+        var faces = source.Scratch.List<Face>();
+        foreach (ref readonly var f in CollectionsMarshal.AsSpan(source.Faces))
+            if (f.Longest < torn && MathF.Max(hold[f.A], MathF.Max(hold[f.B], hold[f.C])) >= least) faces.Add(f);
+        return (faces, hold);
     }
 
     // ---- Cuts
 
     static BodyCut? Cut(Source source, List<Face> faces, float[] hold, Vector3 at, Vector3 axis, Vector3 left, Vector3 front, bool legs = false) {
+        using var some = source.Scratch.Open();
         var edges = Across(source, faces, at, axis, left, front);
         // From the bone first, then from the middle of what was found.
         Vector2 middle = default;
         Hit?[]? ring = null;
         Hit l = default, f = default, r = default, b = default;
         for (int round = 0; round < 3; round++) {
+            using var one = source.Scratch.Open();
             var hits = Hits(source, edges, hold, middle, left, front);
             ring = Ring(hits);
             if (ring == null || Near(ring, 0) is not { } toLeft || Near(ring, Quarter) is not { } toFront ||
@@ -327,7 +345,7 @@ public sealed class BodyShape {
 
     // Where the plane through a place crosses the triangles, so a cut is right however few of them there are.
     internal static List<Edge> Across(Source source, List<Face> faces, Vector3 at, Vector3 axis, Vector3 left, Vector3 front) {
-        var edges = new List<Edge>();
+        var edges = source.Scratch.List<Edge>();
         var rest = source.Body.Rest;
         foreach (var face in faces) {
             var (a, b, c) = (rest[face.A] - at, rest[face.B] - at, rest[face.C] - at);
@@ -356,7 +374,7 @@ public sealed class BodyShape {
             var (sin, cos) = MathF.SinCos(MathF.Tau * i / Around);
             var way = new Vector2(cos, sin);
             var outward = left * cos + front * sin;
-            hits[i] = [];
+            hits[i] = source.Scratch.List<Hit>();
             foreach (ref readonly var edge in CollectionsMarshal.AsSpan(edges)) {
                 var (p, q) = (edge.P - middle, edge.Q - middle);
                 float before = way.X * p.Y - way.Y * p.X, after = way.X * q.Y - way.Y * q.X;
@@ -392,11 +410,11 @@ public sealed class BodyShape {
     // in counts.
     static Hit?[] Outermost(List<Hit>[] hits, Func<Hit, bool> take) {
         var next = new int[Around];
-        var ring = new Hit?[Around];
+        var (ring, before) = (new Hit?[Around], new Hit?[Around]);
         for (int i = 0; i < Around; i++) Next(i);
         for (bool changed = true; changed;) {
             changed = false;
-            var before = (Hit?[])ring.Clone();
+            ring.CopyTo(before, 0);
             for (int i = 0; i < Around; i++) {
                 if (before[i] is not { } own || own.Far <= Usual(before, i) * 1.5f) continue;
                 Next(i);
@@ -427,12 +445,13 @@ public sealed class BodyShape {
     // ---- Balls
 
     // The triangles of a part in small pieces, so its size counts and not where its vertices are. What the other
-    // side's bones carry about as much of is neither's: a neck cloth hangs in front of both breasts.
-    internal static List<Point> Points(Source source, bool[] own, float torn, bool[]? other = null) {
+    // side's bones carry about as much of is neither's: a neck cloth hangs in front of both breasts. take leaves the rest out
+    // before it fills the list: a hip has some 200,000.
+    internal static List<Point> Points(Source source, bool[] own, float torn, bool[]? other = null, Func<Point, bool>? take = null) {
         var body = source.Body;
         var (faces, hold) = Part(source, b => own[b], Partly, torn);
         var others = other == null ? null : Part(source, b => other[b], Partly, torn).Hold;
-        var points = new List<Point>();
+        var points = source.Scratch.List<Point>();
         foreach (var face in faces) {
             var (a, b, c) = (body.Rest[face.A], body.Rest[face.B], body.Rest[face.C]);
             int steps = Math.Clamp((int)MathF.Ceiling(face.Longest / source.Step), 1, 60);
@@ -445,7 +464,9 @@ public sealed class BodyShape {
                     var bary = new Vector3(1 - v - w, v, w);
                     float share = hold[face.A] * bary.X + hold[face.B] * v + hold[face.C] * w;
                     if (others != null && others[face.A] * bary.X + others[face.B] * v + others[face.C] * w > share * .75f) continue;
-                    if (share >= Partly) points.Add(new(a * bary.X + b * v + c * w, BodySpot.Facing(body, face.A, face.B, face.C, bary), share, size, face, bary));
+                    if (share < Partly) continue;
+                    var point = new Point(a * bary.X + b * v + c * w, BodySpot.Facing(body, face.A, face.B, face.C, bary), share, size, face, bary);
+                    if (take == null || take(point)) points.Add(point);
                 }
         }
         return points;
@@ -461,10 +482,10 @@ public sealed class BodyShape {
         points.RemoveAll(p => !p.Skin && Vector3.Dot(p.Facing, p.At - root) < 0);
         if (points.Count == 0) return null;
         // Far past nearly all of it lies a scrap with a stray weight.
-        float reach = Share([.. points.Select(p => (Vector3.Distance(p.At, root), p.Size))], .9f) * 1.5f;
+        float reach = Share(source.Scratch, points.Select(p => (Vector3.Distance(p.At, root), p.Size)), .9f) * 1.5f;
         points.RemoveAll(p => Vector3.Distance(p.At, root) > reach);
 
-        var bare = points.Where(p => p.Skin).ToList();
+        var bare = Only(points, p => p.Skin);
         points = bare.Count > 0 && Middle(Main(points)) - root is var rough && rough.Length() > 1e-4f && Covers(bare, Vector3.Normalize(rough)) ? bare : Outer(points);
         var most = Main(points);
         float whole = most.Sum(p => p.Size);
@@ -472,14 +493,14 @@ public sealed class BodyShape {
         foreach (var p in most) axis += p.Facing * p.Size;
         if (!(axis.Length() > whole * .05f)) return null;
         axis = area == BodyArea.Butt ? -Vector3.UnitZ : Vector3.Normalize(axis);
-        float edge = Share([.. most.Select(p => (Vector3.Dot(p.At - root, axis), p.Size))], 1 - frontShare) - .001f;
+        float edge = Share(source.Scratch, most.Select(p => (Vector3.Dot(p.At - root, axis), p.Size)), 1 - frontShare) - .001f;
         var front = Middle(most.Where(p => Vector3.Dot(p.At - root, axis) >= edge));
 
         // Nearly flat skin fits a ball of any size: it gets the one it is a quarter of at most.
         largest = MathF.Min(largest, MathF.Sqrt(whole / MathF.PI));
         var centre = Fit(most) is { } fit && Vector3.Dot(front - fit, axis) is > 0 and var ahead && ahead < largest ? fit : Held(most, axis, largest);
-        float radius = Share([.. most.Select(p => (Vector3.Distance(p.At, centre), p.Size))], .5f);
-        if (area == BodyArea.Butt) front = Middle(most.OrderBy(p => Vector3.Cross(p.At - centre, axis).LengthSquared() + (Vector3.Dot(p.Facing, axis) > 0 ? 0 : 1)).Take(1));
+        float radius = Share(source.Scratch, most.Select(p => (Vector3.Distance(p.At, centre), p.Size)), .5f);
+        if (area == BodyArea.Butt) front = Middle([most.MinBy(p => Vector3.Cross(p.At - centre, axis).LengthSquared() + (Vector3.Dot(p.Facing, axis) > 0 ? 0 : 1))]);
         if (!(radius > .005f)) return null;
 
         // The nipple's own bone knows its place better.
@@ -494,7 +515,7 @@ public sealed class BodyShape {
 
         var carried = new SortedDictionary<int, float>();
         foreach (var p in most)
-            foreach (var (vertex, share) in new[] { (p.Face.A, p.Bary.X), (p.Face.B, p.Bary.Y), (p.Face.C, p.Bary.Z) })
+            foreach (var (vertex, share) in (ReadOnlySpan<(int, float)>)[(p.Face.A, p.Bary.X), (p.Face.B, p.Bary.Y), (p.Face.C, p.Bary.Z)])
                 for (int k = vertex * CharacterBody.Slots; k < (vertex + 1) * CharacterBody.Slots; k++)
                     if (body.SkinWeights[k] > 0)
                         carried[body.SkinBones[k]] = carried.GetValueOrDefault(body.SkinBones[k]) + body.SkinWeights[k] / 255f * share * p.Size / whole;
@@ -503,9 +524,16 @@ public sealed class BodyShape {
         return new(middle, radius, BodySpot.On(body, nearest.Face.Triangle, bary), clad ? Ground.Cloth : Ground.Skin, most.Count);
 
         // The most is what a fiftieth of the skin has, not one point.
-        static List<Point> Main(List<Point> some) {
-            float least = Share([.. some.Select(p => (p.Share, p.Size))], .98f) / 2;
-            return some.FindAll(p => p.Share >= least);
+        List<Point> Main(List<Point> some) {
+            float least = Share(source.Scratch, some.Select(p => (p.Share, p.Size)), .98f) / 2;
+            return Only(some, p => p.Share >= least);
+        }
+
+        List<Point> Only(List<Point> some, Func<Point, bool> take) {
+            var kept = source.Scratch.List<Point>();
+            foreach (ref readonly var p in CollectionsMarshal.AsSpan(some))
+                if (take(p)) kept.Add(p);
+            return kept;
         }
 
         float On(Point p) => Tip(p.Face.A) * p.Bary.X + Tip(p.Face.B) * p.Bary.Y + Tip(p.Face.C) * p.Bary.Z;
@@ -525,17 +553,18 @@ public sealed class BodyShape {
 
         // What nothing further out lies over. Of several pieces of cloth on one side the largest counts, not the belt on it.
         List<Point> Outer(List<Point> some) {
-            var sizes = some.GroupBy(p => p.Face.Piece).ToDictionary(g => g.Key, g => g.Sum(p => p.Size));
+            var sizes = new Dictionary<int, double>();
+            foreach (var p in some) sizes[p.Face.Piece] = sizes.GetValueOrDefault(p.Face.Piece) + p.Size;
             var largest = new Dictionary<(int, int, int), float>();
-            foreach (var g in some.Where(p => !p.Skin).GroupBy(p => (Side: Side(p, 8), p.Face.Piece)))
+            foreach (var (side, piece) in some.Where(p => !p.Skin).Select(p => (Side(p, 8), p.Face.Piece)).Distinct())
                 for (int i = 0; i < 27; i++) {
-                    var beside = (g.Key.Side.Item1 + i % 3 - 1, g.Key.Side.Item2 + i / 3 % 3 - 1, g.Key.Side.Item3 + i / 9 - 1);
-                    largest[beside] = MathF.Max(largest.GetValueOrDefault(beside), sizes[g.Key.Piece]);
+                    var beside = (side.Item1 + i % 3 - 1, side.Item2 + i / 3 % 3 - 1, side.Item3 + i / 9 - 1);
+                    largest[beside] = MathF.Max(largest.GetValueOrDefault(beside), (float)sizes[piece]);
                 }
-            some = some.FindAll(p => p.Skin || sizes[p.Face.Piece] >= largest[Side(p, 8)]);
+            some = Only(some, p => p.Skin || (float)sizes[p.Face.Piece] >= largest[Side(p, 8)]);
             var far = new Dictionary<(int, int, int), float>();
             foreach (var p in some) far[Side(p, 8)] = MathF.Max(far.GetValueOrDefault(Side(p, 8)), Vector3.Distance(p.At, root));
-            return some.FindAll(p => Vector3.Distance(p.At, root) > far[Side(p, 8)] - .012f);
+            return Only(some, p => Vector3.Distance(p.At, root) > far[Side(p, 8)] - .012f);
         }
 
         // The direction from the bone, in this many steps an axis.
@@ -583,8 +612,11 @@ public sealed class BodyShape {
     }
 
     // The value below which this share of the size lies.
-    internal static float Share((float Value, float Size)[] values, float share) {
-        Array.Sort(values, (x, y) => x.Value.CompareTo(y.Value));
+    internal static float Share(Scratch scratch, IEnumerable<(float Value, float Size)> some, float share) {
+        using var _ = scratch.Open();
+        var values = scratch.List<(float Value, float Size)>();
+        values.AddRange(some);
+        values.Sort((x, y) => x.Value.CompareTo(y.Value));
         double left = values.Sum(v => (double)v.Size) * share;
         foreach (var (value, size) in values)
             if ((left -= size) <= 0) return value;

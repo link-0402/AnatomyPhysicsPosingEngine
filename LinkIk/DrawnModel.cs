@@ -8,7 +8,9 @@ namespace LinkIk;
 /// One mesh of a model file. Vertex v has Slots bones from v * Slots on, indices into the model's bones or -1,
 /// with weights out of 255. Slots is 0 for a mesh no bone moves. Triangles are the drawn ones only.
 /// </summary>
-sealed record DrawnMesh(string Material, Vector3[] Positions, Vector3[] Normals, int Slots, int[] Bones, byte[] Weights, int[] Triangles);
+sealed record DrawnMesh(string Material, ArraySegment<Vector3> Positions, ArraySegment<Vector3> Normals, int Slots, ArraySegment<int> Bones, ArraySegment<byte> Weights, ArraySegment<int> Triangles) {
+    public long Bytes => 24L * Positions.Count + 5L * Bones.Count + 4L * Triangles.Count;
+}
 
 /// <summary>
 /// A model file at its highest detail, as the game draws it with one set of enabled attributes and shapes.
@@ -16,7 +18,7 @@ sealed record DrawnMesh(string Material, Vector3[] Positions, Vector3[] Normals,
 /// InvalidDataException or NotSupportedException, never in a read outside it or an endless one.
 /// Came from Instant Edit's ModelMeshReader by way of Instant Pose's MdlReader and ContactModel.
 /// </summary>
-sealed class DrawnModel {
+sealed class DrawnModel : IKept {
     const uint V5 = 0x01000005, V6 = 0x01000006;
 
     // Tables and ranges can overlap in a hostile file, so its size alone doesn't bound what they decode to.
@@ -30,20 +32,31 @@ sealed class DrawnModel {
     /// <summary>A mesh's place in the file, and the indices its enabled shapes draw other vertices at.</summary>
     sealed record Range(int At, int Vertices, uint Start, uint Count, Dictionary<int, int> Swaps);
 
-    readonly byte[] bytes;
+    // Only while reading. The array can be longer than the file.
+    byte[] bytes;
+    readonly int size;
+    readonly Scratch? scratch;
 
     public string[] Bones { get; private set; } = [];
     public DrawnMesh[] Meshes { get; private set; } = [];
 
-    DrawnModel(byte[] bytes) => this.bytes = bytes;
+    public long Bytes => Meshes.Sum(m => m.Bytes) + 64L * Bones.Length;
 
-    /// <summary>Bit n of a mask enables the model's attribute or shape n.</summary>
-    public static DrawnModel Read(byte[] file, uint attributes, uint shapes) {
-        var model = new DrawnModel(file);
+    DrawnModel(byte[] bytes, int size, Scratch? scratch) => (this.bytes, this.size, this.scratch) = (bytes, size, scratch);
+
+    /// <summary>
+    /// Bit n of a mask enables the model's attribute or shape n. The file is the first size bytes. With scratch the meshes
+    /// are made of it, and gone when it takes them back.
+    /// </summary>
+    public static DrawnModel Read(byte[] file, uint attributes, uint shapes, int size = -1, Scratch? scratch = null) {
+        var model = new DrawnModel(file, size < 0 ? file.Length : size, scratch);
         try { model.Read(attributes, shapes); }
         catch (OverflowException) { throw new InvalidDataException("A place in the model lies outside the file."); }
+        model.bytes = [];
         return model;
     }
+
+    ArraySegment<T> Take<T>(int length) => scratch != null ? scratch.Piece<T>(length) : new T[length];
 
     void Read(uint attributes, uint shapes) {
         uint version = U32(0);
@@ -52,7 +65,7 @@ sealed class DrawnModel {
         int declarations = U16(12);
         uint vertexData = U32(16), indexData = U32(28), indexBytes = U32(52);
         if (Byte(64) == 0) throw new InvalidDataException("The model has no level of detail.");
-        Require(indexData + (long)indexBytes <= bytes.Length, "index buffer");
+        Require(indexData + (long)indexBytes <= size, "index buffer");
 
         int strings = checked(FileHeader + declarations * Declaration + 8);
         int stringBytes = checked((int)U32(strings - 4));
@@ -64,7 +77,7 @@ sealed class DrawnModel {
         int submeshes = meshes + meshCount * Mesh + attributeCount * 4 + Byte(header + 26) * ShadowMesh;
         int materials = submeshes + submeshCount * Submesh + U16(header + 38) * ShadowSubmesh;
         int bones = materials + materialCount * 4, tables = bones + boneCount * 4;
-        Require(tables <= bytes.Length, "bone list");
+        Require(tables <= size, "bone list");
         Bones = new string[boneCount];
         for (int b = 0; b < boneCount; b++) Bones[b] = Name(strings, stringBytes, U32(bones + b * 4));
 
@@ -82,13 +95,15 @@ sealed class DrawnModel {
         ReadShapes(tables + tableCount * 4 + U16(header + 44) * 2, U16(header + 16), U16(header + 18), U16(header + 20), shapes, ranges);
 
         var read = new List<DrawnMesh>();
+        var runs = new List<(uint Start, uint Length)>();
         long tableEntries = 0, indices = 0, partsRead = 0;
         foreach (var range in ranges) {
             int mesh = range.At;
-            var triangles = new List<int>();
             int firstPart = U16(mesh + 10), parts = U16(mesh + 12);
             Require(firstPart + parts <= submeshCount, "submesh list");
             if ((partsRead += parts) > MaxParts) throw new InvalidDataException("The model has too many submeshes.");
+            runs.Clear();
+            int corners = 0;
             for (int s = firstPart; s < firstPart + Math.Max(parts, 1); s++) {
                 int part = submeshes + s * Submesh;
                 // A mesh without submeshes is drawn whole.
@@ -98,14 +113,19 @@ sealed class DrawnModel {
                 Require(((long)start + length) * 2 <= indexBytes, "submesh");
                 // The parts of a model share out its index buffer, so together they are about as long.
                 if ((indices += length) > indexBytes + 65536L) throw new InvalidDataException("The submeshes overlap too much.");
+                runs.Add((start, length));
+                corners += (int)length;
+            }
+            if (corners == 0) continue;
+            var triangles = Take<int>(corners);
+            int corner = 0;
+            foreach (var (start, length) in runs)
                 for (uint i = start; i < start + length; i++) {
                     int vertex = U16((int)(indexData + i * 2));
                     if (range.Swaps.TryGetValue((int)(i - range.Start), out int shaped)) vertex = shaped;
                     Require(vertex < range.Vertices, "vertex index");
-                    triangles.Add(vertex);
+                    triangles[corner++] = vertex;
                 }
-            }
-            if (triangles.Count == 0) continue;
 
             Element? position = null, normal = null, weight = null, bone = null;
             int declaration = FileHeader + (mesh - meshes) / Mesh * Declaration;
@@ -119,14 +139,14 @@ sealed class DrawnModel {
                 }
             }
             var positions = Vectors(vertexData, mesh, range.Vertices, position ?? throw new NotSupportedException("A mesh has no positions."));
-            var normals = normal is { } n ? Vectors(vertexData, mesh, range.Vertices, n) : new Vector3[range.Vertices];
-            for (int v = 0; v < normals.Length; v++) {
+            var normals = normal is { } n ? Vectors(vertexData, mesh, range.Vertices, n) : Take<Vector3>(range.Vertices);
+            for (int v = 0; v < normals.Count; v++) {
                 float size = normals[v].Length();
                 normals[v] = size > 1e-6f ? normals[v] / size : default;
             }
             int slots = 0;
-            int[] skinBones = [];
-            byte[] skinWeights = [];
+            var skinBones = ArraySegment<int>.Empty;
+            var skinWeights = ArraySegment<byte>.Empty;
             if (weight is { } w && bone is { } b) {
                 int table = U16(mesh + 14);
                 if (table >= tableCount) throw new InvalidDataException("A mesh names a bone table the model lacks.");
@@ -134,16 +154,16 @@ sealed class DrawnModel {
                 int entry = tables + table * 4, names = entry + U16(entry) * 4, length = U16(entry + 2);
                 if ((tableEntries += length) > MaxTableEntries) throw new InvalidDataException("The bone tables are too large.");
                 slots = Math.Min(Width(w.Type), Width(b.Type));
-                skinWeights = Bytes(vertexData, mesh, range.Vertices, w, slots);
-                var used = Bytes(vertexData, mesh, range.Vertices, b, slots);
-                skinBones = new int[used.Length];
-                for (int i = 0; i < used.Length; i++) {
+                skinWeights = Stored(vertexData, mesh, range.Vertices, w, slots);
+                var used = Stored(vertexData, mesh, range.Vertices, b, slots);
+                skinBones = Take<int>(used.Count);
+                for (int i = 0; i < used.Count; i++) {
                     skinBones[i] = skinWeights[i] > 0 && used[i] < length ? U16(names + used[i] * 2) : -1;
                     Require(skinBones[i] < boneCount, "bone table");
                 }
             }
             string material = U16(mesh + 8) is var named && named < materialCount ? Name(strings, stringBytes, U32(materials + named * 4)) : "";
-            read.Add(new(material, positions, normals, slots, skinBones, skinWeights, [.. triangles]));
+            read.Add(new(material, positions, normals, slots, skinBones, skinWeights, triangles));
         }
         Meshes = [.. read];
     }
@@ -151,7 +171,7 @@ sealed class DrawnModel {
     // While a shape is on, a mesh's index at a value's first number draws the vertex its second number says.
     void ReadShapes(int at, int shapeCount, int meshCount, int valueCount, uint enabled, List<Range> ranges) {
         int meshes = at + shapeCount * Shape, values = meshes + meshCount * ShapeMesh;
-        Require(values + valueCount * 4 <= bytes.Length, "shape list");
+        Require(values + valueCount * 4 <= size, "shape list");
         // A shape names its mesh by where that starts in the index buffer.
         var starts = new Dictionary<uint, Range>();
         foreach (var range in ranges) starts.TryAdd(range.Start, range);
@@ -174,22 +194,22 @@ sealed class DrawnModel {
     }
 
     // Where a mesh keeps an element: the first vertex's place and the step to the next.
-    (int At, int Step) Stream(uint data, int mesh, int vertices, Element element, int size) {
+    (int At, int Step) Stream(uint data, int mesh, int vertices, Element element, int width) {
         if (element.Stream > 2) throw new InvalidDataException("A vertex element names a stream the mesh lacks.");
         int step = Byte(mesh + 32 + element.Stream);
-        if (element.Offset + size > step) throw new InvalidDataException("A vertex element is larger than its vertex.");
+        if (element.Offset + width > step) throw new InvalidDataException("A vertex element is larger than its vertex.");
         long at = (long)data + U32(mesh + 20 + element.Stream * 4) + element.Offset;
-        Require(at + (vertices - 1L) * step + size <= bytes.Length, "vertex buffer");
+        Require(at + (vertices - 1L) * step + width <= size, "vertex buffer");
         return ((int)at, step);
     }
 
-    Vector3[] Vectors(uint data, int mesh, int vertices, Element element) {
-        int size = element.Type switch {
+    ArraySegment<Vector3> Vectors(uint data, int mesh, int vertices, Element element) {
+        int width = element.Type switch {
             2 => 12, 3 => 16, 8 => 4, 14 => 8,
             _ => throw new NotSupportedException($"Unknown vertex layout {element.Type}."),
         };
-        var (at, step) = Stream(data, mesh, vertices, element, size);
-        var result = new Vector3[vertices];
+        var (at, step) = Stream(data, mesh, vertices, element, width);
+        var result = Take<Vector3>(vertices);
         for (int v = 0; v < vertices; v++, at += step) {
             var p = element.Type switch {
                 8 => new Vector3(bytes[at], bytes[at + 1], bytes[at + 2]) / 127.5f - Vector3.One,
@@ -201,9 +221,9 @@ sealed class DrawnModel {
         return result;
     }
 
-    byte[] Bytes(uint data, int mesh, int vertices, Element element, int slots) {
+    ArraySegment<byte> Stored(uint data, int mesh, int vertices, Element element, int slots) {
         var (at, step) = Stream(data, mesh, vertices, element, Width(element.Type));
-        var result = new byte[vertices * slots];
+        var result = Take<byte>(vertices * slots);
         for (int v = 0; v < vertices; v++) bytes.AsSpan(at + v * step, slots).CopyTo(result.AsSpan(v * slots));
         return result;
     }
@@ -214,25 +234,25 @@ sealed class DrawnModel {
         _ => throw new NotSupportedException($"Unknown skin weight layout {type}."),
     };
 
-    string Name(int strings, int size, uint offset) {
-        Require(offset < size && strings + (long)size <= bytes.Length, "name");
-        int start = strings + (int)offset, end = Array.IndexOf(bytes, (byte)0, start, Math.Min(size - (int)offset, MaxName));
+    string Name(int strings, int length, uint offset) {
+        Require(offset < length && strings + (long)length <= size, "name");
+        int start = strings + (int)offset, end = Array.IndexOf(bytes, (byte)0, start, Math.Min(length - (int)offset, MaxName));
         Require(end >= 0, "name");
         return Encoding.UTF8.GetString(bytes, start, end - start);
     }
 
     byte Byte(int at) {
-        Require((uint)at < (uint)bytes.Length, "model data");
+        Require((uint)at < (uint)size, "model data");
         return bytes[at];
     }
 
     ushort U16(int at) {
-        Require(at >= 0 && at <= bytes.Length - 2, "model data");
+        Require(at >= 0 && at <= size - 2, "model data");
         return BinaryPrimitives.ReadUInt16LittleEndian(bytes.AsSpan(at));
     }
 
     uint U32(int at) {
-        Require(at >= 0 && at <= bytes.Length - 4, "model data");
+        Require(at >= 0 && at <= size - 4, "model data");
         return BinaryPrimitives.ReadUInt32LittleEndian(bytes.AsSpan(at));
     }
 

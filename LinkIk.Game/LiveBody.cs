@@ -11,8 +11,7 @@ public readonly record struct LiveTimes(double Copy, double Pose, double Read, d
 /// </summary>
 public sealed class LiveBody(CharacterCapture capture) {
     /// <summary>SettleMs keeps an address that changes every frame from starting a read each time.</summary>
-    const long CheckMs = 500, SettleMs = 100, AgainMs = 10_000;
-    const int Again = 3;
+    const long CheckMs = 500, SettleMs = 100;
 
     sealed record Result(CharacterBody? Body, SurfaceMesh? Surface, string? Failure, double Read, double Took);
 
@@ -21,9 +20,8 @@ public sealed class LiveBody(CharacterCapture capture) {
     long checkAt;
     // The signature last read, or being read, and the one Body was read for.
     ulong signature, installed;
-    // When to read once more though the signature is the same, and how often that is still allowed.
-    long againAt = long.MaxValue;
-    int again;
+    // When to read once more though the signature is the same.
+    Retry retry = new();
     // Penumbra said what the files of the last copy stand for, or isn't there to ask.
     bool answered;
     Task<Result>? reading;
@@ -46,7 +44,7 @@ public sealed class LiveBody(CharacterCapture capture) {
         if (character != followed || who != person) {
             // A read still running finishes unseen.
             (followed, person, checkAt, reading) = (character, who, Environment.TickCount64 + SettleMs, null);
-            (signature, installed, againAt) = (0, 0, long.MaxValue);
+            (signature, installed, retry) = (0, 0, new());
             (Body, Surface, Failure, Times) = (null, null, null, default);
         }
         if (character == 0) return false;
@@ -57,7 +55,7 @@ public sealed class LiveBody(CharacterCapture capture) {
         bool good = capture.Pose(character, Body, Pose);
         Times = Times with { Pose = Stopwatch.GetElapsedTime(start).TotalMilliseconds };
         // Other bones under the same file names, as after an update of a skeleton mod.
-        if (reading == null && againAt == long.MaxValue && Pose.Misfit(Body)) againAt = 0;
+        if (reading == null && !retry.Waits && Pose.Misfit(Body.Bones)) retry.Now();
         return good;
     }
 
@@ -67,7 +65,8 @@ public sealed class LiveBody(CharacterCapture capture) {
     /// </summary>
     public void ReadAgain() {
         capture.Forget();
-        (checkAt, againAt, again, installed) = (0, 0, Math.Max(again, 1), 0);
+        (checkAt, installed) = (0, 0);
+        retry.Anew();
     }
 
     void Check() {
@@ -76,12 +75,13 @@ public sealed class LiveBody(CharacterCapture capture) {
         ulong found = capture.Signature(followed);
         if (found == 0) return;
         bool changed = found != signature;
-        if (!changed && (now < againAt || again == 0)) return;
+        if (!changed && !retry.Due(now)) return;
         long start = Stopwatch.GetTimestamp();
         if (capture.Copy(followed, out answered) is not { } input) return;
         Times = Times with { Copy = Stopwatch.GetElapsedTime(start).TotalMilliseconds };
-        again = changed ? Again : again - 1;
-        (signature, againAt) = (found, long.MaxValue);
+        if (changed) retry = new();
+        else retry.Started();
+        signature = found;
         reading = Task.Run(() => Read(input));
     }
 
@@ -93,12 +93,11 @@ public sealed class LiveBody(CharacterCapture capture) {
             return;
         }
         Failure = result.Failure;
-        // A file can be locked or gone for a moment while its mod is updated, and Penumbra can have no answer yet.
         bool whole = answered && result.Body is { Whole: true };
-        if (!whole) againAt = Math.Min(againAt, Environment.TickCount64 + AgainMs);
+        if (!whole) retry.Failed(Environment.TickCount64);
         if (result.Body == null) return;
         // Another try that did no better: users of the old body needn't start over.
-        if (!whole && Body != null && installed == signature && !Pose.Misfit(Body) && result.Body.Problems.Length >= Body.Problems.Length) return;
+        if (!whole && Body != null && installed == signature && !Pose.Misfit(Body.Bones) && result.Body.Problems.Length >= Body.Problems.Length) return;
         (Body, Surface, installed) = (result.Body, result.Surface, signature);
         Times = Times with { Read = result.Read, Surface = result.Took };
     }
