@@ -93,7 +93,7 @@ static class ShapeCases
         return (wrong.Count == 0, text);
     }
 
-    static float Off(CharacterBody body, Vector3 at)
+    public static float Off(CharacterBody body, Vector3 at)
     {
         float best = 1;
         for (int c = 0; c < body.Corners.Length; c += 3)

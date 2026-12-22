@@ -55,6 +55,12 @@ if (args.Contains("shapetests")) {
     return failed;
 }
 
+if (args.Contains("partstests")) {
+    PartsTests.Run(Check);
+    Console.WriteLine(failed == 0 ? "all passed" : $"{failed} failed");
+    return failed;
+}
+
 if (args.Contains("armtests")) {
     ArmTests.Run(Check);
     Console.WriteLine(failed == 0 ? "all passed" : $"{failed} failed");
@@ -103,6 +109,10 @@ if (args.Length >= 2 && args[0] == "hands")
 // "shape <folder> [name]" measures the build of real characters and checks it against the mesh.
 if (args.Length >= 2 && args[0] == "shape")
     return ShapeCases.Table(args[1], args.Length > 2 ? args[2] : "") ? 0 : 1;
+
+// "parts <folder> [name]" measures the openings, shaft, tail, ears and lips of real characters and checks them against the mesh.
+if (args.Length >= 2 && args[0] == "parts")
+    return PartsCases.Table(args[1], args.Length > 2 ? args[2] : "") ? 0 : 1;
 
 // "reader <folder> [name]" reads real characters and measures what comes out.
 if (args.Length >= 2 && args[0] == "reader")
@@ -296,6 +306,7 @@ PointTests.Run(Check);
 ArmTests.Run(Check);
 ReaderTests.Run(Check);
 ShapeTests.Run(Check);
+PartsTests.Run(Check);
 FixtureTests.Run(Check);
 HumanBench.Run(Check);
 

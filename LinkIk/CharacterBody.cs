@@ -68,6 +68,14 @@ public sealed class CharacterBody {
         lock (measuring) return shape ??= BodyShape.Measure(this);
     }
 
+    readonly Lock measuringParts = new();
+    BodyParts? parts;
+
+    /// <summary>Openings, shaft, tail, ears and lips. Measured once, some tenths of a second at most.</summary>
+    public BodyParts Parts() {
+        lock (measuringParts) return parts ??= BodyParts.Measure(this);
+    }
+
     /// <summary>The bone's index, or -1.</summary>
     public int BoneNamed(string name) => byName.GetValueOrDefault(name, -1);
 

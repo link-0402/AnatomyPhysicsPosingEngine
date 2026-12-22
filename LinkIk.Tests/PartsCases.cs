@@ -1,0 +1,96 @@
+using LinkIk;
+using System.Diagnostics;
+using System.Numerics;
+
+// "parts <folder> [name]": the measured openings, shaft, tail, ears and lips of real characters, and whether they lie on their mesh.
+static class PartsCases
+{
+    public static bool Table(string folder, string only)
+    {
+        var files = Directory.GetFiles(folder, "*.json").Order().Where(f => Path.GetFileName(f).Contains(only)).ToArray();
+        // A first body warms the code up, so the times below are the measuring's.
+        if (files.Length > 0) _ = ReaderCases.Reader(folder).Read(ReaderCases.Load(files[0])).Parts();
+        var said = new (bool Good, string Text)[files.Length];
+        Parallel.For(0, files.Length, new ParallelOptions { MaxDegreeOfParallelism = Math.Max(2, Environment.ProcessorCount / 4) }, i => said[i] = One(folder, files[i]));
+        Console.WriteLine("mm. opening: spot, half its width at rest, spots left+right. tube: rings, length, usual radius, the first ring's to the last one's, tip, c: some cloth. lips: upper, middle, lower as y,z, corners as x,y,z. ears: the most left and right differ. ms: measuring, us: following all of it once");
+        foreach (var (_, text) in said) Console.WriteLine(text);
+        bool good = files.Length > 0 && said.All(s => s.Good);
+        Console.WriteLine(good ? "parts: all sound" : "parts: FAILED");
+        return good;
+    }
+
+    static string P(Vector3 v) => $"{v.X * 1000:F0},{v.Y * 1000:F0},{v.Z * 1000:F0}";
+    static string Yz(BodySpot spot) => $"{spot.Rest.Y * 1000:F0},{spot.Rest.Z * 1000:F0}";
+    static string Of(BodyTube? tube) => tube == null ? "-" : $"{tube.Rings.Length} {tube.Length * 1000:F0} r{tube.Radius * 1000:F1} ({string.Join(" ", tube.Rings.Select(r => $"{r.Radius * 1000:F0}"))}) from {tube.Rings[0].Along:F2} tip {P(tube.Tip.Rest)}{(tube.On == Ground.Cloth ? "c" : "")}";
+    static string Of(BodyOpening? hole, Matrix4x4[] pose) => hole == null ? "-" : $"{P(hole.Spot.Rest)} w{hole.HalfWidth(pose, hole.Spot.Rest, -hole.Spot.RestFacing) * 1000:F1} {hole.Left.Length}+{hole.Right.Length}";
+
+    static (bool, string) One(string folder, string file)
+    {
+        string name = Path.GetFileNameWithoutExtension(file);
+        var body = ReaderCases.Reader(folder).Read(ReaderCases.Load(file));
+        var clock = Stopwatch.StartNew();
+        var parts = body.Parts();
+        double took = clock.Elapsed.TotalMilliseconds;
+        var pose = Array.ConvertAll(body.Bones, b => b.Reference);
+        PartsTests.Follow(parts, pose);
+        long bytes = GC.GetAllocatedBytesForCurrentThread();
+        clock.Restart();
+        for (int i = 0; i < 1000; i++) PartsTests.Follow(parts, pose);
+        double follow = clock.Elapsed.TotalMilliseconds;
+        bytes = GC.GetAllocatedBytesForCurrentThread() - bytes;
+
+        var wrong = new List<string>();
+        int race = body.Race / 100;
+        bool never = race is 11 or 12 || body.Race % 100 == 4, woman = race % 2 == 0, vanilla = name.StartsWith("vanilla_") || name.StartsWith("mens_c");
+        var ears = new[] { parts.Ear(true), parts.Ear(false) };
+        // A few thousand bytes are the runtime's own.
+        if (bytes > 20000) wrong.Add($"{bytes} B OF GARBAGE");
+        if (never && (parts.Front ?? parts.Rear ?? (object?)parts.Shaft ?? parts.Tail ?? ears[0] ?? ears[1] ?? (object?)parts.Lips) != null) wrong.Add("MEASURED");
+        if (vanilla && race is 7 or 8 or 13 or 14 or 15 or 16 != (parts.Tail != null)) wrong.Add("TAIL");
+        if (vanilla && ears.Any(e => race is 5 or 6 or 7 or 8 or 17 or 18 != (e != null))) wrong.Add("EARS");
+        if (woman && parts.Shaft != null) wrong.Add("SHAFT");
+        if (!never && parts.Lips == null) wrong.Add("LIPS");
+
+        // What the left ear has against the right one, seen in a mirror.
+        static Vector3 Mirror(Vector3 p) => p with { X = -p.X };
+        float apart = 0;
+        if (ears[0] is { } l && ears[1] is { } r)
+        {
+            apart = l.Rings.Length != r.Rings.Length ? 999 : l.Rings.Zip(r.Rings, (a, b) => MathF.Max(Vector3.Distance(a.Middle.Rest, Mirror(b.Middle.Rest)), MathF.Abs(a.Radius - b.Radius))).Max() * 1000;
+            apart = MathF.Max(apart, MathF.Max(MathF.Abs(l.Length - r.Length), Vector3.Distance(l.Tip.Rest, Mirror(r.Tip.Rest))) * 1000);
+        }
+        else if (ears[0] != ears[1]) apart = 999;
+        if (vanilla && apart > 2) wrong.Add("EARS DIFFER");
+
+        // Every spot on a triangle, facing out.
+        var spots = new List<(string Name, BodySpot Spot, Vector3 Out)>();
+        foreach (var (what, hole) in new[] { ("front", parts.Front), ("rear", parts.Rear) })
+        {
+            if (hole == null) continue;
+            spots.Add((what, hole.Spot, -Vector3.UnitY));
+            // The sides are folded skin and face all ways.
+            spots.AddRange(hole.Left.Concat(hole.Right).Select(s => (what + "'s side", s, s.RestFacing)));
+        }
+        foreach (var (what, tube) in new[] { ("shaft", parts.Shaft), ("tail", parts.Tail), ("left ear", ears[0]), ("right ear", ears[1]) })
+        {
+            if (tube == null) continue;
+            spots.Add((what + "'s tip", tube.Tip, tube.Rings[^1].Middle.RestFacing));
+            if (tube.Rings.Zip(tube.Rings.Skip(1)).Any(p => p.First.Along >= p.Second.Along) || tube.Rings.Any(x => !(x.Radius > 0) || x.Along is < 0 or > 1)) wrong.Add(what + "'s RINGS");
+        }
+        if (parts.Lips is { } lips)
+        {
+            foreach (var spot in new[] { lips.Upper, lips.Lower, lips.LeftCorner, lips.RightCorner }) spots.Add(("lips", spot, Vector3.UnitZ));
+            float at = lips.Middle.Rest.Y;
+            if (!(lips.Upper.Rest.Y > at && at > lips.Lower.Rest.Y)) wrong.Add("LIPS OUT OF ORDER");
+            if (!(lips.LeftCorner.Rest.X > MathF.Max(lips.Upper.Rest.X, lips.Lower.Rest.X) + .005f && lips.RightCorner.Rest.X < MathF.Min(lips.Upper.Rest.X, lips.Lower.Rest.X) - .005f)) wrong.Add("CORNERS");
+        }
+        float off = spots.Count == 0 ? 0 : spots.Max(s => ShapeCases.Off(body, s.Spot.Rest)) * 1000;
+        if (off > 1) wrong.Add("OFF THE MESH");
+        wrong.AddRange(spots.Where(s => Vector3.Dot(s.Spot.RestFacing, s.Out) <= 0).Select(s => $"{s.Name} at {P(s.Spot.Rest)} FACES IN"));
+
+        string mouth = parts.Lips is { } m ? $"{Yz(m.Upper)} {Yz(m.Middle)} {Yz(m.Lower)} {P(m.LeftCorner.Rest)} {P(m.RightCorner.Rest)}" : "-";
+        string text = $"{name,-14} front {Of(parts.Front, pose)} rear {Of(parts.Rear, pose)} shaft {(parts.ShaftSoft ? "soft " : "")}{Of(parts.Shaft)} tail {Of(parts.Tail)} ear {Of(ears[0])} differ {apart:F1} lips {mouth}  {took:F0} ms, {follow:F0} us  {string.Join(" ", wrong)}" +
+            string.Concat(parts.Missing.Select(x => "\n    " + x));
+        return (wrong.Count == 0, text);
+    }
+}

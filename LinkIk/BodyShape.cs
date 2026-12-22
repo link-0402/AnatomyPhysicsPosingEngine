@@ -42,7 +42,7 @@ public sealed class BodyShape {
     /// <summary>Directions that may be empty: the hole of a seam, not a side without skin.</summary>
     const int Holes = 3;
     /// <summary>What a bone must carry of the skin for it to be the limb's, and to have to do with a breast or cheek at all.</summary>
-    const float Mostly = .5f, Partly = .1f;
+    internal const float Mostly = .5f, Partly = .1f;
 
     readonly BodySpot?[] shoulders = new BodySpot?[2];
     readonly BodyBall?[] breasts = new BodyBall?[2], butts = new BodyBall?[2];
@@ -63,17 +63,18 @@ public sealed class BodyShape {
     public BodyBall? Breast(bool left) => breasts[left ? 1 : 0];
     public BodyBall? Butt(bool left) => butts[left ? 1 : 0];
 
-    readonly record struct Face(int Triangle, int A, int B, int C, int Piece, float Longest);
+    // BodyParts measures with these too.
+    internal readonly record struct Face(int Triangle, int A, int B, int C, int Piece, float Longest);
     /// <summary>Where a cut crosses a triangle: both ends in the cut, and as weights of the triangle's corners.</summary>
-    readonly record struct Edge(Face Face, Vector2 P, Vector2 Q, Vector3 AtP, Vector3 AtQ);
+    internal readonly record struct Edge(Face Face, Vector2 P, Vector2 Q, Vector3 AtP, Vector3 AtQ);
     readonly record struct Hit(float Far, int Triangle, int Piece, Vector3 Bary);
     /// <summary>A small piece of a triangle: how much of it the part's bones carry, and how much skin it stands for.</summary>
-    readonly record struct Point(Vector3 At, Vector3 Facing, float Share, float Size, Face Face, Vector3 Bary) {
+    internal readonly record struct Point(Vector3 At, Vector3 Facing, float Share, float Size, Face Face, Vector3 Bary) {
         public bool Skin => Face.Piece < 0;
     }
 
     // Only needed while measuring.
-    readonly record struct Source(CharacterBody Body, BodyArea[] Areas, BodySide[] Sides, bool[] Sound, List<Face> Faces) {
+    internal readonly record struct Source(CharacterBody Body, BodyArea[] Areas, BodySide[] Sides, bool[] Sound, List<Face> Faces) {
         /// <summary>Metres between two points on a triangle.</summary>
         public float Step { get; init; }
     }
@@ -234,15 +235,14 @@ public sealed class BodyShape {
 
     // The skin and the cloth, without what follows a bone that isn't a place. A bone whose name says nothing carries
     // something that dangles, so it has no area here.
-    static Source Read(CharacterBody body) {
+    internal static Source Read(CharacterBody body, Func<BodyMesh, bool>? take = null) {
         var bones = body.Bones;
         var sound = Array.ConvertAll(bones, b => MathF.Abs(b.Reference.GetDeterminant()) is > 1e-9f and < 1e9f && b.Reference.Translation.Length() < 100);
         var faces = new List<Face>();
         var (up, first) = (new Dictionary<int, int>(), new Dictionary<Vector3, int>());
         foreach (var mesh in body.Meshes) {
-            // An Au Ra's tail is skin, and so is a shell of body hair (a material of its own, _h) by its name.
-            if (mesh.Cover is not (Cover.Skin or Cover.Cloth) || BodyLabels.Model(mesh.GamePath)?.Kind == 't' ||
-                mesh.Cover == Cover.Skin && mesh.Material.EndsWith("_h.mtrl", StringComparison.OrdinalIgnoreCase)) continue;
+            // An Au Ra's tail is skin.
+            if (!(take?.Invoke(mesh) ?? mesh.Cover is Cover.Skin or Cover.Cloth && BodyLabels.Model(mesh.GamePath)?.Kind != 't' && !Shell(mesh))) continue;
             for (int c = mesh.FirstCorner; c < mesh.FirstCorner + mesh.CornerCount; c += 3) {
                 var (i, j, k) = (body.Corners[c], body.Corners[c + 1], body.Corners[c + 2]);
                 if (!Follows(i) || !Follows(j) || !Follows(k)) continue;
@@ -279,9 +279,12 @@ public sealed class BodyShape {
         }
     }
 
+    /// <summary>A shell of body hair is skin by its name, but has a material of its own (_h).</summary>
+    internal static bool Shell(BodyMesh mesh) => mesh.Cover == Cover.Skin && mesh.Material.EndsWith("_h.mtrl", StringComparison.OrdinalIgnoreCase);
+
     // The triangles these bones carry at least that much of somewhere, and per vertex how much. A triangle longer than that
     // is torn: a broken file's vertices lie at the model's origin.
-    static (List<Face> Faces, float[] Hold) Part(Source source, Func<int, bool> own, float least, float torn) {
+    internal static (List<Face> Faces, float[] Hold) Part(Source source, Func<int, bool> own, float least, float torn) {
         var body = source.Body;
         var mine = new bool[body.Bones.Length];
         for (int b = 0; b < mine.Length; b++) mine[b] = own(b);
@@ -323,7 +326,7 @@ public sealed class BodyShape {
     }
 
     // Where the plane through a place crosses the triangles, so a cut is right however few of them there are.
-    static List<Edge> Across(Source source, List<Face> faces, Vector3 at, Vector3 axis, Vector3 left, Vector3 front) {
+    internal static List<Edge> Across(Source source, List<Face> faces, Vector3 at, Vector3 axis, Vector3 left, Vector3 front) {
         var edges = new List<Edge>();
         var rest = source.Body.Rest;
         foreach (var face in faces) {
@@ -425,7 +428,7 @@ public sealed class BodyShape {
 
     // The triangles of a part in small pieces, so its size counts and not where its vertices are. What the other
     // side's bones carry about as much of is neither's: a neck cloth hangs in front of both breasts.
-    static List<Point> Points(Source source, bool[] own, float torn, bool[]? other = null) {
+    internal static List<Point> Points(Source source, bool[] own, float torn, bool[]? other = null) {
         var body = source.Body;
         var (faces, hold) = Part(source, b => own[b], Partly, torn);
         var others = other == null ? null : Part(source, b => other[b], Partly, torn).Hold;
@@ -542,7 +545,7 @@ public sealed class BodyShape {
         }
     }
 
-    static Vector3 Middle(IEnumerable<Point> some) {
+    internal static Vector3 Middle(IEnumerable<Point> some) {
         var (sum, size) = (Vector3.Zero, 0f);
         foreach (var p in some) (sum, size) = (sum + p.At * p.Size, size + p.Size);
         return sum / size;
@@ -580,7 +583,7 @@ public sealed class BodyShape {
     }
 
     // The value below which this share of the size lies.
-    static float Share((float Value, float Size)[] values, float share) {
+    internal static float Share((float Value, float Size)[] values, float share) {
         Array.Sort(values, (x, y) => x.Value.CompareTo(y.Value));
         double left = values.Sum(v => (double)v.Size) * share;
         foreach (var (value, size) in values)

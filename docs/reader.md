@@ -149,6 +149,42 @@ in radius on most, a cheek's front within 5 mm of where a modded body goes furth
 same breasts within 2 mm on modded bodies, larger ones on vanilla women (it counts vertices, and flat chest with them), and
 butts 15 to 20 mm smaller that stand out behind the cheek: the best place lies outside the range it searches.
 
+## Parts
+
+`body.Parts()` measures the openings, shaft, tail, ears and lips, once at rest as `Shape` does: a background thread the first
+time (10 to 150 ms), and afterwards about 0.01 ms a frame for all of it, without garbage. The skeleton says nothing about
+what a body has: every IVCS skeleton has shaft bones and some races without a tail have tail bones. Only skin that goes with
+the bones counts. What isn't there is null, and `Missing` says why. Nothing here is ever measured on Lalafell and children
+(xx04).
+
+```csharp
+var parts = body.Parts();
+var (at, radius) = parts.Tail!.Rings[3].At(model);            // each frame, bones in model space, in body.Bones' order
+float half = parts.Front!.HalfWidth(model, at, way);          // how far its sides stand off that line now
+```
+
+- A **tube** (`Shaft`, `Tail`, `Ear`) is a part along a row of bones. It is cut square to the bones' line four times a bone,
+  and past the last bone to where the skin ends; an ear on one bone six times. A ring has the middle of its cut and the mean
+  distance from there, both by length, so few or uneven corners don't matter. Fur that stands out in cards counts by its
+  length too: a Miqo'te's tail reads 21 mm, between its body (about 19) and the ends of the cards (about 36). Where the skin isn't closed
+  because the part goes over into the body there is no ring: a shaft's and an Elezen ear's first one can lie well past
+  `Along` 0. `Tip` is the furthest skin along the last bone's way.
+- The **shaft** is on the row of bones that carries more skin, `ShaftSoft` when that is the soft one. It needs skin. Cloth on
+  the same bones counts only as its end piece: if it goes round the line where the skin doesn't, and mostly there. Clothes go
+  round further out than the skin all along, and a piercing goes round nothing. `On` is `Cloth` when there is an end piece.
+- The **tail** has to be a tail model's. **Ears** are found wherever they lie: a Miqo'te's in the hair's model with a small
+  part in the face, a Viera's in one of their own, an Elezen's in the face. Other races have none of their own bones.
+- An **opening** is no hole in the mesh, only weights tell where it is. `Spot` is the middle of the skin its bone carries at
+  least three quarters as much of as at its peak, by area. In a deep cleft that is some millimetres inside. `Left` and `Right`
+  have up to 24 spots on the skin its side bones carry (three quarters of each side's peak), each for as much skin as the
+  others. `HalfWidth` takes of each side the distance a fifth of the spots are nearer than, within 3 cm along the line and
+  7 cm off it, and the mean of both. NaN: under four spots on a side. Sides
+  more than 4 cm apart at rest are a wide patch some body hangs on those bones, and no opening.
+- **Lips** are looked for on what is seen first from the front: the face runs on into the mouth, and its teeth are often skin by
+  their name. `Upper` and `Lower` are the middle of the skin each lip's bones carry at least half of, in the middle third of
+  the mouth. The corners are where both lips' bones hold the skin alike. `Middle` is at the height where the lips meet, as far
+  forward as they are, and isn't on the skin. Beards and brows don't count.
+
 ## Tests
 
 `readertests` runs on made-up files, damaged ones included. `reader <folder>` reads real characters kept outside the
@@ -164,3 +200,7 @@ when a limb, a woman's breast or a cheek is missing, the torso has a hole, the w
 aside), a cheek's front lies near the body's middle, left and right differ by over 3 mm on the game's own bodies, or a spot is
 off the mesh or faces in. A second folder has 11 more: body mods of other sizes, men, a coat, a skirt.
 A third has one body in six of the game's tops.
+
+`partstests` and `parts <folder>` do the same for the parts. It fails when one of the game's own bodies lacks the tail or ears
+its race has or has one it hasn't, a woman has a shaft, a face no lips, left and right ears differ by over 2 mm on the game's own
+bodies, a spot is off the mesh or faces in, the lips aren't in order from top to bottom, or the corners not left and right of them.
