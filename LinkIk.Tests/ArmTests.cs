@@ -330,7 +330,7 @@ static class ArmTests
             }
             check($"{s} {name}: comes to rest and stays", held && jump <= .0251f && last < 1e-5f, $"moves at most {jump * 1000:F1} mm a frame, in the last second {last * 1000:F3}");
             // The mesh itself as the judge, not the points the solver asked.
-            float worst = s.Limbs(solver.Pose).Min(l => s.Mesh.Query(l.Sweep, s.Own, l.Press) is var c && c.Quality == Quality.ProvenClear ? c.Gap + l.Press : -1);
+            float worst = s.Limbs(solver.Pose, solver.Give).Min(l => s.Mesh.Query(l.Sweep, s.Own, l.Press) is var c && c.Quality == Quality.ProvenClear ? c.Gap + l.Press : -1);
             check($"{s} {name}: every limb clear of the mesh and every joint in its range", worst >= 0 && ArmLimits.Keep(solver.Pose.Angles).Most <= 1, $"{worst * 1000:F1} mm, {solver.Pose.Angles}");
         }
 
@@ -608,11 +608,11 @@ static class ArmTests
             return (solver, state);
         }
 
-        public IEnumerable<(Sweep Sweep, float Press)> Limbs(ArmPose p)
+        public IEnumerable<(Sweep Sweep, float Press)> Limbs(ArmPose p, float give = ArmSolver.Soft)
         {
-            yield return (p.UpperSweep(Rig, Frame), ArmSolver.UpperPress);
-            yield return (p.ForeSweep(Rig, Frame), ArmSolver.ForePress);
-            yield return (p.WristSweep(Rig, Frame), ArmSolver.HandPress);
+            yield return (p.UpperSweep(Rig, Frame), ArmSolver.UpperPress + give);
+            yield return (p.ForeSweep(Rig, Frame), ArmSolver.ForePress + give);
+            yield return (p.WristSweep(Rig, Frame), ArmSolver.HandPress + give);
             for (int i = 0; i < Rig.HandLimbs.Length; i++)
                 yield return (ArmPose.HandSweep(Rig, Frame, i, p.WristAt, p.Hand, p.Setting.Lay), ArmSolver.HandPress);
         }

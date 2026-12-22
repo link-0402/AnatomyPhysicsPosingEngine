@@ -215,9 +215,9 @@ static class ArmBench
     /// <summary>Every limb of a pose with what it may press in.</summary>
     internal static IEnumerable<(Sweep Sweep, float Press, string Name)> Limbs(Scene s, ArmPose p)
     {
-        yield return (p.UpperSweep(s.Rig, s.Frame), ArmSolver.UpperPress, "upper arm");
-        yield return (p.ForeSweep(s.Rig, s.Frame), ArmSolver.ForePress, "forearm");
-        yield return (p.WristSweep(s.Rig, s.Frame), ArmSolver.HandPress, "wrist");
+        yield return (p.UpperSweep(s.Rig, s.Frame), ArmSolver.UpperPress + ArmSolver.Soft, "upper arm");
+        yield return (p.ForeSweep(s.Rig, s.Frame), ArmSolver.ForePress + ArmSolver.Soft, "forearm");
+        yield return (p.WristSweep(s.Rig, s.Frame), ArmSolver.HandPress + ArmSolver.Soft, "wrist");
         for (int i = 0; i < s.Rig.HandLimbs.Length; i++)
             yield return (ArmPose.HandSweep(s.Rig, s.Frame, i, p.WristAt, p.Hand, p.Setting.Lay), ArmSolver.HandPress, i < ArmRig.PalmLimbs ? "palm" : "fingers");
     }

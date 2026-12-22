@@ -55,7 +55,7 @@ to 2 cm off the spot where the skin is hollow, lay bends the fingers back. `ArmS
 - **Search.** Seat the hand first, at every 10 degrees of turn: it does not depend on the arm. Then judge the joints
   of every arm on a grid, which needs no body query, sort by comfort, and test against the body best first. A limb
   that is 5 cm inside rules out every arm whose joints lie less than that away. From the nearest misses, walk
-  toward more room. Only then is the spot refused.
+  toward more room. Then the same with softer flesh (see The limbs). Only then is the spot refused.
 - **Hold.** Rebuild the arm from the same choices for this frame's spot and body, and test all of it. Each frame
   tries one small step toward comfort, which must pass the test itself, and lets the palm and the fingers down again.
   When the held arm fails, seat the hand anew and climb toward more room, then do the same from turns of the hand
@@ -92,8 +92,10 @@ flesh, inside the body in any pose), the forearm, the wrist, three across the pa
 are measured on the body's mesh. They stop at the strongest bare arm the game has: a wider sleeve is cloth, and
 cloth gives. So a wide sleeve can go a few centimetres into the body where the arm in it does not.
 
-The forearm, wrist and hand may press in 6 mm, the upper arm 10 mm. The game's own idle arms go 15 to 34 mm in. A new
-arm needs 3 mm to spare, the hand and wrist do not: they lie on the skin.
+The forearm, wrist and hand may press in 6 mm, the upper arm 10 mm. A new arm needs 3 mm to spare, the hand and wrist
+do not: they lie on the skin. Where no arm fits like that, flesh gives: the search goes over the same arms again with
+9 mm more for the upper arm, forearm and wrist, least deep first, and the hold keeps that (`Give`). The hand gets
+nothing extra. The game's own idle arms go 15 to 34 mm in.
 
 The hand is flat. Bending the fingers to the body comes after.
 

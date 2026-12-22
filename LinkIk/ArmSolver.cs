@@ -38,6 +38,8 @@ public sealed class ArmSolver {
     const int RepairMost = 200;  // body queries spent on keeping a hold before it lets go
     // Metres a limb may press into the body, the way flesh gives. The game's own idle arms go 15 to 34 mm in.
     internal const float HandPress = .006f, ForePress = .006f, UpperPress = .01f;
+    // Where no arm fits like that, flesh gives this much more under it, still less than under an idle arm. Never under the hand.
+    internal const float Soft = .009f;
     const float LiftMost = .02f;
     const float JumpMost = .025f;  // metres the elbow and the wrist may move in one step while held
     const float SwingSpeed = 120, TurnSpeed = 90, CollarSpeed = 30, LiftSpeed = .02f, LaySpeed = 30; // a second
@@ -67,6 +69,7 @@ public sealed class ArmSolver {
     Vector3 fingers;
     // Of the held arm: the arm's own room, the hand's and that of the four fingers.
     float armRoom, palmRoom, fingerRoom;
+    float give; // how much further than usual the arm may press in: nothing, or Soft
     float tight; // the last arm's least room without what the wrist is spared
     // The hand does not depend on the elbow or the collarbone: within one call each hand is tested once.
     (float Turn, float Lift, float Lay) handOf;
@@ -78,6 +81,8 @@ public sealed class ArmSolver {
     public ArmPose Pose { get; private set; }
     /// <summary>How far the held arm is from its nearest limit: metres off the body, less what may press in.</summary>
     public float Room { get; private set; }
+    /// <summary>How much further than usual this arm may press in, in metres. Zero unless there was no other.</summary>
+    public float Give => give;
     /// <summary>Body queries made by the last call.</summary>
     public int Queries { get; private set; }
 
@@ -153,6 +158,7 @@ public sealed class ArmSolver {
             if (jumped) again = false;
             searching = true;
             turn = options = next = blockedCount = 0;
+            give = 0;
             walking = drifted = false;
             (start, startMost) = (seat, most);
         }
@@ -213,6 +219,14 @@ public sealed class ArmSolver {
                 seedRoom[seed] = room;
                 move = 0;
             }
+        // None is clear. The same arms again where flesh gives, the least deep first.
+        if (give == 0) {
+            give = Soft;
+            while (options > 0 && !(cost[options - 1] < NearMiss)) options--;
+            next = blockedCount = 0;
+            walking = false;
+            return ArmState.Searching;
+        }
         searching = false;
         if (drifted) return ArmState.Searching;
         refused = true;
@@ -450,10 +464,10 @@ public sealed class ArmSolver {
 
     // How much closer the upper arm and forearm could come. Unknown answers count as no room at all.
     float ArmRoom(in ArmFrame frame, in ArmPose pose, IBodyClearance body, ReadOnlySpan<Part> own) {
-        float room = Ask(body, pose.ForeSweep(rig, frame), own, ForePress);
-        if (room >= 0) room = MathF.Min(room, Ask(body, pose.UpperSweep(rig, frame), own, UpperPress));
+        float room = Ask(body, pose.ForeSweep(rig, frame), own, ForePress + give);
+        if (room >= 0) room = MathF.Min(room, Ask(body, pose.UpperSweep(rig, frame), own, UpperPress + give));
         if (room < 0) return room;
-        float wrist = Ask(body, pose.WristSweep(rig, frame), own, HandPress);
+        float wrist = Ask(body, pose.WristSweep(rig, frame), own, HandPress + give);
         tight = MathF.Min(room, wrist);
         return MathF.Min(room, wrist < 0 ? wrist : wrist + Reserve);
     }
