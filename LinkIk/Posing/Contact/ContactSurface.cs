@@ -67,48 +67,42 @@ public sealed class ContactSurface : IArmObstacle
     public ContactSurface Seen(Matrix4x4 world) => world == World ? this : new ContactSurface(Surface, world);
 
     /// <summary>
-    /// How far <paramref name="point"/> (model space) lies outside the outer layer, in model units: negative inside (behind the closest spot's
-    /// normal). With nothing within <paramref name="max"/>, <paramref name="max"/> outside and -<paramref name="max"/> inside, the side told by a
-    /// ray (<see cref="Inside"/>).
+    /// How far <paramref name="point"/> (model space) lies outside the outer layer, in model units: negative inside a body, by its winding number
+    /// (<see cref="BodySurface.Side(int, Vector3)"/>), so it passes through 0 in the mouth of a hole too. With nothing within
+    /// <paramref name="max"/>, <paramref name="max"/> outside and -<paramref name="max"/> inside.
     /// </summary>
     public float Signed(Vector3 point, float max) => Signed(point, max, out _);
 
     /// <summary>
-    /// <see cref="Signed(Vector3, float)"/>, with the object index of the actor whose surface told it: the closest spot's, or the one the ray left
-    /// through; -1 when nothing did (outside, nothing near).
+    /// <see cref="Signed(Vector3, float)"/>, with the object index of the actor whose surface told it: the one it lies deepest in, else the closest
+    /// spot's; -1 when nothing did (outside, nothing near).
     /// </summary>
     public float Signed(Vector3 point, float max, out int actor) => Signed(point, max, out actor, false);
 
-    /// <summary><see cref="Signed(Vector3, float, out int)"/>, hair passed over with <paramref name="noHair"/> (by the closest spot and the ray alike).</summary>
+    /// <summary>
+    /// <see cref="Signed(Vector3, float, out int)"/>, hair passed over with <paramref name="noHair"/>. Hair is part of no body's inside: its cards
+    /// have two sides only, told by their normal.
+    /// </summary>
     public float Signed(Vector3 point, float max, out int actor, bool noHair)
     {
         var world = Vector3.Transform(point, World);
-        if ((noHair ? Surface.ClosestSkin(world, max * Scale) : Surface.Closest(world, max * Scale)) is not { } spot)
+        var (far, signed) = (max * Scale, max * Scale);
+        actor = -1;
+        if (!noHair && Surface.Closest(world, far) is { } spot)
         {
-            var hit = Leaving(world, noHair);
-            actor = hit?.Actor ?? -1;
-            return hit != null ? -max : max;
+            (signed, actor) = (spot.Distance, spot.Actor);
+            if (Surface.IsHair(spot.Triangle) && Vector3.Dot(world - spot.Point, spot.Normal) < 0)
+                signed = -signed;
         }
-        actor = spot.Actor;
-        var distance = spot.Distance / Scale;
-        return Vector3.Dot(world - spot.Point, spot.Normal) < 0 ? -distance : distance;
+        // Each body on its own: the point may lie in one and nearer to another's skin.
+        for (var slot = 0; slot < Surface.Actors.Count; slot++)
+            if (Surface.Side(slot, world) is var side && (side < 1 || noHair) && side * Surface.Distance(slot, world, far) is var from && from < signed)
+                (signed, actor) = (from, Surface.Actors[slot]);
+        return signed / Scale;
     }
 
-    /// <summary>The ray <see cref="Inside"/> casts, world space: off every axis, so it doesn't run along a mesh's rows.</summary>
-    public static readonly Vector3 InsideRay = Vector3.Normalize(new Vector3(.3f, 1, .2f));
-
-    /// <summary>How far <see cref="Inside"/>'s ray looks, world metres: past the middle of a torso.</summary>
-    public const float InsideReach = .3f;
-
-    /// <summary>
-    /// Whether <paramref name="world"/> (world space) lies inside a body: the first surface a ray from it meets faces away from it, so the ray
-    /// leaves through it. A ray that meets nothing is outside.
-    /// </summary>
-    public bool Inside(Vector3 world) => Leaving(world, false) != null;
-
-    // The spot the inside ray leaves through, or null.
-    private SurfacePoint? Leaving(Vector3 world, bool noHair) =>
-        Surface.Raycast(world, InsideRay, InsideReach, noHair) is { } hit && Vector3.Dot(hit.Normal, InsideRay) > 0 ? hit : null;
+    /// <summary>Whether <paramref name="world"/> (world space) lies inside a body, by its winding number.</summary>
+    public bool Inside(Vector3 world) => Enumerable.Range(0, Surface.Actors.Count).Any(slot => Surface.Side(slot, world) < 0);
 
     public int Parts => 1;
 

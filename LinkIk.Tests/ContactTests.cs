@@ -32,6 +32,11 @@ static class ContactTests
         UnmovedPoseReadsAsTheStaticSurface();
         LimbLeftOut();
         CreaseReadsOutside();
+        SidesOfThinAndTurnedShapes();
+        HolesReadSmoothly();
+        LinedClothKeepsTheBodyInside();
+        BodyCarriedWhole();
+        OwnHipCountsLess();
         CrossBodyArmStaysOut();
         HairLeftOut();
         ScaledTurnedFarWorld();
@@ -52,12 +57,14 @@ static class ContactTests
         ThumbOutOfABump();
         ThumbOutOfAHill();
         PalmLiftedForAThumb();
+        LastSolveIsThePoseKept();
         KneeOutOfTheOtherThigh();
         SwingKeepsItsSide();
         ClearInSmallSteps();
         ClearLimbStays();
         NoDeeperThanItBegan();
         LeastBadWhenNothingClears();
+        ScalesStay();
         ElbowOutOfTheTorso();
     }
 
@@ -343,8 +350,17 @@ static class ContactTests
         Check("a spot names its bone and actor", surface.Closest(new(.8f, .01f, .01f), .05f) is { Bone: "b", Actor: Partner });
         var whole = SurfaceBuilder.Build(Resting(Strip()));
         var later = whole.Without(Partner, [true, false]);
-        Check("bones taken out of a surface later leave the same triangles, and another actor's bones nothing", later.TriangleCount == 50 && later.Cell == surface.Cell &&
-            Enumerable.Range(0, 50).All(t => Enumerable.Range(0, 3).All(k => later.Corner(t, k) == surface.Corner(t, k))) && ReferenceEquals(whole.Without(Own, [true, false]), whole));
+        int[] left = [.. Enumerable.Range(0, whole.TriangleCount).Where(t => !later.IsLeftOut(t))];
+        Check("bones taken out of a surface later leave the same triangles under their numbers, and another actor's bones nothing", left.Length == 50 && later.TriangleCount == 100 && later.Cell == whole.Cell &&
+            Enumerable.Range(0, 50).All(t => Enumerable.Range(0, 3).All(k => later.Corner(left[t], k) == surface.Corner(t, k))) && ReferenceEquals(whole.Without(Own, [true, false]), whole));
+        var random = new Random(8);
+        Check("a query finds what it would on one built without them", Enumerable.Range(0, 500).All(_ => new Vector3(Between(random, -.1f, 1.1f), Between(random, -.1f, .1f), Between(random, -.1f, .1f)) is var at &&
+            later.Closest(at, .5f)?.Distance == surface.Closest(at, .5f)?.Distance && later.Raycast(at, -Vector3.UnitY, .5f)?.Distance == surface.Raycast(at, -Vector3.UnitY, .5f)?.Distance));
+        var big = Surface(On(Ball(default, 1, 200, 400), "a", 1), On(Ball(default, .5f), "b"));
+        long before = GC.GetAllocatedBytesForCurrentThread();
+        big.Without(Own, [false, true]);
+        long took = GC.GetAllocatedBytesForCurrentThread() - before;
+        Check("leaving a limb out costs a byte or two a triangle", took < 2 * big.TriangleCount, $"{took} bytes for {big.TriangleCount} triangles");
     }
 
     static void MissingBonesAndLongEdges()
@@ -617,6 +633,90 @@ static class ContactTests
             worst = MathF.Max(worst, MathF.Abs(Deepest(posed, edge + new Vector3(.21f, y * .04f, z * .04f), .05f, Whole.Pose) - .01f));
         }
         Check("a ball past a sharp edge is outside, whichever side is found", worst < 1e-4f, Mm(worst));
+    }
+
+    static void SidesOfThinAndTurnedShapes()
+    {
+        // As thick as a finger, its triangles as the made shapes have them and the other way round: the normals tell which way a body is wound.
+        var (from, to) = (new Vector3(0, 1, 0), new Vector3(.03f, 1.06f, .01f));
+        var finger = Capsule(from, to, .008f);
+        var turned = finger with { Triangles = [.. finger.Triangles.Chunk(3).SelectMany(t => t.Reverse())] };
+        foreach (var (mesh, what) in new[] { (finger, "a finger"), (turned, "a finger wound the other way") })
+        {
+            var surface = Here(new Shell(mesh));
+            var random = new Random(6);
+            int asked = 0, wrong = 0;
+            for (int i = 0; i < 2000; i++)
+            {
+                var at = Vector3.Lerp(from, to, random.NextSingle()) + Any(random, .03f);
+                float truth = ReachCapsules.Distance(at, from, to) - .008f;
+                if (MathF.Abs(truth) < .0005f) continue;
+                asked++;
+                if (truth > 0 != surface.Signed(at, .1f) > 0) wrong++;
+            }
+            Check($"round {what} every point is on its side", asked > 1500 && wrong == 0, $"{wrong} of {asked} wrong");
+        }
+    }
+
+    static void HolesReadSmoothly()
+    {
+        // The torso cut off at the waist: down through the hole out of its middle, and out of it beside the rim.
+        var cut = Surface(new Shell(Torso, 0, at => at.Y < 1.1f ? "a" : "b")).Without(Own, [true, false]);
+        var surface = new ContactSurface(cut, Matrix4x4.Identity);
+        foreach (float x in new[] { 0, .06f, .11f })
+        {
+            float jump = 0, last = float.NaN, first = 0;
+            for (int i = 0; i <= 400; i++)
+            {
+                float now = surface.Signed(new(x, 1.3f - i * .001f, 0), .3f);
+                if (i == 0) first = now; else jump = MathF.Max(jump, MathF.Abs(now - last));
+                last = now;
+            }
+            Check($"through the hole a limb left, {x * 100:F0} cm off its middle, inside goes over into outside without a jump", first < -.01f && last > .15f && jump < .02f, $"{Mm(first)} to {Mm(last)}, {Mm(jump)} at most in a millimetre");
+        }
+    }
+
+    static void LinedClothKeepsTheBodyInside()
+    {
+        // A cloth 1 cm off the torso with its lining, the same triangles turned round, open at both ends.
+        var cloth = Rings(Vector3.UnitY, [.. Enumerable.Range(0, 20).Select(i => (new Vector3(0, .95f + i * .02f, 0), 0f, 1f))], .14f);
+        var lining = new Mesh(cloth.Positions, [.. cloth.Normals.Select(n => -n)], [.. cloth.Triangles.Chunk(3).SelectMany(t => t.Reverse())]);
+        var surface = Here(new Shell(Torso), new Shell(cloth), new Shell(lining));
+        Check("under a lined cloth the body is still inside, and in front of it is outside", surface.Signed(new(0, 1.2f, 0), .3f) < -.1f && surface.Signed(new(0, 1.2f, .11f), .1f) < -.01f &&
+            MathF.Abs(surface.Signed(new(0, 1.2f, .16f), .1f) - .02f) < .001f, $"{Mm(surface.Signed(new(0, 1.2f, .11f), .1f))}, {Mm(surface.Signed(new(0, 1.2f, .16f), .1f))}");
+    }
+
+    static void BodyCarriedWhole()
+    {
+        // A hip drag takes the whole body along: everywhere it reads as it did where it began, deep inside and far from where it stood too.
+        int root = Whole.At("n_hara");
+        int[] turned = [.. Enumerable.Range(0, Whole.Rig.Bones.Length).Where(b => b == root || PinChains.IsBelow(Whole.Rig, b, root))];
+        var posed = new PosedSurface(Here(BodyShells[..2]), Whole.Rig, Whole.Pose, turned, Own, triangles: true);
+        var by = new Vector3(.25f, -.1f, -.1f);
+        MotionTransform[] moved = [.. Whole.Pose.Select((bone, b) => turned.Contains(b) ? bone with { Position = bone.Position + by } : bone)];
+        var random = new Random(12);
+        float worst = 0;
+        int inside = 0;
+        for (int i = 0; i < 1000; i++)
+        {
+            var at = new Vector3(Between(random, -.25f, .25f), Between(random, .8f, 1.8f), Between(random, -.25f, .25f));
+            float was = Deepest(posed, at, .03f, Whole.Pose);
+            worst = MathF.Max(worst, MathF.Abs(was - Deepest(posed, at + by, .03f, moved)));
+            if (was > .03f) inside++;
+        }
+        Check("a body carried away whole reads the same there", worst < 1e-4f && inside > 100, $"{Mm(worst)} apart, {inside} of 1000 inside");
+    }
+
+    static void OwnHipCountsLess()
+    {
+        var shells = new[] { OwnTorso, On(Capsule(Whole.Place("j_asi_a_l"), Whole.Place("j_asi_b_l"), .07f), "j_asi_a_l") };
+        var posed = new PosedSurface(Here(shells), Whole.Rig, Whole.Pose, PinSolver.Limb(Whole.Rig, "j_asi_d_l").Chain.Bones, Own, triangles: true, limb: LimbBones.Of(Whole.Rig, "j_asi_d_l"));
+        const float radius = .06f;
+        Vector3 hip = new(0, .97f, .15f), belly = new(0, 1.12f, .15f), chest = new(0, 1.28f, .15f), deep = new(0, .97f, .06f);
+        float At(Vector3 p, float root) => ((IArmObstacle)posed).Depth(0, p, radius, root, Whole.Pose);
+        Check("a leg's thickness counts by the skin of its hips and belly as much as asked, by the chest's wholly", MathF.Abs(At(hip, radius) - .04f) < .001f && MathF.Abs(At(hip, radius / 2) - .01f) < .001f && At(hip, 0) < 0 &&
+            MathF.Abs(At(belly, radius / 2) - .01f) < .001f && MathF.Abs(At(chest, 0) - .04f) < .001f && At(chest, 0) == At(chest, radius), $"{Mm(At(hip, radius))}, {Mm(At(hip, radius / 2))}, {Mm(At(hip, 0))}; {Mm(At(belly, radius / 2))}; {Mm(At(chest, 0))}");
+        Check("its middle in the hips counts all the same", At(deep, 0) > .05f, Mm(At(deep, 0)));
     }
 
     // --- the whole arm against it ---
@@ -967,7 +1067,7 @@ static class ContactTests
     static void DeepInsideReadsInside()
     {
         var surface = Here(new Shell(Torso));
-        Check("deeper than a search reaches, a ray tells inside from outside", surface.Signed(new(0, 1.2f, .09f), .03f) < 0 && surface.Signed(new(0, 1.2f, 0), .03f) < 0 && surface.Signed(new(0, 1.2f, .17f), .03f) == .03f &&
+        Check("deeper than a search reaches, inside is told from outside", surface.Signed(new(0, 1.2f, .09f), .03f) < 0 && surface.Signed(new(0, 1.2f, 0), .03f) < 0 && surface.Signed(new(0, 1.2f, .17f), .03f) == .03f &&
             surface.Depth(0, new(0, 1.2f, .09f), HandContactDrag.FingerRadius, default) > HandContactDrag.FingerRadius);
         Check("2 cm outside reads 2 cm", MathF.Abs(surface.Signed(new(0, 1.2f, .15f), .03f) - .02f) < .001f);
     }
@@ -1070,6 +1170,45 @@ static class ContactTests
         Check("a thumb nothing brings out is named with its depth, the palm at its gap", stuck is { InsideFinger: "thumb", Lifted: 0, OutOfReach: false } && MathF.Abs(stuck.InsideDepth - left[0]) < 1e-4f &&
             left[0] > HandContactDrag.TipInside && MathF.Abs(stuck.Gap!.Value - stuck.TargetGap) <= .002f, $"{stuck.InsideFinger} {Mm(stuck.InsideDepth)}, {Mm(left[0])}, lifted {Mm(stuck.Lifted)}, {Describe(stuck)}");
     }
+
+    /// <summary>A drag that remembers where its last solve left the hand, and how high above that one before had it.</summary>
+    sealed class Watched(IContactArm drag, int hand) : IContactArm
+    {
+        public readonly List<Vector3> Hands = [];
+        public ArmStage ArmCap { get => drag.ArmCap; set => drag.ArmCap = value; }
+
+        public MotionTransform[] MoveTo(MotionTransform[] pose, Vector3 aim, float bend)
+        {
+            var solved = drag.MoveTo(pose, aim, bend);
+            Hands.Add(solved[hand].Position);
+            return solved;
+        }
+    }
+
+    static void LastSolveIsThePoseKept()
+    {
+        // Hills by a locked thumb, some low enough to lift the palm over and some for which every lift is tried in vain.
+        var thumb = PalmRig.For(Whole.Rig, "j_te_l")!.Fingers.Chains[0].Bones;
+        var (at, up, aside) = Knuckle(thumb.Contains);
+        int hand = Whole.At("j_te_l"), lifted = 0, dropped = 0;
+        float worst = 0;
+        for (float height = .07f; height < .125f; height += .0025f)
+        {
+            var surface = Here(new Shell(Hilly(at + aside * .03f - up * .012f, height, .03f)));
+            var drag = new Watched(ContactArm.Limb(Whole.Rig, "j_te_l")!, hand);
+            var contact = HandContactDrag.For(Whole.Rig, "j_te_l", drag, null, thumb.Contains)!;
+            (contact.Surface, contact.OwnActor, contact.FullBudget, contact.LiftBudget) = (surface, Own, 1e6, 1e6);
+            contact.Placed = Here(new Shell(Torso)).Closest(OnChest, .1f)!.Value.Point;
+            var pose = contact.Apply(Whole.Pose, drag.MoveTo(Whole.Pose, OnChest, 0), OnChest, 0, true);
+            if (contact.Last is not { OutOfReach: false, Snapped: true } result) continue;
+            if (result.Lifted > 0) lifted++;
+            // The solve before the last was a lift's.
+            else if (drag.Hands.Count > 1 && Vector3.Distance(drag.Hands[^2], pose[hand].Position) > .003f && result.InsideFinger != null) dropped++;
+            worst = MathF.Max(worst, Vector3.Distance(drag.Hands[^1], pose[hand].Position));
+        }
+        Check("the drag's last solve is the pose kept, a lift tried in vain or not", lifted > 0 && dropped > 0 && worst < 1e-4f, $"{lifted} lifted, {dropped} in vain, {Mm(worst)} apart at most");
+    }
+
     // --- limbs swung out of a body ---
 
     /// <summary>Seated: both thighs level and forward, the shins down.</summary>
@@ -1162,6 +1301,14 @@ static class ContactTests
 
     // A partner's thigh, level, beside the left knee and across the way it is pushed.
     static Shell[] PartnersThigh => [On(Capsule(new(.26f, .55f, .5f), new(.26f, .95f, .15f), .07f), "j_asi_a_l", 1)];
+
+    static void ScalesStay()
+    {
+        var kick = new Kick(Seated, "j_asi_d_l", Here(SeatedBody));
+        MotionTransform[] plain = [.. kick.Solve(default, 40).Select((bone, b) => bone with { Scale = new(1 + .01f * b, 1, b % 3) })];
+        var pose = kick.Clear.Apply(plain);
+        Check("a swung limb's bones keep their scales, none at all included", kick.Clear.Last.Angle != 0 && pose.Zip(plain).All(b => b.First.Scale == b.Second.Scale), $"{kick.Clear.Last}");
+    }
 
     static void KneeOutOfTheOtherThigh()
     {

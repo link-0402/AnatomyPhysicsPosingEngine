@@ -17,6 +17,12 @@ public interface IArmObstacle
     /// of the body as <paramref name="model"/> (every bone's model transform, by skeleton index) poses it: positive inside, 0 or less outside.
     /// </summary>
     float Depth(int part, Vector3 point, float radius, ReadOnlySpan<MotionTransform> model);
+
+    /// <summary>
+    /// <see cref="Depth(int, Vector3, float, ReadOnlySpan{MotionTransform})"/> of a ball on a limb that grows out of the body: against the skin it
+    /// grows out of it is only <paramref name="root"/> thick. A body that doesn't tell that skin apart takes the whole thickness.
+    /// </summary>
+    float Depth(int part, Vector3 point, float radius, float root, ReadOnlySpan<MotionTransform> model) => Depth(part, point, radius, model);
 }
 
 /// <summary>

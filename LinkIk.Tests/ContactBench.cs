@@ -7,7 +7,7 @@ using System.Numerics;
 static class ContactBench
 {
     /// <summary>The bones of a character's skeletons as one rig, the first to name a bone giving it.</summary>
-    static PoseRig Rig(CharacterInput input)
+    internal static PoseRig Rig(CharacterInput input)
     {
         var (bones, at) = (new List<RigBone>(), new Dictionary<string, int>());
         foreach (var skeleton in input.Skeletons)

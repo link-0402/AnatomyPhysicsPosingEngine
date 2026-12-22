@@ -9,7 +9,8 @@ public readonly record struct LimbClearing(float Angle, float Before, float Afte
 /// Keeps a dragged arm or leg out of a body, its own without that limb or another's: a limb the drag's solve sinks deeper than it was where the
 /// drag began is swung whole about the line from its root to its end (<see cref="SwingOut"/>), by the smallest angle that brings it out. The end
 /// keeps its place and its turn, the middle joint its bend, and the root and the end stay inside their ranges, taking in where the drag began and
-/// where the solve has them. When no swing brings it out, the one it sinks least with is taken.
+/// where the solve has them. When no swing brings it out, the one it sinks least with is taken. The skin the limb grows out of (a leg's own
+/// hips, buttocks and belly) doesn't count at the middle of its upper bone, and wholly from the middle joint on: every raised leg folds against it.
 /// <para>
 /// One object per drag: it remembers the side a limb was swung to, so a limb pushed on into a body never flips to the other side; a pose that is
 /// clear again without a swing forgets it. Every pose given is a solve from the drag's start, never one of this class's own answers. For a pose
@@ -31,8 +32,9 @@ public sealed class LimbClear
     private const float Rad = MathF.PI / 180;
 
     // Where the balls along the limb sit: the share along the upper bone, then along the lower. None near the root, which lies in the body it
-    // hangs from.
+    // hangs from; against that body's skin next to the limb a ball grows from nothing at RootTo of the upper bone to its thickness at its end.
     private static readonly float[] Upper = [.5f, .75f, 1], Lower = [.2f, .4f, .6f, .8f];
+    private const float RootTo = .5f;
     // How thick a limb is without a body's shape to say so, as shares of its bone's length: at the root's end, the middle joint and the end.
     private const float ThickRoot = .2f, ThickMiddle = .14f, ThickEnd = .1f;
     // Over how much of the lower bone the body starts to count next to the end, which may well rest on it.
@@ -43,7 +45,7 @@ public sealed class LimbClear
     private readonly int helper;
     private readonly IArmObstacle body;
     private readonly MotionTransform[] start;
-    private readonly (int From, int To, float T, float Radius)[] samples;
+    private readonly (int From, int To, float T, float Radius, float Root)[] samples;
     private readonly float[] allowed;
     private int side;
 
@@ -56,13 +58,13 @@ public sealed class LimbClear
         var rest = skeleton.RestModel();
         var arm = name.StartsWith("j_te_", StringComparison.Ordinal);
         var left = name.EndsWith("_l", StringComparison.Ordinal);
-        (int, int, float, float) Sample(int from, int to, float t, float thickFrom, float thickTo, BodyArea area)
+        (int, int, float, float, float) Sample(int from, int to, float t, float thickFrom, float thickTo, BodyArea area)
         {
             var cuts = shape?.Limbs.FirstOrDefault(part => part.Area == area && part.Side == (left ? BodySide.Left : BodySide.Right))?.Cuts;
             var at = Vector3.Lerp(rest[from].Position, rest[to].Position, t);
             var radius = cuts?.MinBy(cut => Vector3.DistanceSquared(cut.Middle, at)) is { } cut ? (cut.Width + cut.Depth) / 4
                 : float.Lerp(thickFrom, thickTo, t) * Vector3.Distance(rest[from].Position, rest[to].Position);
-            return (from, to, t, radius);
+            return (from, to, t, radius, radius * (from == limb.Root ? MotionMath.SmoothStep((t - RootTo) / (1 - RootTo)) : 1));
         }
         samples =
         [
@@ -72,7 +74,7 @@ public sealed class LimbClear
         allowed = new float[samples.Length * body.Parts];
         for (var s = 0; s < samples.Length; s++)
             for (var p = 0; p < body.Parts; p++)
-                allowed[s * body.Parts + p] = MathF.Max(0, body.Depth(p, Point(samples[s], start), samples[s].Radius, start));
+                allowed[s * body.Parts + p] = MathF.Max(0, body.Depth(p, Point(samples[s], start), samples[s].Radius, samples[s].Root, start));
     }
 
     /// <summary>
@@ -135,6 +137,9 @@ public sealed class LimbClear
             };
             PinSolver.Refresh(skeleton, local, model, helper);
         }
+        // The turning worked without the bones' scales.
+        for (var b = 0; b < model.Length; b++)
+            model[b] = model[b] with { Scale = solved[b].Scale };
         Last = new LimbClearing(angle / Rad, before, Sinking(model));
         return model;
     }
@@ -155,9 +160,9 @@ public sealed class LimbClear
         var point = Point(samples[sample], model);
         var clear = Near * Vector3.Distance(model[limb.Mid].Position, model[limb.End].Position);
         var counts = MotionMath.SmoothStep(Math.Clamp(Vector3.Distance(point, model[limb.End].Position) / clear, 0, 1));
-        return counts * (body.Depth(part, point, samples[sample].Radius, model) - allowed[sample * body.Parts + part]);
+        return counts > 0 ? counts * (body.Depth(part, point, samples[sample].Radius, samples[sample].Root, model) - allowed[sample * body.Parts + part]) : 0;
     }
 
-    private static Vector3 Point((int From, int To, float T, float Radius) sample, MotionTransform[] model) =>
+    private static Vector3 Point((int From, int To, float T, float Radius, float Root) sample, MotionTransform[] model) =>
         Vector3.Lerp(model[sample.From].Position, model[sample.To].Position, sample.T);
 }

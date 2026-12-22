@@ -41,7 +41,7 @@ public static class SurfaceBuilder
     public static BodySurface Build(params IReadOnlyList<ContactBody> bodies) => Build(bodies, Vector3.Zero, float.PositiveInfinity, false, out _);
 
     /// <param name="radius">The sphere around <paramref name="centre"/> (world space) to keep, metres; infinity keeps everything.</param>
-    /// <param name="outerLayer">Also work out every triangle's outer-layer flag now (otherwise queries work them out as they need them).</param>
+    /// <param name="outerLayer">Also work out now every triangle's outer-layer flag and the bodies' winding numbers (otherwise queries work them out as they need them).</param>
     public static BodySurface Build(IReadOnlyList<ContactBody> bodies, Vector3 centre, float radius, bool outerLayer, out SurfaceBuildStats stats)
     {
         var watch = Stopwatch.StartNew();
@@ -164,7 +164,7 @@ public static class SurfaceBuilder
         var gridMs = watch.Elapsed.TotalMilliseconds;
         watch.Restart();
         if (outerLayer)
-            surface.ComputeOuterLayer();
+            Parallel.Invoke(surface.ComputeOuterLayer, () => surface.ComputeSolids());
         stats = new SurfaceBuildStats(counts, skinMs, gridMs, outerLayer ? watch.Elapsed.TotalMilliseconds : 0);
         return surface;
     }

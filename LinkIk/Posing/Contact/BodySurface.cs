@@ -9,22 +9,12 @@ namespace LinkIk.Posing;
 public readonly record struct SurfacePoint(Vector3 Point, Vector3 Normal, int Triangle, string Bone, int Actor, float Distance);
 
 /// <summary>
-/// A surface's triangles cut into groups (<see cref="BodySurface.Group"/>): each triangle's group, and for each group but 0 a grid of its own
-/// and its triangles (the grid's entries index them). Immutable; any thread.
-/// </summary>
-internal sealed class SurfaceGroups(int[] groups, SurfaceCells?[] cells, int[][] triangles)
-{
-    public int[] Groups { get; } = groups;
-    public SurfaceCells?[] Cells { get; } = cells;
-    public int[][] Triangles { get; } = triangles;
-}
-
-/// <summary>
 /// The posed meshes of one or more actors as one triangle soup in world space, for contact (<see cref="SurfaceBuilder"/> makes one): an adaptive
 /// uniform hash grid (<see cref="SurfaceCells"/>, a cell three times the median edge, 1.2 to 5 cm), the closest point to a spot (rings of
 /// cells walked outward), a raycast (the grid walked along the ray), and each triangle's outer-layer flag: a triangle is covered when a ray
 /// of <see cref="CoverRay"/> along its normal meets the back of another triangle of the same actor that isn't hair, so a hand lands on the
 /// clothing, not the skin under it, while surfaces facing each other (an inner arm and the torso, inner thighs, creases) both stay outer. The flags are worked out when a query first needs them (or all at once by <see cref="ComputeOuterLayer"/>).
+/// Which side of a body a point is on its winding number tells (<see cref="Side(int, Vector3)"/>), not the nearest triangle.
 /// Immutable but for those flags, whose writes are idempotent, so queries may run on any threads at once.
 /// </summary>
 public sealed class BodySurface
@@ -40,7 +30,11 @@ public sealed class BodySurface
     // How far, metres, a cover ray's ends may lie on one side of a triangle's plane and the triangle still be tested: the plane test only
     // passes over triangles whose plane the ray can't cross, with a margin far past float noise, so the ray test decides every other one.
     private const float PlaneSlack = 1e-5f;
-    private const byte Unknown = 0, Outer = 1, CoveredFlag = 2;
+    // LeftOut: not in this surface (Without), though its number stands.
+    private const byte Unknown = 0, Outer = 1, CoveredFlag = 2, LeftOut = 3;
+    // The winding number up to which a point is outside a body, and from which it is inside. Half is what the mouth of a hole reads (a neck, the
+    // rim a limb was cut off at); a body's inside reads 1, and little less where cloth is lined.
+    private const float OutsideTo = .5f, InsideFrom = .75f;
     private const int MaxRings = 256;
     private const int MaxSteps = 1 << 16;
     // Edges measured for the median at most: a sample spread over the triangles.
@@ -63,6 +57,12 @@ public sealed class BodySurface
     // Each triangle's bounding sphere: its corners' mean and the farthest corner's distance from it, a cheap bound for the closest-spot search.
     private readonly Vector4[] spheres;
     private readonly byte[] outer;
+    // Each actor's triangles but its hair as a solid, and the box round all of them.
+    private readonly Lazy<RestWinding>[] solids;
+    private readonly Func<int, bool> isOuter;
+    private readonly (Vector3 Low, Vector3 High)[] boxes;
+    // How far each actor's normals agree with the way its triangles are wound, by area; below 0 it is wound inside out.
+    private readonly float[] wound;
     private readonly SurfaceCells cells;
     private readonly Vector3 low;
     private readonly Vector3 high;
@@ -92,12 +92,15 @@ public sealed class BodySurface
         outer = new byte[count];
         low = new Vector3(float.MaxValue);
         high = new Vector3(float.MinValue);
+        (boxes, wound) = (new (Vector3, Vector3)[actors.Length], new float[actors.Length]);
+        Array.Fill(boxes, (low, high));
         for (var t = 0; t < count; t++)
         {
             var (a, b, c) = (triangles[t * 3], triangles[t * 3 + 1], triangles[t * 3 + 2]);
             var face = Vector3.Cross(positions[b] - positions[a], positions[c] - positions[a]);
             var length = face.Length();
             face = length > 1e-12f ? face / length : Vector3.Zero;
+            wound[triangleActor[t]] += Vector3.Dot(face * length, normals[a] + normals[b] + normals[c]);
             // The winding says outward (counter-clockwise seen from outside); the corners' normals win where they disagree.
             if (Vector3.Dot(face, normals[a] + normals[b] + normals[c]) < 0)
                 face = -face;
@@ -105,9 +108,14 @@ public sealed class BodySurface
             var middle = (positions[a] + positions[b] + positions[c]) / 3;
             spheres[t] = new Vector4(middle, MathF.Sqrt(MathF.Max(Vector3.DistanceSquared(middle, positions[a]),
                 MathF.Max(Vector3.DistanceSquared(middle, positions[b]), Vector3.DistanceSquared(middle, positions[c])))));
-            low = Vector3.Min(low, Vector3.Min(positions[a], Vector3.Min(positions[b], positions[c])));
-            high = Vector3.Max(high, Vector3.Max(positions[a], Vector3.Max(positions[b], positions[c])));
+            ref var box = ref boxes[triangleActor[t]];
+            box = (Vector3.Min(box.Low, Vector3.Min(positions[a], Vector3.Min(positions[b], positions[c]))),
+                Vector3.Max(box.High, Vector3.Max(positions[a], Vector3.Max(positions[b], positions[c]))));
         }
+        foreach (var box in boxes)
+            (low, high) = (Vector3.Min(low, box.Low), Vector3.Max(high, box.High));
+        solids = [.. actors.Select((_, slot) => new Lazy<RestWinding>(() => SolidOf(slot)))];
+        isOuter = IsOuter;
         planes = new Vector4[count];
         coverActor = new int[count];
         for (var t = 0; t < count; t++)
@@ -120,6 +128,18 @@ public sealed class BodySurface
         cells = SurfaceCells.Build(positions, triangles, Cell);
     }
 
+    // `whole` without the triangles flagged as left out: everything else is shared.
+    private BodySurface(BodySurface whole, byte[] outer, int actor)
+    {
+        (positions, normals, triangles, triangleActor, triangleHair, vertexBone, boneNames, actors) =
+            (whole.positions, whole.normals, whole.triangles, whole.triangleActor, whole.triangleHair, whole.vertexBone, whole.boneNames, whole.actors);
+        (faceNormals, planes, coverActor, spheres, cells, low, high, boxes, wound) =
+            (whole.faceNormals, whole.planes, whole.coverActor, whole.spheres, whole.cells, whole.low, whole.high, whole.boxes, whole.wound);
+        (MedianEdge, Cell, this.outer, isOuter) = (whole.MedianEdge, whole.Cell, outer, IsOuter);
+        solids = [.. whole.solids.Select((solid, slot) => actors[slot] == actor ? new Lazy<RestWinding>(() => SolidOf(slot)) : solid)];
+    }
+
+    /// <summary>How many triangles there are, those left out (<see cref="IsLeftOut"/>) among them.</summary>
     public int TriangleCount => faceNormals.Length;
 
     public int VertexCount => positions.Length;
@@ -162,6 +182,9 @@ public sealed class BodySurface
 
     public bool IsHair(int triangle) => triangleHair[triangle];
 
+    /// <summary>Whether <see cref="Without"/> took the triangle out: no query finds it.</summary>
+    public bool IsLeftOut(int triangle) => outer[triangle] == LeftOut;
+
     /// <summary>Whether no triangle of its own actor (hair aside) faces away from it within <see cref="CoverRay"/> along its normal.</summary>
     public bool IsOuter(int triangle)
     {
@@ -199,57 +222,54 @@ public sealed class BodySurface
     /// The surface's closest spot to <paramref name="point"/> within <paramref name="maxDistance"/>, on the outer layer only unless
     /// <paramref name="outerOnly"/> is false; null when there is none.
     /// </summary>
-    public SurfacePoint? Closest(Vector3 point, float maxDistance, bool outerOnly = true) => Closest(point, maxDistance, outerOnly, cells, null, null, 0, -1, false);
+    public SurfacePoint? Closest(Vector3 point, float maxDistance, bool outerOnly = true) => Closest(point, maxDistance, outerOnly, false);
 
     /// <summary><see cref="Closest(Vector3, float, bool)"/> on the outer layer, hair passed over.</summary>
-    public SurfacePoint? ClosestSkin(Vector3 point, float maxDistance) => Closest(point, maxDistance, true, cells, null, null, 0, -1, true);
+    public SurfacePoint? ClosestSkin(Vector3 point, float maxDistance) => Closest(point, maxDistance, true, true);
+
+    /// <summary>How far <paramref name="point"/> is from one actor's outer layer (by its place in <see cref="Actors"/>), hair passed over; <paramref name="maxDistance"/> with none nearer.</summary>
+    internal float Distance(int slot, Vector3 point, float maxDistance) => Distance(solids[slot].Value, point, maxDistance);
+
+    /// <summary>The same for a solid of its own (<see cref="Solid"/>).</summary>
+    internal float Distance(RestWinding solid, Vector3 point, float maxDistance) => solid.Nearest(point, maxDistance, isOuter);
 
     /// <summary>
-    /// Grids of their own over the triangles <paramref name="groups"/> (one entry per triangle, 0 to <paramref name="count"/> - 1) puts in each
-    /// group but 0, for <see cref="Closest(Vector3, float, SurfaceGroups, int)"/>: a search of such a group never passes over another's
-    /// triangles. Group 0 (the rest, usually the most) is searched in the surface's own grid, the others' triangles passed over.
+    /// Which side of one actor's body (by its place in <see cref="Actors"/>) <paramref name="point"/> is on, all it wears with it and hair left
+    /// out: 1 outside, -1 inside, and smoothly from the one to the other through a hole in the mesh.
     /// </summary>
-    internal SurfaceGroups Group(int[] groups, int count)
-    {
-        var members = new List<int>[count];
-        for (var g = 1; g < count; g++)
-            members[g] = [];
-        for (var t = 0; t < groups.Length; t++)
-            if (groups[t] > 0)
-                members[groups[t]].Add(t);
-        var grids = new SurfaceCells?[count];
-        var maps = new int[count][];
-        for (var g = 1; g < count; g++)
-        {
-            maps[g] = [.. members[g]];
-            var corners = new int[maps[g].Length * 3];
-            for (var i = 0; i < maps[g].Length; i++)
-                for (var c = 0; c < 3; c++)
-                    corners[i * 3 + c] = triangles[maps[g][i] * 3 + c];
-            grids[g] = SurfaceCells.Build(positions, corners, Cell);
-        }
-        return new SurfaceGroups(groups, grids, maps);
-    }
+    internal float Side(int slot, Vector3 point) =>
+        Vector3.Clamp(point, boxes[slot].Low, boxes[slot].High) == point ? Side(solids[slot].Value.Turns(point)) : 1;
+
+    /// <summary>The side a winding number tells, as <see cref="Side(int, Vector3)"/> gives it.</summary>
+    internal static float Side(float turns) => 1 - 2 * MotionMath.SmoothStep(Math.Clamp((turns - OutsideTo) / (InsideFrom - OutsideTo), 0, 1));
+
+    /// <summary>Works out every actor's winding number now (but the one's at <paramref name="but"/>), on several threads; otherwise the first point asked about does.</summary>
+    public void ComputeSolids(int but = -1) => Parallel.For(0, solids.Length, slot => _ = slot != but ? solids[slot].Value : null);
 
     /// <summary>
-    /// The outer layer's closest spot to <paramref name="point"/> within <paramref name="maxDistance"/> among the triangles of one group of
-    /// <paramref name="grouped"/>; null when there is none. Allocates nothing. <paramref name="hint"/> is a triangle an earlier search of
-    /// the group found (-1 for none): a search near it then starts bounded by it, and it is set to this one's. The spot is the same without it.
+    /// Some of one actor's triangles as a solid, for a point's winding number and distance: wound as the mesh has them, as its normals are smoothed
+    /// over folds and lie there, but all turned round when most of them say the actor is wound inside out (a mirrored body, say).
     /// </summary>
-    internal SurfacePoint? Closest(Vector3 point, float maxDistance, SurfaceGroups grouped, int group, ref int hint)
+    internal RestWinding Solid(List<int> of)
     {
-        var spot = grouped.Cells[group] is { } grid
-            ? Closest(point, maxDistance, true, grid, grouped.Triangles[group], null, group, hint, false)
-            : Closest(point, maxDistance, true, cells, null, grouped.Groups, group, hint, false);
-        if (spot is { } found)
-            hint = found.Triangle;
-        return spot;
+        var corners = new Vector3[of.Count * 3];
+        var turn = of.Count > 0 && wound[triangleActor[of[0]]] < 0;
+        for (var i = 0; i < corners.Length; i++)
+            corners[turn ? i / 3 * 3 + 2 - i % 3 : i] = positions[triangles[of[i / 3] * 3 + i % 3]];
+        return new RestWinding(corners, [.. of], far: 2);
     }
 
-    // Searches `grid`, whose entries are triangles, or indices into `map` when it is given; with `groups`, only the triangles in `group`;
-    // bounded from the start by triangle `hint` (one the search may find) unless it is -1; hair passed over with `noHair`.
-    private SurfacePoint? Closest(Vector3 point, float maxDistance, bool outerOnly, SurfaceCells grid, int[]? map, int[]? groups, int group, int hint,
-        bool noHair)
+    private RestWinding SolidOf(int slot)
+    {
+        var own = new List<int>();
+        for (var t = 0; t < TriangleCount; t++)
+            if (triangleActor[t] == slot && !triangleHair[t] && !IsLeftOut(t))
+                own.Add(t);
+        return Solid(own);
+    }
+
+    // Hair passed over with `noHair`.
+    private SurfacePoint? Closest(Vector3 point, float maxDistance, bool outerOnly, bool noHair)
     {
         if (TriangleCount == 0 || !(maxDistance > 0) || !float.IsFinite(point.X + point.Y + point.Z))
             return null;
@@ -257,8 +277,8 @@ public sealed class BodySurface
         var outside = Vector3.Max(Vector3.Zero, Vector3.Max(low - point, point - high));
         if (outside.LengthSquared() > maxDistance * maxDistance)
             return null;
-        var size = grid.Size;
-        var (cx, cy, cz) = grid.CellOf(point);
+        var size = cells.Size;
+        var (cx, cy, cz) = cells.CellOf(point);
         var rings = Math.Min(MaxRings, (int)MathF.Ceiling(maxDistance / size));
         var best = maxDistance * maxDistance * 1.000001f;
         var bestRoot = MathF.Sqrt(best);
@@ -267,12 +287,6 @@ public sealed class BodySurface
         var at = Vector3.Zero;
         var visit = Visits.Next(TriangleCount);
         var seen = Visits.Stamps();
-        if (hint >= 0 && hint < TriangleCount)
-        {
-            var q = SkinMath.Closest(point, Corner(hint, 0), Corner(hint, 1), Corner(hint, 2), out var w);
-            if (Vector3.DistanceSquared(q, point) is var d2 && d2 < best)
-                (best, bestRoot, found, weights, at) = (d2, MathF.Sqrt(d2), hint, w, q);
-        }
         for (var r = 0; r <= rings; r++)
         {
             for (var dx = -r; dx <= r; dx++)
@@ -284,13 +298,12 @@ public sealed class BodySurface
                         // A cell no nearer than the best so far holds nothing closer (the cube's corners past the search's reach, mostly).
                         if (Gap(point.X, cx + dx, size) + Gap(point.Y, cy + dy, size) + Gap(point.Z, cz + dz, size) > best)
                             continue;
-                        foreach (var item in grid.At(cx + dx, cy + dy, cz + dz))
+                        foreach (var t in cells.At(cx + dx, cy + dy, cz + dz))
                         {
-                            var t = map != null ? map[item] : item;
                             if (seen[t] == visit)
                                 continue;
                             seen[t] = visit;
-                            if (groups != null && groups[t] != group || noHair && triangleHair[t])
+                            if (noHair && triangleHair[t] || outer[t] == LeftOut)
                                 continue;
                             // No nearer than its bounding sphere: past the best so far, no need to find its closest spot.
                             var sphere = spheres[t];
@@ -371,20 +384,22 @@ public sealed class BodySurface
     /// <summary>
     /// The surface without <paramref name="actor"/>'s triangles that have a corner on one of <paramref name="bones"/> (by the surface's table,
     /// <see cref="BoneName"/>), as if they had been left out when it was built: what they covered is outer layer again. Itself when there are none.
+    /// It shares all but a byte a triangle with this one, and the triangles keep their numbers (<see cref="IsLeftOut"/>).
     /// </summary>
     public BodySurface Without(int actor, ReadOnlySpan<bool> bones)
     {
-        var (kept, own, hair) = (new List<int>(triangles.Length), new List<int>(TriangleCount), new List<bool>(TriangleCount));
+        var (flags, any) = ((byte[])outer.Clone(), false);
         for (var t = 0; t < TriangleCount; t++)
         {
-            var (a, b, c) = (CornerBone(t, 0), CornerBone(t, 1), CornerBone(t, 2));
-            if (ActorOf(t) == actor && (a >= 0 && bones[a] || b >= 0 && bones[b] || c >= 0 && bones[c]))
+            if (ActorOf(t) != actor || flags[t] == LeftOut)
                 continue;
-            kept.AddRange([triangles[t * 3], triangles[t * 3 + 1], triangles[t * 3 + 2]]);
-            own.Add(triangleActor[t]);
-            hair.Add(triangleHair[t]);
+            var (a, b, c) = (CornerBone(t, 0), CornerBone(t, 1), CornerBone(t, 2));
+            if (a >= 0 && bones[a] || b >= 0 && bones[b] || c >= 0 && bones[c])
+                (flags[t], any) = (LeftOut, true);
+            else if (flags[t] == CoveredFlag)
+                flags[t] = Unknown;
         }
-        return own.Count == TriangleCount ? this : new BodySurface(positions, normals, [.. kept], [.. own], [.. hair], vertexBone, boneNames, actors);
+        return any ? new BodySurface(this, flags, actor) : this;
     }
 
     /// <summary>The median edge length of a sample of the triangles' edges, metres; 0 without triangles.</summary>
@@ -452,7 +467,7 @@ public sealed class BodySurface
             for (var i = first; i < end; i++)
             {
                 var t = items[i];
-                if (coverActor[t] != actor || t == triangle)
+                if (coverActor[t] != actor || t == triangle || outer[t] == LeftOut)
                     continue;
                 ref readonly var plane = ref planes[t];
                 var along = plane.X * dx + plane.Y * dy + plane.Z * dz;
@@ -551,7 +566,7 @@ public sealed class BodySurface
                 if (seen[t] == visit)
                     continue;
                 seen[t] = visit;
-                if (noHair && triangleHair[t])
+                if (noHair && triangleHair[t] || outer[t] == LeftOut)
                     continue;
                 if (SkinMath.Hit(origin, direction, Corner(t, 0), Corner(t, 1), Corner(t, 2), out var distance, out var at) && distance <= best)
                     (best, found, barycentric) = (distance, t, at);

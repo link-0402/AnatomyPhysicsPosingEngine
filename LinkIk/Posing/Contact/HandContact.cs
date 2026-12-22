@@ -396,12 +396,14 @@ public sealed class HandContactDrag
             var clock = new Stopwatch();
             touching = Fingers(surface, target, locals, search.Start, clock, out inside);
             // What no finger's own turn brings out the palm does, lifted by what is missing. A lift that doesn't, or takes a finger off the body, isn't taken.
+            var dropped = false;
             for (var more = inside?.Depth ?? 0; more > TipInside && clock.Elapsed.TotalMilliseconds < LiftBudget;)
             {
                 lift += more - TipInside + .0005f;
                 if (lift > MaxPalmLift)
                     break;
                 var raised = search.Write(best with { Centre = best.Centre + contact.Normal * surface.Model(lift) });
+                dropped = true;
                 if (!raised.Reached)
                     break;
                 var fingers = Fingers(surface, raised.Target, raised.Locals, search.Start, clock, out var still);
@@ -409,10 +411,16 @@ public sealed class HandContactDrag
                 if (still != null)
                     continue;
                 if (fingers.Length >= touching.Length)
-                    (target, locals, excess, wrist, touching, inside) = (raised.Target, raised.Locals, raised.Excess, raised.Aim, fingers, null);
+                    (target, locals, excess, wrist, touching, inside, dropped) = (raised.Target, raised.Locals, raised.Excess, raised.Aim, fingers, null, false);
             }
             if (inside != null)
                 lift = 0;
+            // The drag's last solve is the pose kept, not a lift tried in vain.
+            if (dropped)
+            {
+                drag.ArmCap = best.Cap;
+                drag.MoveTo(pose, wrist, bend);
+            }
         }
         var settled = surface.Signed(Palm.CentreOf(target[hand]) + Shift(target), snap) * surface.Scale;
         Last = new HandContactResult(true, full, false, distance * surface.Scale, settled, ContactFits.Gap(Fit), best.Turn, best.Tilt, slides,
