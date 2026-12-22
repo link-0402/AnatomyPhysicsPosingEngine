@@ -43,6 +43,7 @@ public sealed partial class ArmSolver {
     const float LiftMost = .02f;
     const float JumpMost = .025f;  // metres the elbow and the wrist may move in one step while held
     const float SwingSpeed = 120, TurnSpeed = 90, CollarSpeed = 30, LiftSpeed = .02f; // a second
+    const float Straight = 15;   // degrees of elbow bend
     const float FollowMost = 5;  // degrees a call that a given way for the fingers takes a held hand along
     const float DriftMost = .005f; // metres around where a search began for which its refusal stands
     const float AgainAfter = .5f;  // seconds a refusal stands for a spot that only drifts away from there
@@ -355,8 +356,10 @@ public sealed partial class ArmSolver {
     internal static bool Near(in ArmPose a, in ArmPose b) => b.Reaches && Vector3.Distance(a.ElbowAt, b.ElbowAt) <= JumpMost &&
         Vector3.Distance(a.WristAt, b.WristAt) <= JumpMost;
 
-    // Inside the inner bounds, or at least no further out than now.
+    // Inside the inner bounds, or at least no further out than now. An arm this straight gets no straighter: a hair of reach
+    // swings its elbow by centimetres.
     bool Allowed(in ArmPose to) {
+        if (to.Angles.Bend < Straight && to.Angles.Bend < Pose.Angles.Bend) return false;
         float share = ArmLimits.Take(to.Angles).Most;
         return share <= 1 || share < ArmLimits.Take(Pose.Angles).Most;
     }

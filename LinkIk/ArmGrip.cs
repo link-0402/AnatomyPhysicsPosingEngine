@@ -86,7 +86,13 @@ public sealed partial class ArmSolver {
             }
             if (!(second > 0) || (handShut >> finger & 1) != 0) return true;
             var limit = (reaching >> finger & 1) != 0 ? Most(finger) : new(Relaxed);
+            var tested = bend;
             Close(ref bend, first, second, all, past, limit, most);
+            if (bend == tested) return true;
+            (first, second) = FingerGaps(frame, finger, bend, wrist, hand, body, own);
+            if (MathF.Min(first, second) >= -Deep) return true;
+            bend = tested;
+            handShut |= 1 << finger;
             return true;
         }
     }

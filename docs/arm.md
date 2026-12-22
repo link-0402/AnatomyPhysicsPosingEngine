@@ -165,5 +165,5 @@ On the recording (both arms) and 16 bodies:
 - The way stays within 3 mm of what is allowed in 57 of 63 cases from an arm at the side and in 158 of 189 from a hand elsewhere;
   joints blended straight over do in 50 and 48. Most of the others end at the head or on the other arm. From the recording's own pose, arms folded with the hands 2 to 3 cm in the body, it never
   does: it goes another 7 mm (left) and 24 mm (right) deeper at the median, against 39 and 28 blended. The `way` bench fails on that.
-- Swaying, 670 of 702 spots stay calm. At the others the arm twitches or lets go now and then. A single frame can move
+- Swaying, 672 of 702 spots stay calm. At the others the arm twitches or lets go now and then. A single frame can move
   the fingertips up to 30 mm where the hand has to turn.
