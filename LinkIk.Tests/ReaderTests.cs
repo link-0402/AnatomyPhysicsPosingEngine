@@ -283,5 +283,6 @@ static class ReaderTests
         Check("reader: areas by bone name", wrong.Length == 0, string.Join(", ", wrong));
         Check("reader: a path says race and kind", BodyLabels.Model("chara/equipment/e0279/model/c0201e0279_dwn.mdl") == (201, 'e', 279) &&
             BodyLabels.Model(@"C:\mods\C0801H0010_hir.mdl") == (801, 'h', 10) && BodyLabels.Model("ivcs_dwn_gen_a.mdl") == null && BodyLabels.Model("c\u0660\u0661\u0660\u0661e0001_top.mdl") == null && BodyLabels.Model(null) == null);
+        HandTests.Run(check);
     }
 }

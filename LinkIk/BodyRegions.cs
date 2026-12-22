@@ -24,6 +24,14 @@ public sealed partial class BodyData {
         };
     }
 
+    // Right and left, when the character they are measured on is known.
+    HandShape?[]? hands;
+    // What this one was joined from: it still tells skin from cloth.
+    BodyData? apart;
+
+    /// <summary>A hand's measures: from the whole character if this body was read from one, else from this mesh. Null: no hand.</summary>
+    internal HandShape? HandOf(bool left) => hands != null ? hands[left ? 1 : 0] : HandShape.Measure(apart ?? this, left);
+
     internal static BodyData? From(CharacterBody body, SurfaceMesh surface) {
         var faces = new List<Triangle>();
         for (int t = 0; t < surface.TriCount; t++) {
@@ -44,6 +52,8 @@ public sealed partial class BodyData {
                 if (surface.Weights[k] > 0) used.Add(new(surface.Bones[k], surface.Weights[k]));
             weights[v] = [.. used];
         }
-        return new(body.Bones, surface.Rest, weights, [new("body")], [[.. faces]], ArmRegions(body.Bones), true);
+        return new(body.Bones, surface.Rest, weights, [new("body")], [[.. faces]], ArmRegions(body.Bones), true) {
+            hands = [body.Hand(false), body.Hand(true)],
+        };
     }
 }

@@ -402,7 +402,8 @@ static class ArmBench
             if (given[k].State != ArmState.Held) continue;
             var n = spots[k / 4].Outward;
             var way = Vector3.Transform(Square(n), Quaternion.CreateFromAxisAngle(n, k % 4 * MathF.PI / 2));
-            var lies = Pointing(s, given[k].Pose);
+            // The palm's way, which is what turns: the bones slope against it, and a rocked hand swings them aside.
+            var lies = Vector3.Transform(Vector3.Transform(Vector3.UnitX, Quaternion.Inverse(s.Rig.PalmTurn)), s.Frame.Turn * given[k].Pose.Hand);
             strained = MathF.Max(strained, ArmLimits.Take(given[k].Pose.Angles).Most);
             turned = MathF.Max(turned, MathF.Abs(MathF.Atan2(Vector3.Dot(n, Vector3.Cross(way, lies)), Vector3.Dot(way, lies))) / ArmRig.Degree);
         }

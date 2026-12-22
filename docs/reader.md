@@ -95,6 +95,18 @@ The surface is thinned, so its triangles are not the body's: hand over the surfa
 A `BodySpot` holds its bones by name and moves exactly as the skin under it. `Rebind` carries it over by those bones and
 then takes the nearest place facing the same way within 3 cm, on the same cover if there is one.
 
+## Hands
+
+`body.Hand(left)` measures a hand once and keeps it: call it on a background thread the first time (some milliseconds).
+`AtRest` has two tapered limbs a finger, index first and thumb last, up to the second joint and from there to the tip.
+`Bones` says which bone each goes with, `PalmAtRest` where the palm's skin runs from heel to knuckles.
+
+A finger ends at its skin: long nails are left out. Skin counts where it goes all the way round the finger, and the glove
+with it where it doesn't. A finger with no mesh at all gets an average build. The palm leaves out the ball of the thumb,
+which gives way, and its heel is never deeper than on the game's bare hands: more is a sleeve's cuff.
+
+A finger is one round limb a part, as thick as from front to back. Where a glove is thicker than wide, the limb stands 3 to
+8 mm out at the sides. The palm reads about 2 mm deep, on Roegadyn and Hrothgar men 4 to 7.
 ## Tests
 
 `readertests` runs on made-up files, damaged ones included. `reader <folder>` reads real characters kept outside the

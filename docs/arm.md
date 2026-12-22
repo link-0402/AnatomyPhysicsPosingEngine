@@ -90,7 +90,8 @@ The elbow only bends. A pose that turns it sideways is no arm.
 
 The arm meets the body as tapered limbs: the upper arm from 42 % of its length (above that is the shoulder's own
 flesh, inside the body in any pose), the forearm, the wrist, three across the palm, four fingers and the thumb. Their radii
-are measured on the body's mesh. A finger has two, one to each side of its middle joint. They stop at the strongest bare arm the game has: a wider sleeve is cloth, and
+are measured on the body's mesh, palm and fingers as [reader.md](reader.md) says under Hands. The palm is deeper at its heel: flat on the
+skin, the hand's bones slope down 8 to 10 degrees toward the knuckles. A finger has two, one to each side of its middle joint. They stop at the strongest bare arm the game has: a wider sleeve is cloth, and
 cloth gives. So a wide sleeve can go a few centimetres into the body where the arm in it does not.
 
 The forearm and wrist may press in 6 mm, the hand 5 mm, the upper arm 10 mm. A new arm needs 3 mm to spare, the hand and wrist

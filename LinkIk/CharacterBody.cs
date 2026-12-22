@@ -53,6 +53,11 @@ public sealed class CharacterBody {
         return mesh;
     }
 
+    readonly HandShape?[] hands = new HandShape?[2];
+
+    /// <summary>The hand as its skin has it, or its glove. Measured once, some milliseconds. Null: a body without one.</summary>
+    public HandShape? Hand(bool left) => hands[left ? 1 : 0] ??= HandShape.Measure(this, left);
+
     /// <summary>The bone's index, or -1.</summary>
     public int BoneNamed(string name) => byName.GetValueOrDefault(name, -1);
 

@@ -100,7 +100,6 @@ public sealed class ArmRig {
         }
         var way = Vector3.Normalize(knuckles);
         PalmSide = Vector3.Normalize(curl - way * Vector3.Dot(curl, way));
-        PalmTurn = Quaternion.Inverse(Basis(way, PalmSide));
 
         UpperLength = Vector3.Distance(Rest(Upper).Translation, Rest(Fore).Translation);
         ForeLength = Vector3.Distance(Rest(Fore).Translation, Rest(Hand).Translation);
@@ -110,28 +109,34 @@ public sealed class ArmRig {
         var fore_ = Measure(Fore, ForeLength, 0, new(.165f, .12f), new(.195f, .125f));
         ForeLimb = fore_ with { B = Vector3.Lerp(fore_.A, fore_.B, .85f), RadiusB = float.Lerp(fore_.RadiusA, fore_.RadiusB, .85f) };
         WristLimb = new(ForeLimb.B, new(fore_.B.X, 0, 0), fore_.RadiusB * .85f, fore_.RadiusB * .75f);
-        float thick = PalmThickness(hand, knuckles);
+        var shape = body.HandOf(left)!;
+        // How deep the palm is where it takes hold, between its heel and the knuckles.
+        float thick = float.Lerp(shape.Palm[1].Heel, shape.Palm[1].Knuckles, .45f);
         PalmPoint = knuckles * .6f + PalmSide * thick;
         var middle = (Local(FingerBones[1], hand).At + Local(FingerBones[2], hand).At) / 2;
         Vector3[] ends = [Local(FingerBones[0], hand).At, middle, Local(FingerBones[3], hand).At];
         for (int i = 0; i < PalmLimbs; i++) {
             // From the heel of the hand, side by side, to the knuckles.
             var end = ends[i];
-            HandLimbs[i] = new((end - way * Vector3.Dot(end, way)) * .6f + way * thick, end, thick, thick);
+            var (heel, front) = shape.Palm[i];
+            HandLimbs[i] = new((end - way * Vector3.Dot(end, way)) * .6f + way * heel, end, heel, front);
         }
+        // A palm is deeper at its heel: flat on a surface, the hand's bones slope down toward the knuckles.
+        var slope = HandLimbs[1];
+        float slant = MathF.Asin(Math.Clamp((slope.RadiusA - slope.RadiusB) / Vector3.Distance(slope.A, slope.B), -.35f, .35f));
+        var (sin, cos) = MathF.SinCos(slant);
+        PalmTurn = Quaternion.Inverse(Basis(way * cos - PalmSide * sin, PalmSide * cos + way * sin));
         ThumbSide = MathF.Sign(Vector3.Dot(ends[0] - ends[2], Vector3.Cross(way, PalmSide)));
-        var skin = FingerSkin();
         for (int i = 0; i < Fingers; i++) {
             var (at, turn) = Local(FingerBones[i], hand);
-            next[i] = Child(FingerBones[i]);
+            next[i] = shape.Bones[i * 2 + 1] == FingerBones[i] ? -1 : shape.Bones[i * 2 + 1];
             float bone = next[i] < 0 ? knuckles.Length() * .5f : Vector3.Distance(Rest(FingerBones[i]).Translation, Rest(next[i]).Translation);
             fingerLength[i] = bone;
             Knuckles[i] = at;
             var points = Vector3.Transform(Vector3.UnitX, turn);
             var (second, bent) = next[i] < 0 ? (at + points * bone, turn) : Local(next[i], hand);
             Middles[i] = second;
-            FingerLimbs[i * 2] = Phalanx(skin[i * 2], bone, bone, .23f, .21f, at, turn);
-            FingerLimbs[i * 2 + 1] = Phalanx(skin[i * 2 + 1], 0, bone, .2f, .17f, second, bent);
+            (FingerLimbs[i * 2], FingerLimbs[i * 2 + 1]) = (shape.Limbs[i * 2], shape.Limbs[i * 2 + 1]);
             curlFirst[i] = -Vector3.Transform(Vector3.UnitZ, turn);
             curlSecond[i] = -Vector3.Transform(Vector3.UnitZ, bent);
             if (i < 4) continue;
@@ -164,12 +169,6 @@ public sealed class ArmRig {
         return (Vector3.Transform(Rest(bone).Translation - Rest(Hand).Translation, back), back * Turn(Rest(bone)));
     }
 
-    int Child(int bone) {
-        for (int b = 0; b < Body.Bones.Length; b++)
-            if (Body.Bones[b].Parent == bone) return b;
-        return -1;
-    }
-
     /// <summary>In the hand's frame: how a bend turns a finger about its first joint, and what its second joint adds.</summary>
     internal (Quaternion First, Quaternion Second) Bent(int finger, Vector2 bend) {
         var first = Quaternion.CreateFromAxisAngle(curlFirst[finger], bend.X * Degree);
@@ -181,49 +180,6 @@ public sealed class ArmRig {
         for (int a = bone; a >= 0 && next[finger] >= 0 && a != FingerBones[finger]; a = Body.Bones[a].Parent)
             if (a == next[finger]) return true;
         return false;
-    }
-
-    // Per finger, the skin that follows its first bone and the skin that follows the rest, each in its bone's frame.
-    List<Vector3>[] FingerSkin() {
-        var part = new int[Body.Bones.Length];
-        var back = new Matrix4x4[part.Length];
-        for (int b = 0; b < part.Length; b++) {
-            int finger = Array.IndexOf(FingerBones, Carrier[b]);
-            part[b] = finger < 0 ? -1 : finger * 2;
-            if (finger < 0) continue;
-            int bone = FingerBones[finger], second = Child(bone);
-            for (int a = b; a != bone; a = Body.Bones[a].Parent)
-                if (a == second) {
-                    (part[b], bone) = (finger * 2 + 1, second);
-                    break;
-                }
-            Matrix4x4.Invert(Rest(bone), out back[b]);
-        }
-        var skin = new List<Vector3>[Fingers * 2];
-        for (int i = 0; i < skin.Length; i++) skin[i] = [];
-        var positions = Body.Positions;
-        for (int v = 0; v < positions.Length; v++)
-            if (Main(v) is var main && part[main] >= 0) skin[part[main]].Add(Vector3.Transform(positions[v], back[main]));
-        return skin;
-    }
-
-    // One part of a finger as a tapered limb in the hand's frame, its rounded end inside. Without a length it goes as far as its
-    // skin. Without skin of its own (a body part swapped out) it gets an average build. A long nail or claw is no finger.
-    static Limb Phalanx(List<Vector3> skin, float length, float bone, float usualA, float usualB, Vector3 at, Quaternion turn) {
-        bool tip = length == 0;
-        if (tip) length = skin.Count < 24 ? bone * .95f : Math.Clamp(Spread([.. skin.Select(p => p.X)]).High, bone * .7f, bone * 1.3f);
-        var (a, radiusA) = Half(0, usualA);
-        var (b, radiusB) = Half(1, usualB);
-        return new(In(new(0, a.X, a.Y)), In(new(tip ? length - radiusB : length, b.X, b.Y)), radiusA, radiusB);
-
-        Vector3 In(Vector3 p) => at + Vector3.Transform(p, turn);
-        (Vector2 Middle, float Radius) Half(int half, float usual) {
-            var own = skin.Where(p => p.X > length * half * .5f && p.X < length * (half + 1) * .5f).ToArray();
-            if (own.Length < 12) return (default, usual * bone);
-            var (lowY, highY) = Spread([.. own.Select(p => p.Y)]);
-            var (lowZ, highZ) = Spread([.. own.Select(p => p.Z)]);
-            return (new((lowY + highY) / 2, (lowZ + highZ) / 2), Math.Clamp((highY - lowY) / 2, usual * .6f * bone, usual * 1.6f * bone));
-        }
     }
 
     /// <summary>A bone's turn without its scale.</summary>
@@ -279,22 +235,6 @@ public sealed class ArmRig {
             var (lowZ, highZ) = Spread(z[half]);
             return new((lowY + highY) / 2, (lowZ + highZ) / 2, (highY - lowY + highZ - lowZ) / 4);
         }
-    }
-
-    // How far the palm's skin lies in front of the bones.
-    float PalmThickness(Quaternion hand, Vector3 knuckles) {
-        var back = Quaternion.Inverse(hand);
-        var way = Vector3.Normalize(knuckles);
-        List<float> skin = [];
-        var positions = Body.Positions;
-        for (int v = 0; v < positions.Length; v++) {
-            if (Carrier[Main(v)] != Hand) continue;
-            var p = Vector3.Transform(positions[v] - Rest(Hand).Translation, back);
-            float along = Vector3.Dot(p, way) / knuckles.Length(), out_ = Vector3.Dot(p, PalmSide);
-            if (along is > .3f and < .95f && out_ > 0) skin.Add(out_);
-        }
-        float usual = .19f * knuckles.Length();
-        return skin.Count < 6 ? usual : Math.Clamp(Spread(skin).High, usual * .7f, usual * 1.6f);
     }
 
     int Main(int vertex) {

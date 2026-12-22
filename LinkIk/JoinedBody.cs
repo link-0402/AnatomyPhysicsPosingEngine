@@ -18,6 +18,6 @@ public sealed partial class BodyData {
                 if (Vector3.Cross(positions[t.B] - a, positions[t.C] - a).LengthSquared() > 0) all.Add(t);
             }
         }
-        return new(bones, positions, weights, [new("body")], [[.. all]], boneRegions, true);
+        return new(bones, positions, weights, [new("body")], [[.. all]], boneRegions, true) { hands = hands, apart = apart ?? this };
     }
 }

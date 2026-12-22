@@ -85,6 +85,10 @@ if (args.Length >= 3 && args[0] == "armclips") {
     return ArmBench.Clips(args[1], recording.Bodies.First(b => b.Skin != null).ToBodyData()) ? 0 : 1;
 }
 
+// "hands <folder> [name]" measures the hands of real characters and checks them against the mesh.
+if (args.Length >= 2 && args[0] == "hands")
+    return HandCases.Table(args[1], args.Length > 2 ? args[2] : "") ? 0 : 1;
+
 // "reader <folder> [name]" reads real characters and measures what comes out.
 if (args.Length >= 2 && args[0] == "reader")
     return ReaderCases.Table(args[1], args.Length > 2 ? args[2] : "") ? 0 : 1;
