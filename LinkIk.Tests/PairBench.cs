@@ -32,21 +32,73 @@ static class PairBench
 
     static BodyPose Posed(BodyData data, PoseInput i) => new(i.Actor, data, i.Model, i.RootScale, i.Root);
 
-    /// <summary>Both sway and breathe: held hands, half of them asked to go where no arm can follow.</summary>
-    static bool Moving(Fixture f, FixtureBody holder, BodyData data, string where, bool left)
+    /// <summary>Both sway and breathe, for as long as is asked: the recording there and back again.</summary>
+    static PoseInput[] At(Fixture f, FixtureBody holder, BodyData data, string where, bool left, int t)
     {
         const int begin = 1;
         var origin = f.Record(begin, holder.Gen)!.Root("in").T;
-        int count = f.Frames.Count - begin;
-        PoseInput[] At(int t)
+        int last = f.Frames.Count - begin - 1;
+        int Fold(int n) => (n %= 2 * last) <= last ? n : 2 * last - n;
+        // Their own breath, not mine, and they shift about: 3 cm to and fro, 1 cm aside, 5 degrees.
+        float a = t * Tick * MathF.Tau * .3f;
+        var shift = Matrix4x4.CreateRotationY(.09f * MathF.Sin(a * .7f)) * Stand(where, left) * Matrix4x4.CreateTranslation(.01f * MathF.Sin(a * 1.3f), 0, .03f * MathF.Sin(a));
+        return [Input(f, holder, data, 0, begin + Fold(t), origin), Input(f, holder, data, 1, begin + Fold(t + last / 2), origin, shift * Root(f.Record(begin, holder.Gen)!, origin))];
+    }
+
+    /// <summary>Clicks while both move: an arm or a refusal in the end, as for bodies that stand still, and never a search without end.</summary>
+    static bool Taking(Fixture f, FixtureBody holder, BodyData data, string where, bool left, int stride)
+    {
+        PoseInput[] Now(int t) => At(f, holder, data, where, left, t * stride);
+        var first = Now(0);
+        var live = new ClearanceFrame(new BodySnapshot(Posed(data, first[0]), Posed(data, first[1])));
+        var s = ArmBench.Make("taking", live.Snapshot, data, left, touched: 1);
+        var asks = ArmBench.Spots(s, .08f).Where(a => ArmBench.Place(s, a) != "lower leg").ToArray();
+        var still = new ArmState[asks.Length];
+        Parallel.For(0, asks.Length, i =>
         {
-            var me = Input(f, holder, data, 0, begin + t, origin);
-            // Their own breath, not mine, and they shift about: 3 cm to and fro, 1 cm aside, 5 degrees.
-            float a = t * Tick * MathF.Tau * .3f;
-            var shift = Matrix4x4.CreateRotationY(.09f * MathF.Sin(a * .7f)) * Stand(where, left) * Matrix4x4.CreateTranslation(.01f * MathF.Sin(a * 1.3f), 0, .03f * MathF.Sin(a));
-            return [me, Input(f, holder, data, 1, begin + (t + count / 2) % count, origin, shift * Root(f.Record(begin, holder.Gen)!, origin))];
+            var slide = new ArmSlide(s.Rig);
+            for (int k = 0; k < 2000 && (still[i] = slide.Update(s.Frame, asks[i], s.Points, s.Own, Tick)) == ArmState.Searching; k++) { }
+        });
+        var anchors = asks.Select(a => s.Points.Anchor(a.Spot, a.Outward)).ToArray();
+        var slides = asks.Select(_ => new ArmSlide(s.Rig)).ToArray();
+        var state = new ArmState[asks.Length];
+        var answered = new int[asks.Length]; // calls to its first answer
+        var ever = new bool[asks.Length];
+        int bad = 0;
+        var lost = new int[asks.Length];
+        for (int t = 1; t <= 500; t++)
+        {
+            live.Bind(Now(t));
+            s.Points.Rebind(s.Own);
+            var frame = s.Frame = s.Rig.Read(s.Pose.Model, s.Pose.ModelToWorld);
+            Parallel.For(0, asks.Length, i =>
+            {
+                if (s.Points.Where(anchors[i]) is not { } now) return;
+                state[i] = slides[i].Update(frame, new(now.At, now.Facing), s.Points, s.Own, Tick * stride);
+                if (answered[i] == 0 && state[i] is ArmState.Held or ArmState.Refused) answered[i] = t;
+                ever[i] |= state[i] == ArmState.Held;
+                if (state[i] == ArmState.Lost)
+                {
+                    lost[i]++;
+                    slides[i].Release();
+                }
+                if (state[i] != ArmState.Held) return;
+                foreach (var (sweep, press, _) in ArmBench.Limbs(s, slides[i].Solver.Pose, frame))
+                    if (ArmBench.Room(s, sweep, press) < -.0005f) { Interlocked.Increment(ref bad); break; }
+            });
         }
-        var first = At(0);
+        int calm = still.Count(x => x == ArmState.Held), endless = answered.Count(x => x == 0), missed = Enumerable.Range(0, asks.Length).Count(i => still[i] == ArmState.Held && !ever[i]);
+        // A few may come and go, none more often than every eight seconds.
+        bool ok = endless == 0 && missed <= calm * .1f && bad == 0 && lost.Max() <= 500 * stride / 60f / 8 && lost.Count(x => x > 0) <= asks.Length * .1f;
+        Console.WriteLine($"  {(ok ? "ok  " : "FAIL")} {asks.Length} clicks while both move, {60f / stride:F0} frames a second: never answered {endless}, answered after p50 {ArmBench.Pick(answered.Where(x => x > 0).Select(x => (float)x), .5f):F0} max {answered.Max()} calls; held {ever.Count(x => x)}, standing still {calm}, of those not held {missed}; let go {lost.Count(x => x > 0)} of them, at most {lost.Max()} times, frames with a limb in a body {bad}");
+        return ok;
+    }
+
+    /// <summary>Held hands while both move, half of them asked to go where no arm can follow.</summary>
+    static bool Moving(Fixture f, FixtureBody holder, BodyData data, string where, bool left)
+    {
+        int count = f.Frames.Count - 1;
+        var first = At(f, holder, data, where, left, 0);
         var live = new ClearanceFrame(new BodySnapshot(Posed(data, first[0]), Posed(data, first[1])));
         var s = ArmBench.Make("moving", live.Snapshot, data, left, touched: 1);
         var spots = ArmBench.Spots(s, .06f).Where(a => ArmBench.Find(s, a).State == ArmState.Held).ToArray();
@@ -62,11 +114,9 @@ static class PairBench
         float worst = 0;
         List<float> queries = [], wrists = [];
         var was = slides.Select(x => x.Solver.Pose.WristAt).ToArray();
-        // The recording's last frame is followed by its first for the other body: a jump of its own, left out.
         for (int t = 1; t < count; t++)
         {
-            if ((t + count / 2) % count == 0) break;
-            live.Bind(At(t));
+            live.Bind(At(f, holder, data, where, left, t));
             s.Points.Rebind(s.Own);
             var frame = s.Frame = s.Rig.Read(s.Pose.Model, s.Pose.ModelToWorld);
             var truth = t % 40 == 0 ? new ArmBench.Bare(s.Pose, left ? ArmBench.LeftArm : ArmBench.RightArm, s.Touched) : null;
@@ -131,6 +181,8 @@ static class PairBench
                 var them = Input(f, holder, data, 1, (frame + 100) % f.Frames.Count, origin, Stand(place, left) * me.Root);
                 ok &= Still(ArmBench.Make("other " + place, new BodySnapshot(Posed(data, me), Posed(data, them)), data, left, touched: 1));
                 ok &= Moving(f, holder, data, place, left);
+                ok &= Taking(f, holder, data, place, left, 1);
+                ok &= Taking(f, holder, data, place, left, 8);
             }
         ok &= ArmBench.Missed(side.Length + where.Length == 0);
         Console.WriteLine(ok ? "pair: all checks passed" : "pair: FAILED");

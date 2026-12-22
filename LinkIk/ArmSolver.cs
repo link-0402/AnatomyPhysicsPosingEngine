@@ -60,7 +60,7 @@ public sealed partial class ArmSolver {
     readonly float[] seedRoom = new float[12];
     int turn, options, next, blockedCount, seeds, seed, move;
     int variant, wait, repairs = RepairMost;
-    bool searching, walking, held, refused, drifted, again;
+    bool searching, walking, held, refused, drifted, again, twice; // twice: this search is the second, as the spot drifted during the first
     float since;
     // What the search began with and what its last call was asked.
     Seat start, last;
@@ -100,7 +100,7 @@ public sealed partial class ArmSolver {
 
     /// <summary>Forget the spot. The next call searches anew.</summary>
     public void Release() {
-        held = searching = refused = again = false;
+        held = searching = refused = again = twice = false;
         State = ArmState.None;
     }
 
@@ -183,10 +183,11 @@ public sealed partial class ArmSolver {
 
     ArmState Search(in ArmFrame frame, in Seat seat, float most, IBodyClearance body, ReadOnlySpan<Part> own, int queries) {
         // The grid answers for one spot. A jump to another one begins again. One that drifts keeps going, as every
-        // arm is tested where the spot is now, but it can't end in a refusal.
+        // arm is tested where the spot is now, but the first time round it can't end in a refusal: what was tested early was
+        // tested elsewhere. The second time it does. On two bodies that both breathe a spot never stops drifting.
         bool jumped = searching && (most != startMost || Apart(seat, last) > JumpMost);
         if (!searching || jumped) {
-            if (jumped) again = false;
+            if (jumped) again = twice = false;
             searching = true;
             turn = options = next = blockedCount = 0;
             give = 0;
@@ -259,7 +260,7 @@ public sealed partial class ArmSolver {
             return ArmState.Searching;
         }
         searching = false;
-        if (drifted) return ArmState.Searching;
+        if (twice = drifted && !twice) return ArmState.Searching;
         refused = true;
         since = 0;
         return ArmState.Refused;

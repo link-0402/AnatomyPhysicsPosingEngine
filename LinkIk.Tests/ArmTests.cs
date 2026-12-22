@@ -838,6 +838,19 @@ static class ArmTests
             if (other.Queries > 0) searched++;
         }
         check("arm: a refused spot on a moving body stays refused and is seldom searched", flips == 0 && searched is > 0 and < 200, $"{flips} other answers, {searched} of 600 frames searched");
+        // It moves from the start: the search ends all the same, the solver's own and the one for the nearest spot around.
+        var never = new ArmSolver(s.Rig);
+        var slide = new ArmSlide(s.Rig);
+        int alone = 0, around = 0;
+        for (int i = 0; i < 1500 && (alone == 0 || around == 0); i++)
+        {
+            // Too far up and out for any arm, and drifting.
+            var beyond = back with { Spot = back.Spot + back.Outward * .3f + new Vector3(0, .012f * MathF.Sin(i * .4f), .012f * MathF.Cos(i * .4f)) };
+            if (alone == 0 && never.Update(s.Frame, beyond, s.Points, s.Own, 1 / 60f) == ArmState.Refused) alone = i + 1;
+            var drifting = back with { Spot = back.Spot + new Vector3(0, .008f * MathF.Sin(i * .4f), .008f * MathF.Cos(i * .4f)) };
+            if (around == 0 && slide.Update(s.Frame, drifting, s.Points, s.Own, 1 / 60f) is ArmState.Refused or ArmState.Held) around = i + 1;
+        }
+        check("arm: the search for a spot that never stops moving ends", alone > 0 && around > 0, $"alone after {alone} calls, with the spots around after {around}");
         // Searched again from where the body is clear, it holds.
         held.Release();
         check("arm: holds again after letting go", s.Find(belly, held).State == ArmState.Held, held.State.ToString());

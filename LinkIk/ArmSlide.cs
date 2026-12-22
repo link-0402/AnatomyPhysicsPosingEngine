@@ -68,7 +68,7 @@ public sealed class ArmSlide {
     Mark declined, refusedAt, settled; // where the scout found no arm, no search at all, and nothing better for a resting hand
     // The skin round a spot that can't be held.
     int near, spent;   // the next place, none when negative; the queries so far
-    Vector3 nearOf;    // body space: the spot they are round
+    Mark nearOf;       // the spot they are round
     SkinAnchor nearAt;
 
     /// <summary>The solver that holds the hand. Not always the same one.</summary>
@@ -146,7 +146,8 @@ public sealed class ArmSlide {
     // The first hold: the asked spot, or the nearest one round it that an arm can hold.
     ArmState Take(in ArmFrame frame, in ArmAsk ask, PointSurface skin, ReadOnlySpan<Part> own, float seconds, Vector3 goal) {
         goalWas = goal;
-        if (near >= 0 && Vector3.Distance(goal, nearOf) > Off) {
+        // However the body sways: each place is searched where it is now.
+        if (near >= 0 && (Since(skin, nearOf, ask, goal) > Off || Vector3.Distance(nearOf.Goal, goal) > Jump)) {
             near = -1;
             Solver.Release();
         }
@@ -157,7 +158,7 @@ public sealed class ArmSlide {
             Queries = Solver.Queries;
             if (state == ArmState.Held) return Held(skin, there.Spot, there.Outward);
             if (state != ArmState.Refused) return state;
-            (near, spent, nearOf) = (0, 0, goal);
+            (near, spent, nearOf) = (0, 0, Marked(skin, ask, goal));
             Solver.Release();
         }
         // Each is searched like a spot of its own, but not those the joints rule out.

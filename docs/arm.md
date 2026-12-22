@@ -41,7 +41,8 @@ them. A mirrored body or bone is not usable.
 reached by a new search. How to get there without a jump: see The way there.
 
 A spot may move while it is searched for. One that jumps begins the search again. One that drifts does not, but the
-search then starts over instead of refusing, so a spot that keeps moving is held or still searched for, never refused.
+search starts over once instead of refusing. After the second time it is refused: on two bodies that both breathe a spot
+never stops drifting, and the search would never end.
 A held hand follows a given direction that turns up to 5 degrees a frame. When the direction jumps, is given for the
 first time or is no longer given, the hand stays as it lies, if that is within its limit.
 
@@ -236,6 +237,9 @@ On a second body, the recorded one from three sides (both arms) and 12 clothed o
 
 - The solver misses 1.0 % of what the exhaustive search holds with 5 mm to spare on the recorded body (7 of 699).
 - Of 2,270 arms one limb presses in 0.4 mm further than allowed, none of the others does.
-- 720 drags: never let go, no limb in either body.
+- Drags never let go on a bare second body. With clothes on, on one body and on two, 4 of 1,280 did: on plate and on a skirt. No limb was
+  in either body.
 - Of 1,673 clicks 639 are held, against 411 of the asked spots themselves. Only spots within 75 cm of the shoulder are asked for.
-- Of 506 hands left there while both bodies move 6 let go. For one of them there was still an arm within a step.
+- Of 530 clicks while both bodies move each one is answered: after 40 calls at the median, 198 at most. 251 are held, against 240 on bodies
+  that stand still. Before a drifting search was made to end, half of them never got an answer.
+- Of 506 hands left there while both bodies move 7 let go. For one of them there was still an arm within a step.
