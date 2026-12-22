@@ -21,7 +21,8 @@ namespace LinkIk.Posing;
 /// each with its mean normal, in a small grid of their own; the depth is the distance along the nearest point's normal. Within a few millimetres
 /// of the triangles (the offline tests measure it) at a fraction of their cost: the solve asks a thousand depths a drag frame. Read only while
 /// the ball touches or sinks in, <see cref="Margin"/> outside beyond; a point farther than that from every surface may still lie deep inside a
-/// body (the middle of the torso), and part 0 then tells by the winding number.</item>
+/// body (the middle of the torso), and part 0 then tells by the winding number. That depth goes in steps, so <see cref="ArmReachSolver"/> asks the
+/// triangles all the same (<see cref="Exact"/>).</item>
 /// <item>The limb it is asked about (an arm, a leg, the head with the neck: <see cref="LimbBones"/>) isn't part of the posed actor's body.</item>
 /// </list>
 /// Built once per drag, off the framework thread (tens of milliseconds on a full body). Pure in what it reads; one solve at a time.
@@ -174,11 +175,23 @@ public sealed class PosedSurface : IArmObstacle
 
     public float Depth(int part, Vector3 point, float radius, ReadOnlySpan<MotionTransform> model) => Depth(part, point, radius, radius, model);
 
-    public float Depth(int part, Vector3 point, float radius, float root, ReadOnlySpan<MotionTransform> model)
+    public float Depth(int part, Vector3 point, float radius, float root, ReadOnlySpan<MotionTransform> model) => Depth(part, point, radius, root, model, proxies == null);
+
+    /// <summary>The same bodies by their triangles, each actor one part.</summary>
+    public IArmObstacle Exact => proxies == null ? this : new Triangles(this);
+
+    private sealed class Triangles(PosedSurface body) : IArmObstacle
+    {
+        public int Parts => body.surface.Surface.Actors.Count;
+
+        public float Depth(int part, Vector3 point, float radius, ReadOnlySpan<MotionTransform> model) => body.Depth(part, point, radius, radius, model, true);
+    }
+
+    private float Depth(int part, Vector3 point, float radius, float root, ReadOnlySpan<MotionTransform> model, bool exact)
     {
         var reach = radius + surface.Model(Margin);
         var far = reach * surface.Scale;
-        if (proxies == null)
+        if (exact)
         {
             var world = Vector3.Transform(point, surface.World);
             var (nearest, rooted) = (far, far);

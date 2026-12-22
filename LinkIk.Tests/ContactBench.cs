@@ -135,8 +135,8 @@ static class ContactBench
 
     /// <summary>
     /// "armdrags &lt;folder&gt; [name]": the left hand dragged from hanging at the side past its own body and a partner's at 0.9, in 0.05 mm steps with the
-    /// whole arm: the largest turn of a joint and move of the elbow in one step, the elbow's whole way, how much deeper than at the start the arm is left, and how far the
-    /// hand ends from an aim the arm alone reaches.
+    /// whole arm, each step kept: the largest turn of a joint and move of the elbow in one step, the elbow's whole way, how much deeper than at the start the arm is left by the
+    /// bodies' triangles, how far the hand ends from an aim the arm alone reaches, and from any on average.
     /// </summary>
     public static bool Drags(string folder, string only)
     {
@@ -146,7 +146,7 @@ static class ContactBench
             ("forward", default, new(0, 0, .2f)), ("across the belly", new(0, .1f, .15f), new(-.3f, .05f, 0)), ("back", default, new(-.05f, 0, -.2f)),
             ("in at the hip", default, new(-.12f, 0, .05f)), ("up", default, new(0, .2f, 0)), ("across the chest", new(0, .35f, .2f), new(-.3f, 0, 0)),
         };
-        var all = new (float Turn, float Elbow, float Travel, float Left, float Mean, float Miss, int Over, int Steps, double Took)[files.Length * lines.Length];
+        var all = new (float Turn, float Elbow, float Travel, float Left, float Mean, float Miss, float Off, int Over, int Over2, int Over10, int Steps, double Took)[files.Length * lines.Length];
         Parallel.For(0, files.Length, new() { MaxDegreeOfParallelism = 4 }, f =>
         {
             var input = ReaderCases.Load(files[f]);
@@ -163,16 +163,17 @@ static class ContactBench
             var body = new PosedSurface(surface, rig, start, arm.Touched(true), 1, limb: LimbBones.Of(rig, "j_te_l"));
             var drag = ContactArm.Whole(rig, "j_te_l")!;
             drag.Obstacle = body;
+            var exact = body.Exact;
             int[] joints = [.. arm.Spine, arm.Clavicle, arm.Upper, arm.Forearm];
             // The hand's own end left out: near its aim the body doesn't count.
             (int, int, float)[] balls = [(arm.Upper, arm.Forearm, .5f), (arm.Upper, arm.Forearm, 1), (arm.Forearm, arm.Hand, .25f), (arm.Forearm, arm.Hand, .5f)];
-            float[] Sunk(MotionTransform[] p) => [.. balls.SelectMany(b => Enumerable.Range(0, body.Parts).Select(part => MathF.Max(0, body.Depth(part, Vector3.Lerp(p[b.Item1].Position, p[b.Item2].Position, b.Item3), .03f, p))))];
+            float[] Sunk(MotionTransform[] p) => [.. balls.SelectMany(b => Enumerable.Range(0, exact.Parts).Select(part => MathF.Max(0, exact.Depth(part, Vector3.Lerp(p[b.Item1].Position, p[b.Item2].Position, b.Item3), arm.Body!.Arm, p))))];
             var begun = Sunk(start);
             for (int l = 0; l < lines.Length; l++)
             {
                 var (from, way) = (start[arm.Hand].Position + lines[l].From * reach / .5f, lines[l].Way * reach / .5f);
-                int steps = (int)(way.Length() / .00005f), over = 0;
-                float turn = 0, moved = 0, travel = 0, left = 0, mean = 0, miss = 0;
+                int steps = (int)(way.Length() / .00005f), over = 0, over2 = 0, over10 = 0, looked = 0;
+                float turn = 0, moved = 0, travel = 0, left = 0, mean = 0, miss = 0, off = 0;
                 MotionTransform[]? last = null, lastLocal = null;
                 double took = Time(() =>
                 {
@@ -180,33 +181,38 @@ static class ContactBench
                     {
                         var aim = from + way * i / steps;
                         var next = drag.MoveTo(start, aim, 0);
+                        drag.Keep();
                         var nextLocal = MotionMath.LocalSpace(rig, next);
                         if (last != null)
                         {
                             float most = joints.Max(j => 2 * MathF.Acos(Math.Clamp(MathF.Abs(Quaternion.Dot(Quaternion.Normalize(lastLocal![j].Rotation), Quaternion.Normalize(nextLocal[j].Rotation))), 0, 1)) * 180 / MathF.PI);
                             if (most > .5f) over++;
+                            if (most > 2) over2++;
+                            if (most > 10) over10++;
                             float step = Vector3.Distance(last[arm.Forearm].Position, next[arm.Forearm].Position);
                             (turn, moved, travel) = (MathF.Max(turn, most), MathF.Max(moved, step), travel + step);
                         }
                         if (i % 20 == 0)
                         {
                             float sunk = Sunk(next).Zip(begun).Max(p => p.First - p.Second);
-                            (left, mean) = (MathF.Max(left, sunk), mean + MathF.Max(0, sunk) * 20 / steps);
-                            if (Vector3.Distance(shoulder, aim) < reach * .95f) miss = MathF.Max(miss, Vector3.Distance(next[arm.Hand].Position, aim));
+                            float gone = Vector3.Distance(next[arm.Hand].Position, aim);
+                            (left, mean, off) = (MathF.Max(left, sunk), mean + MathF.Max(0, sunk), off + gone);
+                            looked++;
+                            if (Vector3.Distance(shoulder, aim) < reach * .95f) miss = MathF.Max(miss, gone);
                         }
                         (last, lastLocal) = (next, nextLocal);
                     }
                 });
-                all[f * lines.Length + l] = (turn, moved, travel, left, mean, miss, over, steps, took / steps);
+                all[f * lines.Length + l] = (turn, moved, travel, left, mean / looked, miss, off / looked, over, over2, over10, steps, took / steps);
             }
         });
-        Console.WriteLine("largest joint turn (degrees) and elbow move (mm) in 0.05 mm of aim, the elbow's whole way (mm), steps over 0.5 degrees, mm deeper than at the start, mm off an aim within reach, ms a solve");
+        Console.WriteLine("largest joint turn (degrees) and elbow move (mm) in 0.05 mm of aim, the elbow's whole way (mm), steps over 0.5, 2 and 10 degrees, mm deeper than at the start, mm off an aim within reach at most and off any on average, ms a step");
         for (int i = 0; i < all.Length; i++)
             if (all[i] is var r)
-                Console.WriteLine($"{Path.GetFileNameWithoutExtension(files[i / lines.Length]),-14} {lines[i % lines.Length].Name,-17} turn {r.Turn,6:F2}  elbow {r.Elbow * 1000,6:F2}, {r.Travel * 1000,5:F0} in all  over {r.Over,4} of {r.Steps}  left {r.Left * 1000,5:F1}, mean {r.Mean * 1000,5:F2}  off {r.Miss * 1000,5:F2}  {r.Took:F2} ms");
+                Console.WriteLine($"{Path.GetFileNameWithoutExtension(files[i / lines.Length]),-14} {lines[i % lines.Length].Name,-17} turn {r.Turn,6:F2}  elbow {r.Elbow * 1000,6:F2}, {r.Travel * 1000,5:F0} in all  over {r.Over,4} {r.Over2,4} {r.Over10,4} of {r.Steps}  left {r.Left * 1000,5:F1}, mean {r.Mean * 1000,5:F2}  off {r.Miss * 1000,5:F2}, {r.Off * 1000,5:F2}  {r.Took:F2} ms");
         for (int l = 0; l < lines.Length; l++)
             if (all.Where((_, i) => i % lines.Length == l).ToArray() is var of)
-                Console.WriteLine($"{lines[l].Name,-17} turn {of.Max(r => r.Turn):F2} at most, {of.Average(r => r.Turn):F2} on average; elbow {of.Max(r => r.Elbow) * 1000:F2}, {of.Average(r => r.Elbow) * 1000:F2}, {of.Average(r => r.Travel) * 1000:F0} in all; {of.Sum(r => r.Over)} steps over; left {of.Max(r => r.Left) * 1000:F1}, mean {of.Average(r => r.Mean) * 1000:F2}; off {of.Max(r => r.Miss) * 1000:F2}");
+                Console.WriteLine($"{lines[l].Name,-17} turn {of.Max(r => r.Turn):F2} at most, {of.Average(r => r.Turn):F2} on average; elbow {of.Max(r => r.Elbow) * 1000:F2}, {of.Average(r => r.Elbow) * 1000:F2}, {of.Average(r => r.Travel) * 1000:F0} in all; {of.Sum(r => r.Over)}, {of.Sum(r => r.Over2)}, {of.Sum(r => r.Over10)} steps over; left {of.Max(r => r.Left) * 1000:F1}, mean {of.Average(r => r.Mean) * 1000:F2}; off {of.Max(r => r.Miss) * 1000:F2}, {of.Average(r => r.Off) * 1000:F2}");
         return true;
     }
 

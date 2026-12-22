@@ -5,7 +5,7 @@ answer: an aim out of reach is come as near to as the arm or leg goes. For a liv
 for whether an arm is really clear of it, use `ArmSolver` ([arm.md](arm.md)), which may refuse.
 
 They came from Instant Edit and Instant Pose on 2026-12-22, the maths unchanged: both plugins' old code and this give the
-same bits. **Until a plugin references this library it keeps its own copy**, so a fix in one goes into the other.
+same bits, but for a whole arm that touches a body, which goes round it another way since ([below](#a-whole-arm-round-a-body)). **Until a plugin references this library it keeps its own copy**, so a fix in one goes into the other.
 
 ## What is in it
 
@@ -26,6 +26,7 @@ same bits. **Until a plugin references this library it keeps its own copy**, so 
 | `BodySurface`, `ContactSurface`, `PosedSurface` | The posed triangles, with the nearest skin and the side a point is on; the same asked in the character's space; the same following a drag's back. | Instant Pose |
 | `HandContactDrag`, `PalmRig`, `ContactFit` | A dragged palm that settles on a body near it, fingers curled to it. | Instant Pose |
 | `HandDepth` | How deep a hand lies in a body, and whose. | Instant Pose |
+| `ReachWay` | The way round a body one drag's whole arm keeps to. | new |
 | `LimbBones` | The bones of an arm, a leg, or the head with the neck. | new |
 | `LimbClear` | Swings an elbow or knee out of a body, the hand or foot kept. | new |
 | `HandRig`, `HandShapes` | A hand's finger bones; the built-in shapes, and saved ones (`FingerPose.Turns`). | both, saved ones Instant Edit |
@@ -86,6 +87,7 @@ var contact = HandContactDrag.For(rig, "j_te_l", drag, ContactArm.Limb(rig, "j_t
 
 // Each frame; full once the mouse rests.
 var pose = contact.Apply(start, drag.MoveTo(start, aim, 0), aim, 0, full);
+drag.Keep();   // pose is the one shown
 ```
 
 - `ContactSkin` takes every triangle, not the reader's thinned surface. Race, size and hidden parts are already in it.
@@ -109,6 +111,27 @@ var pose = contact.Apply(start, drag.MoveTo(start, aim, 0), aim, 0, full);
 - `HandDepth` looks at the palm and at whole fingers. Both leave out a finger's base joint: the thumb's lies 10 to 15 mm in
   the skin under any palm that rests well.
 
+### A whole arm round a body
+
+An arm the reach leaves more than half a millimetre deeper than where the drag began is swung about the line from shoulder to hand, as little as
+brings it out: the hand stays on its aim, the elbow keeps its bend. Where no swing is enough the hand gives way, by as much as the arm would
+otherwise sink in: the arm leans, the elbow bends or straightens. A drag that touches nothing is the same to the bit as before.
+
+Often there are two ways round, one over and one under, that cost nearly the same. A `ReachWay`, one for each drag, keeps the arm on the one shown
+until another costs less than half:
+
+```csharp
+var way = new ReachWay();                                                                          // once per drag; ContactArm has its own
+ArmReachSolver.Solve(rig, local, model, arm, aim, 0, true, start, body, way: way);   // as often as needed
+way.Keep();                                                                                        // once a frame, for the pose shown
+```
+
+- Only `Keep` changes the way, so solves tried and thrown away in between don't matter. Without a `ReachWay` each solve stands alone and may go back and
+  forth where two ways cost the same.
+- **Going over is one step.** It is rare, but the arm can then turn by 30 degrees at once. A program that wants it soft has to ease it over a few frames
+  itself: compare the arm's turns with the last frame's.
+- The body is always asked by its triangles (`IArmObstacle.Exact`), also when `PosedSurface` was built with thinned points.
+
 ### Knees and elbows out of a body
 
 ```csharp
@@ -124,8 +147,8 @@ little as brings it out. The hand or foot keeps its place and turn, the elbow or
 range. The side it goes to is kept until the limb is clear by itself. When nothing clears it, it takes the turn it sinks
 least with, so a straight leg, or one at the end of its hip's range, may stay inside: look at `Last.After`.
 
-Ask it with `triangles: true`. Without, `PosedSurface` measures against thinned points, good to a few millimetres and quick
-enough for the thousand depths a whole arm asks a frame, but the depth goes in steps: knees jumped by up to 48 mm.
+Ask it with `triangles: true`. Without, `PosedSurface` measures against thinned points, good to a few millimetres, but the depth goes in steps: knees
+jumped by up to 48 mm.
 
 The skin a limb grows out of is no obstacle to its upper part: a leg's own hips, buttocks and belly, an arm's own shoulder. Half way down the upper
 bone they don't count at all, from the middle joint on wholly, rising smoothly between. Everything else, the other leg included, counts everywhere.
@@ -209,16 +232,38 @@ the others are open.
 The arm's points ask the winding number for their side too. On all 37, `armdrags` before and after: across the belly the largest turn a step is 27
 degrees on average before and 16 after, the elbow travels 1,940 mm and 1,604, steps over half a degree 6,957 and 6,351, while 0.2 mm more is left in the
 body; in at the hip 14,141 and 13,807 such steps; forward 3,834 and 3,900; back, up and across the chest the same. A solve takes about 30% longer
-(at most .7 ms on average).
+(at most .7 ms on average). All this was before the arm's way round a body was solved anew.
 
-`-- armdrags <folder> [name]` drags a hanging hand past the same bodies with the whole arm, in 0.05 mm steps. It still jumps:
-on 18 vanilla characters 18,500 of 504,000 steps turn a joint by more than 0.5 degrees, the worst by 133. Letting the arm's
-swing keep the best angle it tried, as `LimbClear` does (`steady` in `SwingOut`), was measured there and left off. It halves
-those steps (9,400) and the elbow travels a fifth less, but the largest step grew on 10 of the 108 drags (it shrank on 31),
-and where the poses differ more of them end over 1 mm deeper (60) than shallower (32). On the made body one step forward went
-from 3 to 20 degrees.
+`-- armdrags <folder> [name]` drags a hanging hand past the same bodies with the whole arm, in 0.05 mm steps, each step kept. On the 37, before and
+after 2026-12-22 (steps of 1,033,611; depth past the drag's start by the triangles; turns of any joint):
+
+| | largest turn in a step | over .5 / 2 / 10 degrees | elbow's way | depth left, most / mean | off the aim, mean | ms, mean / worst drag |
+|---|---|---|---|---|---|---|
+| forward | 133 -> 11 | 3,900 / 2,316 / 1,278 -> 58 / 12 / 4 | 737 -> 244 mm | 4.3 / .05 -> 1.3 / .09 mm | .39 -> .19 mm | .85 / 1.8 -> .77 / 2.6 |
+| across the belly | 76 -> 7 | 6,351 / 2,146 / 382 -> 14 / 6 / 0 | 1,604 -> 304 | 28.3 / .69 -> 1.9 / .19 | 1.86 -> 1.84 | .50 / 1.4 -> .33 / 1.1 |
+| back | 94 -> 2 | 9,068 / 4,096 / 1,068 -> 28 / 2 / 0 | 996 -> 120 | 4.1 / .26 -> 1.2 / .17 | .28 -> .07 | .70 / 1.6 -> .52 / 1.1 |
+| in at the hip | 142 -> 31 | 13,807 / 6,011 / 2,726 -> 499 / 26 / 10 | 4,428 -> 182 | 23.7 / 1.66 -> .5 / .08 | 6.87 -> 10.64 | .60 / 1.1 -> .70 / 2.0 |
+| up | 25 -> .1 | 1,676 / 218 / 8 -> 0 | 342 -> 171 | 0 | 0 | .03 / .1 -> .02 / .03 |
+| across the chest | 50 -> .1 | 2,043 / 609 / 122 -> 0 | 997 -> 282 | 15.7 / .05 -> 1.5 / .07 | .09 -> .04 | .08 / .5 -> .05 / .2 |
+| all | 142 -> 31 | 36,845 / 15,396 / 5,584 -> 599 / 46 / 14 | 1,517 -> 217 | 28.3 / .45 -> 1.9 / .10 | 1.58 -> 2.13 | .46 / 1.8 -> .40 / 2.6 |
+
+- Where the jumps came from: 21,477 from a free solve of the upper arm and elbow, which had no single best answer; 13,660 from the swing's search, which
+  stopped at a scan step of 2.5 degrees; the rest from thinned points and from going between the two. No drag of the 222 has more or larger ones now.
+- The hand is farther from its aim only where the old arm reached it through the body. On the 49,114 poses looked at where the old one stayed out it is nearer,
+  .93 mm off against 1.01. On the other 2,704 it is 10.6 off against 3.8, and .4 mm deep against 4.6: aims 12 to 14 cm inside the own hip.
+- 390 of 51,818 poses end more than 1 mm deeper than before, none more than 1.9 mm deep in all; 2,228 end shallower by as much.
+- Dragged the other way: 36,481 / 15,335 / 5,460 steps -> 775 / 125 / 24, the largest 142 -> 37 degrees, at most 27.2 -> 3.4 mm deep.
+  22 poses there are over 3 mm deeper than before.
+- Without a kept way: 1,089 / 252 / 58, the largest 37 degrees.
+- 17 clothed characters: 21,996 / 11,481 / 5,114 -> 338 / 70 / 11. The hand is farther off there on average, 4.2 mm against 2.9 (`reader-builds`)
+  and 4.8 against 2.8 (`reader-tops`), the arm .2 and .07 mm deep against 1.1 and .7. A solve takes .62 and .86 ms on average (.51 and .63 before), 4.9 on the
+  slowest drag (2.1).
+- What is left over .5 degrees is mostly the arm grazing the hip: on the Miqo'te rig the least swing that stays out, found by brute force, itself
+  moves by up to .74 degrees a step there. The steps over 10 are changes of way.
+
+The palms of `contact` use the whole arm too: 176 settle against 175, 711 fingers touch against 693, but 12 have a finger more than 15 mm in against 8. Two
+heavy ones (c0901 and c1501, on the other's chest) used to be out of reach and now settle with the index 55 to 58 mm in, which they name.
 
 Against Instant Pose e6d4c77 on the same model files: the same vertices and triangles on all 37, at rest within 0.01 mm,
 posed within 0.8 mm for 99% of the vertices (up to 3.8 mm), as weights are bytes here. Given one and the same surface,
-3,700 whole-arm drags came out the same, and 185 settled palms until whole fingers were lifted out. A whole-arm drag is
-touchy, though: a surface that differs by a thousandth of a millimetre can bring another pose.
+3,700 whole-arm drags came out the same, and 185 settled palms until whole fingers were lifted out. That was with the arm's old way round a body.

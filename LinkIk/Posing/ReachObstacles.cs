@@ -23,6 +23,9 @@ public interface IArmObstacle
     /// grows out of it is only <paramref name="root"/> thick. A body that doesn't tell that skin apart takes the whole thickness.
     /// </summary>
     float Depth(int part, Vector3 point, float radius, float root, ReadOnlySpan<MotionTransform> model) => Depth(part, point, radius, model);
+
+    /// <summary>The same body asked as exactly as it can be, its depth without steps, where this one answers for a quicker stand-in; else itself.</summary>
+    IArmObstacle Exact => this;
 }
 
 /// <summary>

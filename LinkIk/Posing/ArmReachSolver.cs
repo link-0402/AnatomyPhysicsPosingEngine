@@ -54,9 +54,9 @@ public sealed record ArmChain(int Hand, int Forearm, int Upper, int Clavicle, Im
 /// <item>Hard caps: each back bone and the clavicle turn at most their <see cref="Budget"/> from the drag's start, a smooth squash of the
 /// unknowns that no step can pass, and the result is clamped into every range.</item>
 /// <item>An arm the limb or the lean leaves inside the body is swung about the line from its shoulder to its hand as little as brings it out,
-/// the hand and the elbow's bend kept; one the swing can't bring out is solved again on its own (the upper arm's turn and the elbow's bend) to
-/// bring it out with the hand kept on its aim. The reach stages leave a contact the limb alone makes to that, never fighting it with the
-/// clavicle and the back.</item>
+/// the hand and the elbow's bend kept; for one the swing can't bring out the hand gives way (<see cref="ArmOut"/>). With an
+/// <see cref="ReachWay"/> a drag stays on its way round a body until another is clearly better. The reach stages leave a contact the limb
+/// alone makes to that, never fighting it with the clavicle and the back.</item>
 /// <item>The wrist keeps its turn from the drag's start, met halfway by the palm's facing as the plain drag had it, inside its range.</item>
 /// <item>With the head held, after the back moved, the head turns back to its facing at the drag's start, shared between the neck and the head
 /// as a neck shares it (<see cref="HeadShare"/>).</item>
@@ -73,8 +73,8 @@ public static class ArmReachSolver
     /// </summary>
     public const float Reached = .0002f;
 
-    /// <summary>How much deeper than at the drag's start the arm may sink into the body before the arm is solved again, in metres.</summary>
-    public const float Sinks = .001f;
+    /// <summary>How much deeper than at the drag's start the arm may sink into the body before it is brought out, in metres.</summary>
+    public const float Sinks = .0005f;
 
     /// <summary>
     /// Over how much of the miss the clavicle alone leaves (past <see cref="Reached"/>) the back's share grows to the whole, in metres, so the back
@@ -105,10 +105,6 @@ public static class ArmReachSolver
     // The residuals' weights: position per metre, posture per radian times the joint's stiffness, ranges per degree past, the body per
     // metre sunk.
     private const float PositionWeight = 1, PostureWeight = .005f, LimitWeight = .1f, BodyWeight = 3;
-
-    // How far past Sinks the arm's swing out of the body (Work.Swing) may leave it and still count as out, in metres (deeper, the arm's own
-    // solve, Work.Clear, runs).
-    private const float SwingLeft = .0002f;
 
     // How hard a back bone or the clavicle presses into its budget (Pressing): from this share of the budget turned the press grows to its
     // weight at the whole budget; past WallAt budgets in the unknowns (99.5% of it turned) a wall of WallWeight a budget holds them.
@@ -191,12 +187,15 @@ public static class ArmReachSolver
     /// (a hand on its own shoulder) keeps the limb's answer. With <paramref name="backGazed"/> (a body gaze turns the chest, aiming it again from
     /// the bones below each frame) the back's stage turns the chest alone, so the gaze's turn stays as it was and the hand lands as shown.
     /// <paramref name="most"/> is the last stage that may run: <see cref="ArmStage.Clavicle"/> keeps the back still (a hand settling on its own
-    /// torso, whose surface wouldn't lean with it). Returns the stage that settled the aim and the iterations the later stages ran.
+    /// torso, whose surface wouldn't lean with it). <paramref name="way"/>, one object for the whole drag, keeps the arm on its way round a body from
+    /// frame to frame; without it each solve stands alone. Returns the stage that settled the aim and the iterations the later stages ran.
     /// </summary>
     public static (ArmStage Stage, int Iterations) Solve(PoseRig skeleton, MotionTransform[] local, MotionTransform[] model, ArmChain arm,
         Vector3 aim, float bend, bool holdHead, ReadOnlySpan<MotionTransform> start, IArmObstacle? obstacle, bool backGazed = false,
-        ArmStage most = ArmStage.Back)
+        ArmStage most = ArmStage.Back, ReachWay? way = null)
     {
+        if (way != null)
+            way.Tried = null;
         if (!float.IsFinite(aim.X) || !float.IsFinite(aim.Y) || !float.IsFinite(aim.Z))
             return (ArmStage.Limb, 0);
         var headFacing = arm.Head >= 0 ? model[arm.Head].Rotation : Quaternion.Identity;
@@ -230,8 +229,8 @@ public static class ArmReachSolver
                 work.Reach(stage, local, model, share);
             }
         }
-        if (work.Sinking(model) > Sinks && !work.Swing(local, model, start))
-            work.Clear(local, model, start);
+        if (work.Sinking(model) > Sinks)
+            work.Out(local, model, start, way);
         Face(skeleton, local, model, arm.Hand, facing, start);
         if (arm.Helper >= 0 && local[arm.Hand].Rotation != start[arm.Hand].Rotation)
         {
@@ -394,9 +393,8 @@ public static class ArmReachSolver
         private readonly int parts;
         // Each of the small skeleton's bones in the skeleton; the root's local is its model transform.
         private readonly int[] bones;
-        // The locals where the drag began, the ones the stages build on, the ones the arm's solve builds on,
-        // and the ones being tried with their model space.
-        private readonly MotionTransform[] begun, basis, kept, locals, models, scratch;
+        // The locals where the drag began, which the stages build on, and the ones being tried with their model space.
+        private readonly MotionTransform[] basis, locals, models, scratch;
         private readonly PinChain limb;
         private readonly LimbRest rest;
         private readonly int upper, forearm, hand;
@@ -407,8 +405,6 @@ public static class ArmReachSolver
         // How deep each may sink in the reach stages: as at the start, or any depth where the limb alone sinks it deeper at the aim (Allow).
         private float[] leaning;
         private readonly float armRadius, clear;
-        // The arm where the drag began: its joints and the upper arm's turn, for the elbow's range.
-        private readonly (Vector3 Shoulder, Vector3 Elbow, Vector3 Wrist, Quaternion Turn) startArm;
         // A body gaze turns the chest: the back's stage turns the chest alone.
         private readonly bool backGazed;
 
@@ -427,7 +423,7 @@ public static class ArmReachSolver
             this.arm = arm;
             this.aim = aim;
             this.bend = bend;
-            this.obstacle = obstacle;
+            this.obstacle = obstacle = obstacle?.Exact;
             parts = obstacle?.Parts ?? 0;
             List<int> list = [skeleton.Bones[arm.Spine[0]].Parent, .. arm.Spine, arm.Clavicle, arm.Upper, arm.Forearm, arm.Hand];
             if (arm.Head >= 0)
@@ -441,12 +437,11 @@ public static class ArmReachSolver
             (upper, forearm, hand) = (Array.IndexOf(bones, arm.Upper), Array.IndexOf(bones, arm.Forearm), Array.IndexOf(bones, arm.Hand));
             limb = new PinChain(hand, PinChainShape.Limb, [upper, forearm], upper, forearm);
             rest = arm.Rest with { Frame = Array.IndexOf(bones, arm.Rest.Frame) };
-            begun = new MotionTransform[bones.Length];
-            begun[0] = startModel[bones[0]];
+            basis = new MotionTransform[bones.Length];
+            basis[0] = startModel[bones[0]];
             for (var i = 1; i < bones.Length; i++)
-                begun[i] = start[bones[i]];
-            basis = (MotionTransform[])begun.Clone();
-            (kept, locals, models) = (new MotionTransform[bones.Length], new MotionTransform[bones.Length], new MotionTransform[bones.Length]);
+                basis[i] = start[bones[i]];
+            (locals, models) = (new MotionTransform[bones.Length], new MotionTransform[bones.Length]);
             scratch = (MotionTransform[])startModel.Clone();
             List<Joint> reach = [];
             foreach (var bone in arm.Spine)
@@ -462,8 +457,6 @@ public static class ArmReachSolver
                 for (var p = 0; p < parts; p++)
                     allowed[s * parts + p] = Math.Max(0, obstacle!.Depth(p, Point(samples[s], startModel), armRadius, startModel));
             leaning = allowed;
-            startArm = (startModel[arm.Upper].Position, startModel[arm.Forearm].Position, startModel[arm.Hand].Position,
-                Quaternion.Normalize(startModel[arm.Upper].Rotation));
         }
 
         private Joint For(int bone, Vector3[] axes, ReadOnlySpan<MotionTransform> start)
@@ -480,7 +473,7 @@ public static class ArmReachSolver
         /// <summary>
         /// Leaves out of the reach stages each point along the arm and part of the body that the limb alone (<paramref name="model"/>, its solve
         /// at the aim) sinks deeper than at the drag's start: the clavicle and the back don't take the arm out of a contact of the limb's own,
-        /// which the arm's swing (<see cref="Swing"/>) then clears; the others they still keep no deeper than at the start. (They once did: a
+        /// which <see cref="Out"/> then clears; the others they still keep no deeper than at the start. (They once did: a
         /// hand hanging at the side dragged forward slides its forearm into the hip for ten centimetres, and the clavicle, the cheap joint against
         /// the body's weight, swung 13° in one 2.95 cm step to keep it out and gave it back as the forearm passed; with the contact let as deep as
         /// the limb's, the pair still settled 11° from where the clavicle alone ended for one 0.5 mm step. PosingTests holds both.)
@@ -540,7 +533,7 @@ public static class ArmReachSolver
             }
             // Only the pair follows the limb's lead: the clavicle alone keeps the limb's own soft reach, so it never runs to its budget alone.
             var leads = stage == ArmStage.Back && float.IsFinite(lead);
-            var solved = Minimise((double[])from.Clone(), damping, rows, (x, r) => Leaning(free, x, r, false, leads));
+            var solved = Minimise((double[])from.Clone(), damping, rows, (x, r) => Leaning(free, x, r, false, leads)).X;
             if (stage != ArmStage.Back)
                 clavicle = [.. solved];
             else if (share < 1)
@@ -584,108 +577,34 @@ public static class ArmReachSolver
             Forward();
             PinSolver.Reach(mini, locals, models, limb, aim, rest, 1, bend, leads ? settle : float.NaN);
             if (!leads)
-                return Finish(r, k, leaning);
+                return Finish(r, k);
             var toAim = aim - models[upper].Position;
             var away = toAim.Length();
             var gap = away - PinSolver.SoftDistance(away, lead + zone, zone);
-            return Finish(r, k, leaning, away > 1e-9f ? toAim * (-gap / away) : Vector3.Zero);
+            return Finish(r, k, away > 1e-9f ? toAim * (-gap / away) : Vector3.Zero);
         }
 
         /// <summary>
-        /// The arm swung whole about the line from its shoulder to its hand, the way the plain drag's Bend turns it, as little as brings it back
-        /// to <see cref="Sinks"/> deeper than it began, never past that mark (so the swing starts from none where the arm first sinks past it):
-        /// the hand stays exactly where it is and the elbow keeps its bend, so the swing follows the body's surface smoothly as the aim moves.
-        /// Tried both ways inside the upper arm's range (<see cref="SwingOut.Least"/>); left as it stands when no swing sinks it less. Whether it
-        /// brought the arm out. (The arm's own solve, <see cref="Clear"/>, once took this alone: with its turns nearly free against the body's weight it swung
-        /// a hanging arm's upper arm 40-80°, a different answer every 0.05 mm, to get its forearm past the hip.)
+        /// The arm alone brought back to <see cref="Sinks"/> deeper than it began (<see cref="ArmOut"/>), <paramref name="way"/> the way kept for the
+        /// drag: swung about the line from its shoulder to its hand, the hand and the elbow's bend kept, or, where no swing is enough, the hand giving way.
         /// </summary>
-        public bool Swing(MotionTransform[] local, MotionTransform[] model, ReadOnlySpan<MotionTransform> start)
+        public void Out(MotionTransform[] local, MotionTransform[] model, ReadOnlySpan<MotionTransform> start, ReachWay? way)
         {
-            var line = model[arm.Hand].Position - model[arm.Upper].Position;
-            if (line.Length() < 1e-6f)
-                return false;
-            new SwingOut(skeleton, local, model, arm.Upper, line, start[arm.Upper].Rotation).Least(cost =>
-            {
-                for (var s = 0; s < samples.Length; s++)
-                {
-                    var point = Point(samples[s], model);
-                    var fade = Fade(point);
-                    for (var p = 0; p < parts && fade > 0; p++)
-                    {
-                        var sunk = Math.Max(0, fade * (obstacle!.Depth(p, point, armRadius, model) - allowed[s * parts + p]) - Sinks);
-                        cost += sunk * sunk;
-                    }
-                }
-                return cost;
-            });
-            return Sinking(model) <= Sinks + SwingLeft;
-        }
-
-        /// <summary>
-        /// The arm alone, solved again from the pose as it stands to bring it out of the body: the upper arm's turn and the elbow's bend about
-        /// its hinge, the hand held on its aim, both kept in their ranges (taking in where the drag began and where they stand now).
-        /// </summary>
-        public void Clear(MotionTransform[] local, MotionTransform[] model, ReadOnlySpan<MotionTransform> start)
-        {
-            kept[0] = begun[0];
-            for (var i = 1; i < bones.Length; i++)
-                kept[i] = local[bones[i]];
-            var name = skeleton.Bones[arm.Upper].Name;
-            var upperRest = skeleton.Bones[arm.Upper].Reference.Rotation;
-            var (from, now) = (JointLimits.Angles(upperRest, start[arm.Upper].Rotation), JointLimits.Angles(upperRest, local[arm.Upper].Rotation));
-            var range = JointLimits.For(skeleton, arm.Upper) is { } l
-                ? new JointLimit(l.Twist.Taking(from.X).Taking(now.X), l.SwingY.Taking(from.Y).Taking(now.Y), l.SwingZ.Taking(from.Z).Taking(now.Z))
-                : (JointLimit?)null;
-            // The elbow's hinge: the bend the arm has (the rest pose's for a straight arm), in the forearm's own frame.
-            var (shoulder, elbow, wrist) = (model[arm.Upper].Position, model[arm.Forearm].Position, model[arm.Hand].Position);
-            var cross = Vector3.Cross(elbow - shoulder, wrist - elbow);
-            var axis = cross.Length() > 1e-4f * (elbow - shoulder).Length() * (wrist - elbow).Length() ? Vector3.Normalize(cross)
-                : arm.Rest.Normal != Vector3.Zero ? Vector3.Transform(arm.Rest.Normal, Quaternion.Normalize(model[arm.Upper].Rotation))
-                : Vector3.Transform(Vector3.UnitZ, Quaternion.Normalize(model[arm.Forearm].Rotation));
-            var hinge = Vector3.Normalize(Vector3.Transform(axis, Quaternion.Inverse(Quaternion.Normalize(model[arm.Forearm].Rotation))));
-            var bent = BendOf(elbow - shoulder, wrist - elbow, axis);
-            var startAxis = Vector3.Normalize(Vector3.Transform(axis, startArm.Turn * Quaternion.Inverse(Quaternion.Normalize(model[arm.Upper].Rotation))));
-            var startBend = BendOf(startArm.Elbow - startArm.Shoulder, startArm.Wrist - startArm.Elbow, startAxis);
-            var (lo, hi) = (Math.Min(0, Math.Min(bent, startBend)), Math.Max(PinSolver.MaxBend * Rad, Math.Max(bent, startBend)));
-            var (upperStiffness, elbowStiffness) = (Stiffness(name), Stiffness(skeleton.Bones[arm.Forearm].Name));
-            var (upperWeight, elbowWeight) = (PostureWeight * upperStiffness, PostureWeight * elbowStiffness);
-            var (upperTurn, elbowTurn) = (kept[upper].Rotation, kept[forearm].Rotation);
-
-            double Residuals(double[] x, double[] r, bool clamp)
-            {
-                Array.Copy(kept, locals, kept.Length);
-                var turn = new Vector3((float)x[0], (float)x[1], (float)x[2]);
-                var rotation = Quaternion.Normalize(upperTurn * Exp(turn));
-                if (clamp && range is { } edge && JointLimits.Angles(upperRest, rotation) is var angles && JointLimits.Excess(edge, angles, from) > Inside)
-                    rotation = JointLimits.FromAngles(upperRest, JointLimits.Clamp(edge, angles, from));
-                var bend = bent + (float)x[3];
-                if (clamp)
-                    bend = Math.Clamp(bend, lo, hi);
-                locals[upper] = locals[upper] with { Rotation = rotation };
-                locals[forearm] = locals[forearm] with { Rotation = Quaternion.Normalize(elbowTurn * Quaternion.CreateFromAxisAngle(hinge, bend - bent)) };
-                var k = 3;
-                var posture = turn * upperWeight;
-                (r[k++], r[k++], r[k++]) = (posture.X, posture.Y, posture.Z);
-                r[k++] = (bend - bent) * elbowWeight;
-                r[k++] = range is { } limit ? JointLimits.Excess(limit, JointLimits.Angles(upperRest, rotation), from) * LimitWeight : 0;
-                r[k++] = (bend < lo ? lo - bend : bend > hi ? bend - hi : 0) / Rad * LimitWeight;
-                Forward();
-                return Finish(r, k, allowed);
-            }
-
-            var rows = 9 + samples.Length * parts;
-            double[] damping = [.. Enumerable.Repeat(upperStiffness * upperStiffness + 1e-4, 3), elbowStiffness * elbowStiffness + 1e-4];
-            var solved = Minimise(new double[4], damping, rows, (x, r) => Residuals(x, r, false));
-            Residuals(solved, new double[rows], true);
-            Write(local, model);
+            if (Vector3.Distance(model[arm.Hand].Position, model[arm.Upper].Position) < 1e-6f)
+                return;
+            var (upperTurn, foreTurn) = (Quaternion.Normalize(model[arm.Upper].Rotation), Quaternion.Normalize(model[arm.Forearm].Rotation));
+            var (byUpper, byFore) = new ArmOut(skeleton, arm, local, model, start[arm.Upper].Rotation, obstacle!, samples, allowed, armRadius, clear, Sinks, aim)
+                .Find(way, Minimise);
+            PinSolver.HoldTurn(skeleton, local, model, arm.Upper, Quaternion.Normalize(byUpper * upperTurn));
+            PinSolver.HoldTurn(skeleton, local, model, arm.Forearm, Quaternion.Normalize(byFore * foreTurn));
         }
 
         /// <summary>
         /// The position and body residuals of the pose in <see cref="locals"/> and <see cref="models"/>, from row <paramref name="k"/> on, the
-        /// hand's miss <paramref name="weighed"/> when given, each point let sink as deep into each part as <paramref name="limits"/> has it; the
+        /// hand's miss <paramref name="weighed"/> when given, each point let sink as deep into each part as <see cref="leaning"/> has it; the
         /// sum of squares of all.
         /// </summary>
-        private double Finish(double[] r, int k, float[] limits, Vector3? weighed = null)
+        private double Finish(double[] r, int k, Vector3? weighed = null)
         {
             for (var i = 1; i < bones.Length; i++)
                 scratch[bones[i]] = models[i];
@@ -696,7 +615,7 @@ public static class ArmReachSolver
                 var point = Point(samples[s], scratch);
                 var fade = Fade(point);
                 for (var p = 0; p < parts; p++)
-                    r[k++] = fade > 0 ? fade * Math.Max(0, obstacle!.Depth(p, point, armRadius, scratch) - limits[s * parts + p]) * BodyWeight : 0;
+                    r[k++] = fade > 0 ? fade * Math.Max(0, obstacle!.Depth(p, point, armRadius, scratch) - leaning[s * parts + p]) * BodyWeight : 0;
             }
             var cost = 0d;
             for (var i = 0; i < k; i++)
@@ -706,9 +625,9 @@ public static class ArmReachSolver
 
         /// <summary>
         /// Levenberg-Marquardt from <paramref name="x"/>: forward-difference Jacobians, the damping <paramref name="damping"/> times an adaptive
-        /// factor, and only steps that lower the cost taken. Returns the unknowns it ends at.
+        /// factor, and only steps that lower the cost taken. Returns the unknowns it ends at and their cost.
         /// </summary>
-        private double[] Minimise(double[] x, double[] damping, int rows, Func<double[], double[], double> residuals)
+        private (double[] X, double Cost) Minimise(double[] x, double[] damping, int rows, Func<double[], double[], double> residuals)
         {
             var n = x.Length;
             var (jacobian, normal, system) = (new double[rows * n], new double[n * n], new double[n * n]);
@@ -771,7 +690,7 @@ public static class ArmReachSolver
                 if (!taken || largest < 1e-6 || drop < 1e-14 + 1e-9 * cost)
                     break;
             }
-            return x;
+            return (x, cost);
         }
 
         /// <summary>Writes the small skeleton's turns that changed into <paramref name="local"/> and refreshes <paramref name="model"/> from the highest one down.</summary>
@@ -813,10 +732,6 @@ public static class ArmReachSolver
         /// <summary>How much the body counts at <paramref name="point"/>: none at the aim, which may well lie on or in the body, all of it from a torso's width away.</summary>
         private float Fade(Vector3 point) => MotionMath.SmoothStep(Math.Clamp(Vector3.Distance(point, aim) / clear, 0, 1));
     }
-
-    /// <summary>The bend from straight of a limb whose upper and lower bones run along <paramref name="upper"/> and <paramref name="lower"/>, about <paramref name="axis"/>, in radians.</summary>
-    private static float BendOf(Vector3 upper, Vector3 lower, Vector3 axis) =>
-        MathF.Atan2(Vector3.Dot(Vector3.Cross(upper, lower), axis), Vector3.Dot(upper, lower));
 
     /// <summary><paramref name="vector"/> (a rotation vector) shortened smoothly so it never reaches <paramref name="budget"/> radians: about itself while small.</summary>
     private static Vector3 Squash(Vector3 vector, float budget)

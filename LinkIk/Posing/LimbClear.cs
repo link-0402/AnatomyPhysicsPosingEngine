@@ -20,7 +20,7 @@ public readonly record struct LimbClearing(float Angle, float Before, float Afte
 public sealed class LimbClear
 {
     /// <summary>How much deeper than at the drag's start the limb may sink before it is swung, in metres.</summary>
-    public const float Sinks = ArmReachSolver.Sinks;
+    public const float Sinks = .001f;
 
     // From this many degrees on a swing's side is kept.
     private const float SideFrom = 1;
@@ -123,7 +123,7 @@ public sealed class LimbClear
                 for (var p = 0; p < body.Parts; p++)
                     cost += MathF.Max(0, Deeper(s, p, model) - Sinks) is var sunk ? sunk * sunk : 0;
             return cost;
-        }, side, steady: true, most);
+        }, side, most);
         if (angle == 0)
             return solved;
         if (MathF.Abs(angle) >= SideFrom * Rad)

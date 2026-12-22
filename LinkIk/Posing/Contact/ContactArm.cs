@@ -15,7 +15,7 @@ public interface IContactArm
     MotionTransform[] MoveTo(MotionTransform[] pose, Vector3 aim, float bend);
 }
 
-/// <summary>A hand's drag by the library's own solvers: its limb alone, or its whole arm.</summary>
+/// <summary>A hand's drag by the library's own solvers: its limb alone, or its whole arm. One object per drag, for the way round a body it keeps (<see cref="Keep"/>).</summary>
 public sealed class ContactArm : IContactArm
 {
     // A bone turned less than this (its turn's squared vector part) kept its pose: float noise.
@@ -26,6 +26,7 @@ public sealed class ContactArm : IContactArm
     private readonly LimbRest rest;
     private readonly ArmChain? arm;
     private readonly bool holdHead;
+    private readonly ReachWay way = new();
 
     private ContactArm(PoseRig skeleton, PinChain limb, LimbRest rest, ArmChain? arm, bool holdHead) =>
         (this.skeleton, this.limb, this.rest, this.arm, this.holdHead) = (skeleton, limb, rest, arm, holdHead);
@@ -46,6 +47,12 @@ public sealed class ContactArm : IContactArm
     /// <summary>Where the last whole-arm solve settled its aim.</summary>
     public ArmStage Stage { get; private set; }
 
+    /// <summary>
+    /// The last <see cref="MoveTo"/> is the pose shown: a whole arm stays on its way round a body from there (<see cref="ReachWay"/>). Once a frame, after
+    /// <see cref="HandContactDrag"/> too, which moves the arm last to the pose it gives.
+    /// </summary>
+    public void Keep() => way.Keep();
+
     public MotionTransform[] MoveTo(MotionTransform[] pose, Vector3 aim, float bend)
     {
         var start = MotionMath.LocalSpace(skeleton, pose);
@@ -53,7 +60,7 @@ public sealed class ContactArm : IContactArm
         if (arm == null)
             PinSolver.Reach(skeleton, local, model, limb, aim, rest, 1, bend);
         else
-            (Stage, _) = ArmReachSolver.Solve(skeleton, local, model, arm, aim, bend, holdHead, start, Obstacle ?? arm.Body, most: ArmCap);
+            (Stage, _) = ArmReachSolver.Solve(skeleton, local, model, arm, aim, bend, holdHead, start, Obstacle ?? arm.Body, most: ArmCap, way: way);
         // Every bone the solve left alone keeps the pose's own value.
         var target = (MotionTransform[])pose.Clone();
         var replaced = new bool[pose.Length];
