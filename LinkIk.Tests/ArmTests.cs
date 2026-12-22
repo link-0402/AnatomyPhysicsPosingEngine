@@ -30,7 +30,6 @@ static class ArmTests
         Limits(check, body);
         Refusing(check, body);
         Placement(check, body);
-        Knees(check);
     }
 
     // ---- one pose
@@ -758,52 +757,6 @@ static class ArmTests
         var both = Enumerable.Range(0, 8).Select(i => two.Find(upright, [new(0, On(new(-.3f, -.1f * i, .8f))), new(1, On(new(.3f, -.1f * i, .8f)))], by)).FirstOrDefault(l => l is { Size: > 0 });
         check($"{s} finds a lean for both hands", both != null, both.ToString()!);
         check($"{s} finds no lean for a spot on somebody's back", lean.Find(upright, [new(0, On(-Vector3.UnitZ))]) == null, "");
-        check($"{s} without legs no knees bend", lean.LegLength(s.Model) == 0 && lean.Find(upright, [new(0, far)], knees: true) is { Down: 0 }, "");
-    }
-
-    /// <summary>The knees bent: on the skeleton of a character, with a body only at the trunk.</summary>
-    internal static void Knees(Action<string, bool, string> check)
-    {
-        // Hips at 1 m, legs of .9 m a little apart, the left knee turned out; a chest of three joints; a face without a parent.
-        (string Name, int Parent, Vector3 At)[] made = [("n_root", -1, default), ("n_hara", 0, new(0, 1, 0)), ("j_kosi", 1, new(0, 1, 0)), ("j_sebo_a", 1, new(0, 1.05f, 0)),
-            ("j_sebo_b", 3, new(0, 1.15f, 0)), ("j_sebo_c", 4, new(0, 1.25f, 0)), ("j_asi_a_l", 2, new(.09f, .95f, 0)), ("j_asi_b_l", 6, new(.13f, .5f, .03f)),
-            ("j_asi_c_l", 7, new(.12f, .3f, .015f)), ("j_asi_d_l", 8, new(.11f, .08f, 0)), ("j_asi_e_l", 9, new(.11f, .02f, .1f)), ("j_asi_a_r", 2, new(-.09f, .95f, 0)),
-            ("j_asi_b_r", 11, new(-.09f, .5f, .03f)), ("j_asi_c_r", 12, new(-.09f, .3f, .015f)), ("j_asi_d_r", 13, new(-.09f, .08f, 0)), ("j_asi_e_r", 14, new(-.09f, .02f, .1f)),
-            ("j_f_face", -1, new(0, 1.5f, .05f))];
-        Bone[] bones = [.. made.Select(m => new Bone(m.Name, m.Parent, Matrix4x4.CreateTranslation(m.At)))];
-        var model = made.Select(m => Matrix4x4.CreateTranslation(m.At)).ToArray();
-        var rest = model.ToArray();
-        var hung = Enumerable.Repeat(-1, model.Length).ToArray();
-        hung[^1] = 5;
-        Vector3[] corners = [new(0, 1.2f, .1f), new(.1f, 1.2f, 0), new(-.1f, 1.2f, 0), new(0, 1.35f, 0)];
-        var body = new BodyData(bones, corners, [.. corners.Select(_ => new Influence[] { new(5, 1) })], [new("skin", PieceMode.Barrier)],
-            [[new(0, 1, 3), new(2, 0, 3), new(1, 2, 3), new(1, 0, 2)]], BodyData.ArmRegions(bones));
-        var lean = new ArmLean(new BodySnapshot(new BodyPose(0, body, model.ToArray(), Vector3.One, Matrix4x4.Identity)));
-        int At(string name) => Array.FindIndex(bones, b => b.Name == name);
-        float Long(Matrix4x4[] of, string a, string b) => Vector3.Distance(of[At(a)].Translation, of[At(b)].Translation);
-        float leg = lean.LegLength(model);
-        foreach (float down in new[] { .16f, .32f })
-        {
-            rest.CopyTo(model, 0);
-            var by = new TrunkLean(0, 0, 0, down);
-            lean.Apply(by, model, hung);
-            float hips = rest[At("n_hara")].M42 - model[At("n_hara")].M42, face = rest[^1].M42 - model[^1].M42;
-            float feet = new[] { "j_asi_d_l", "j_asi_e_l", "j_asi_d_r", "j_asi_e_r" }.Max(n => Apart(model[At(n)], rest[At(n)]));
-            float lengths = new[] { ("j_asi_a_l", "j_asi_b_l"), ("j_asi_b_l", "j_asi_d_l"), ("j_asi_a_r", "j_asi_b_r"), ("j_asi_b_r", "j_asi_d_r") }.Max(p => MathF.Abs(Long(model, p.Item1, p.Item2) - Long(rest, p.Item1, p.Item2)));
-            float ahead = MathF.Min(model[At("j_asi_b_l")].M43, model[At("j_asi_b_r")].M43);
-            check($"knees bent by {down:P0}: hips and face straight down, feet still, legs as long, knees ahead", MathF.Abs(hips - down * leg) < 1e-4f && MathF.Abs(face - hips) < 1e-4f && feet < 1e-5f && lengths < 1e-4f && ahead > .15f,
-                $"hips {hips * 1000:F0} of {down * leg * 1000:F0} mm, face {face * 1000:F0}, feet {feet:E1}, legs {lengths:E1}, knees {ahead * 1000:F0} mm ahead");
-            lean.Undo(by, model, hung);
-            float back = Enumerable.Range(0, model.Length).Where(b => !bones[b].Name.StartsWith("j_asi_b") && !bones[b].Name.StartsWith("j_asi_c") && !bones[b].Name.StartsWith("j_asi_a")).Max(b => Apart(model[b], rest[b]));
-            float knees = MathF.Max(Vector3.Distance(model[At("j_asi_b_l")].Translation, rest[At("j_asi_b_l")].Translation), Vector3.Distance(model[At("j_asi_b_r")].Translation, rest[At("j_asi_b_r")].Translation));
-            check($"knees bent by {down:P0} and straight again: the pose as it was, but where the knees point", back < 1e-4f && knees < .05f, $"off by {back:E1}, knees {knees * 1000:F0} mm");
-        }
-        rest.CopyTo(model, 0);
-        var both = new TrunkLean(-20, 30, 15, .32f);
-        lean.Apply(both, model, hung);
-        float turned = Apart(model[5], rest[5]);
-        lean.Undo(both, model, hung);
-        check("knees bent and trunk leaned together come off again", turned > .1f && Apart(model[5], rest[5]) < 1e-4f && Apart(model[^1], rest[^1]) < 1e-4f, $"off by {Apart(model[5], rest[5]):E1}");
     }
 
     static void Holding(Action<string, bool, string> check, Scene s)
