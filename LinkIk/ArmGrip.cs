@@ -32,6 +32,8 @@ public sealed partial class ArmSolver {
     }
 
     float fingerError;
+    // What a finger lying so could still press in, and of all five the least: of the hand just tested, and as held.
+    float bendRoom, handFingers, fingerRoom;
 
     // The bends that were tested last, before the fingers closed on from them. A finger that closed into what was free before met one of
     // the places where the body's answer jumps: it goes back there and stays, until the hand has moved.
@@ -55,7 +57,8 @@ public sealed partial class ArmSolver {
             var (first, second) = FingerGaps(frame, finger, bend, wrist, hand, body, own);
             float least = MathF.Min(first, second);
             if (!float.IsFinite(least)) return false;
-            bool may = least - fingerError + HandPress >= 0;
+            bendRoom = least - fingerError + HandPress;
+            bool may = bendRoom >= 0;
             if (least < -Deep && round < 6 && !(may && most > 0)) {
                 var before = bend;
                 if (round == 0 && most > 0 && bend != sound[finger]) {
@@ -81,7 +84,8 @@ public sealed partial class ArmSolver {
                 else bend.X = MathF.Max(open, bend.X - MathF.Min((-least - Deep * .9f) / all / ArmRig.Degree, most));
                 // Not when that way is no way out: something may lie behind it.
                 (first, second) = FingerGaps(frame, finger, bend, wrist, hand, body, own);
-                if (!(MathF.Min(first, second) >= least)) bend = before;
+                if (MathF.Min(first, second) >= least) bendRoom = MathF.Min(first, second) - fingerError + HandPress;
+                else bend = before;
                 return true;
             }
             if (!(second > 0) || (handShut >> finger & 1) != 0) return true;
@@ -90,7 +94,10 @@ public sealed partial class ArmSolver {
             Close(ref bend, first, second, all, past, limit, most);
             if (bend == tested) return true;
             (first, second) = FingerGaps(frame, finger, bend, wrist, hand, body, own);
-            if (MathF.Min(first, second) >= -Deep) return true;
+            if (MathF.Min(first, second) >= -Deep) {
+                bendRoom = MathF.Min(first, second) - fingerError + HandPress;
+                return true;
+            }
             bend = tested;
             handShut |= 1 << finger;
             return true;

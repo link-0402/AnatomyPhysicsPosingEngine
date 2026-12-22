@@ -34,7 +34,7 @@ public sealed partial class ArmSolver {
     // While held the arm gives way below the reserve and goes toward comfort only down to this. Between the two it
     // stays, or it would go back and forth on a body that breathes. Likewise the hand, which comes down from the
     // second to the first.
-    const float Ease = .006f, HandEase = .003f, HandLoose = .005f;
+    const float Ease = .006f, HandEase = .003f, HandLoose = .005f, FingerEase = .002f;
     const int RepairMost = 200;  // body queries spent on keeping a hold before it lets go
     // Metres a limb may press into the body, the way flesh gives. The game's own idle arms go 15 to 34 mm in.
     internal const float HandPress = .005f, WristPress = .006f, ForePress = .006f, UpperPress = .01f;
@@ -281,7 +281,7 @@ public sealed partial class ArmSolver {
         if ((handShut & ~shut) != 0) shutAt = pose.WristAt;
         shut = Vector3.Distance(pose.WristAt, shutAt) > Elsewhere ? 0 : handShut;
         Pose = pose.With(grip);
-        (armRoom, palmRoom, Room) = (room, handRoom, MathF.Min(tight, handRoom));
+        (armRoom, palmRoom, fingerRoom, Room) = (room, handRoom, handFingers, MathF.Min(tight, handRoom));
     }
 
     // What is comfortable: the elbow where clips have it, a straight wrist, the hand and collarbone as meant.
@@ -319,18 +319,21 @@ public sealed partial class ArmSolver {
         if (wait > 0) wait--;
         else {
             var step = Step(frame, seat, most, s, seconds);
-            if (step != s) {
+            if (step != s) wait = 2;
+            while (step != s) {
                 var tried = ArmPose.Build(rig, frame, seat, step);
-                if (Near(before, tried) && Allowed(tried)) {
-                    float need = MathF.Min(Ease, armRoom + 2e-4f);
-                    bool same = (step.Turn, step.Lift, step.Pitch, step.Rock) == (s.Turn, s.Lift, s.Pitch, s.Rock);
-                    float there = Judge(frame, seat, tried, body, own, need, same ? 0 : MathF.Min(HandEase, palmRoom));
-                    if (there >= need) {
-                        Accept(tried, there);
-                        return ArmState.Held;
-                    }
+                if (!Near(before, tried) || !Allowed(tried)) break;
+                float need = MathF.Min(Ease, armRoom + 2e-4f);
+                bool same = (step.Turn, step.Lift, step.Pitch, step.Rock) == (s.Turn, s.Lift, s.Pitch, s.Rock);
+                float there = Judge(frame, seat, tried, body, own, need, same ? 0 : MathF.Min(HandEase, palmRoom));
+                if (there < need) break;
+                if (same || handFingers >= MathF.Min(FingerEase, fingerRoom)) {
+                    wait = 0;
+                    Accept(tried, there);
+                    return ArmState.Held;
                 }
-                wait = 2;
+                // It would take a finger to where it has no room left. The arm alone may still go.
+                step = s with { Swing = step.Swing, Raise = step.Raise, Forward = step.Forward };
             }
             // Blocked this way, or nothing to do this way: another choice alone may still go.
             variant = (variant + 1) % Variants;
@@ -500,8 +503,10 @@ public sealed partial class ArmSolver {
         }
         if (room >= 0 && room < need) return room;
         (handGrip, handSound, handShut) = (grip, sound, shut);
+        handFingers = float.PositiveInfinity;
         for (int i = 0; i < ArmRig.Fingers && room >= 0; i++)
-            if (!Bend(frame, i, ref handGrip[i], closing, wrist, hand, body, own)) room = float.NegativeInfinity;
+            if (Bend(frame, i, ref handGrip[i], closing, wrist, hand, body, own)) handFingers = MathF.Min(handFingers, bendRoom);
+            else room = float.NegativeInfinity;
         (handOf, handRoom) = ((s.Turn, s.Lift, s.Pitch, s.Rock), room);
         return room;
     }
