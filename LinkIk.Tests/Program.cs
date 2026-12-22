@@ -117,7 +117,7 @@ if (args.Length >= 2 && args[0] == "pair")
 if (args.Length >= 2 && args[0] == "armcost")
     return ArmCostBench.Table(args[1]) ? 0 : 1;
 if (args.Length >= 2 && args[0] == "lean")
-    return LeanBench.Table(args[1], args.Length > 2 ? args[2] : "", args.Length > 3 ? args[3] : "") ? 0 : 1;
+    return LeanBench.Table(args[1], args.Length > 2 ? args[2] : "", args.Length > 3 ? args[3] : "", args.Contains("knees")) ? 0 : 1;
 if (args.Length >= 3 && args[0] == "pairoutfits")
     return PairBench.OutfitTable(args[1], args[2], args.Length > 3 ? args[3] : "") ? 0 : 1;
 if (args.Length >= 2 && args[0] == "gripoutfits")

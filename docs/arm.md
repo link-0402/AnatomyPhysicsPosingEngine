@@ -186,6 +186,18 @@ none. That is why it runs on a worker.
 Leaning forward alone does not help: from 10 degrees on the chests meet, and the shoulder is no better placed. What helps is mostly to turn the
 reaching shoulder forward, by 15 to 45 degrees.
 
+With `knees: true` the knees may bend as well, for a spot no lean reaches:
+
+```csharp
+if (lean.Find(poses, asks, now, hung, stop, knees: true) is { Down: > 0 } low) { } // hips down by low.Down * lean.LegLength(model)
+```
+
+`TrunkLean.Down` is how far the hips go straight down, as a share of the leg's length. The feet stay where they are and the knees go
+forward; `Apply` and `Undo` pose the legs too. It tries 16 and 32 %, with each lean that does not go forward, after the leans alone: the whole leg
+counts as 270 degrees of lean. Further down the shins would tip over 50 degrees. The legs may not get deeper into the others than they
+stand, or 1 cm. A skeleton without hips or legs only leans. A plugin with a squat of its own poses the legs itself and takes `Turn` for the spine,
+as Slappy does. Looking for it takes longer: on a busy computer 0.2 to 1.5 s at the median to find one, and up to 9 s to know there is none.
+
 ## An arm told to another machine
 
 Somebody else's screen needs neither the search nor the mesh to show the arm that was found:
@@ -241,7 +253,7 @@ dotnet run --project LinkIk.Tests -c Release -- slide <recording> [frame] [right
 dotnet run --project LinkIk.Tests -c Release -- slideoutfits <folder> [names]
 dotnet run --project LinkIk.Tests -c Release -- pair <recording> [frame] [right|left] [front|back|beside]
 dotnet run --project LinkIk.Tests -c Release -- pairoutfits <recording> <folder> [names]
-dotnet run --project LinkIk.Tests -c Release -- lean <recording> [cm] [right|left]
+dotnet run --project LinkIk.Tests -c Release -- lean <recording> [cm] [right|left] [knees]
 dotnet run --project LinkIk.Tests -c Release -- armcost <recording>
 ```
 
@@ -264,7 +276,7 @@ solver alone at the same spot. It clicks all over the body, and leaves hands at 
 both bodies move. `pairoutfits` does it with a clothed one.
 
 `lean` clicks on the front of a second body 35, 45, 55 and 65 cm ahead, chest to hip, looks for a lean where no arm holds, and then leans and
-takes hold while both bodies move.
+takes hold while both bodies move. With `knees` they may bend.
 
 On the recording (both arms) and 16 bodies:
 
@@ -297,16 +309,15 @@ On a second body, the recorded one from three sides (both arms) and 12 clothed o
 
 Leaning, the recorded body before itself, 295 spots 5 cm apart on its front, both arms:
 
-| Distance | Spots | Held upright | More with a lean |
-| --- | --- | --- | --- |
-| 35 cm | 69 | 30 | 2 |
-| 45 cm | 71 | 36 | 9 |
-| 55 cm | 75 | 35 | 25 |
-| 65 cm | 80 | 20 | 45 |
+| Distance | Spots | Held upright | More with a lean | More with a lean or bent knees |
+| --- | --- | --- | --- | --- |
+| 35 cm | 69 | 30 | 2 | 2 |
+| 40 cm | 75 | 32 | 4 | 9 |
+| 45 cm | 71 | 36 | 9 | 25 |
+| 55 cm | 75 | 35 | 25 | 32 |
+| 65 cm | 80 | 20 | 45 | 51 |
 
 - Of the 81 with a lean 78 are held once it has leaned and both bodies move. 7 of them let go within 7 seconds.
 - One of 309 arms looked at was more than 2 mm deeper in a body than allowed.
-- At 35 and 45 cm the hip and the waist on the arm's own side stay out of reach for any lean: the shoulder is too high above them. With the
-
-
-  body 10 to 30 cm lower (bent knees) as well, 27 to 33 of 37 (right) and 26 to 32 of 34 (left) at 45 cm are held or within 5 cm of one that is.
+- With bent knees 119 spots more are found, 117 of them held once both bodies move and 10 let go within 7 seconds. No leg and no more arms in a body.
+- At 35 cm knees win nothing: most squats leave the arm's joints no way, and in the rest the knees meet the other's legs.
