@@ -397,9 +397,9 @@ public sealed class HandContactDrag
         }
         var rested = Rest(surface, search, best, contact, full);
         if (rested.Inside != null && OtherBudget > 0)
-            foreach (var (other, on) in search.Others(best, contact, palm))
+            foreach (var other in search.Others(best, contact, palm))
             {
-                if (Rest(surface, search, other, on, full) is { Reached: true } next && (next.Inside?.Depth ?? 0) < (rested.Inside?.Depth ?? 0))
+                if (Rest(surface, search, other.By, other.On, full) is { Reached: true } next && (next.Inside?.Depth ?? 0) < (rested.Inside?.Depth ?? 0))
                     rested = next;
                 if (rested.Inside == null)
                     break;
@@ -698,6 +698,14 @@ public sealed class HandContactDrag
     private sealed record Candidate(Quaternion Rotation, Vector3 Centre, Vector3 Aim, IContactArm Solver, MotionTransform[] Target, float Miss, bool Reached,
         float Score, float Turn, float Tilt, ArmStage Cap);
 
+    /// <summary>A placement and the spot it is on. A class, as lists and sorts of structs are compiled when first used, 25 ms in the first release that needs them.</summary>
+    private sealed class Other(Candidate by, ContactSpot on)
+    {
+        public Candidate By => by;
+        public ContactSpot On => on;
+        public float Inside { get; set; }
+    }
+
     /// <summary>
     /// One <see cref="Apply"/>'s placements: the pose and its locals where the drag began, the plain drag's pose, the drag's settings, and the
     /// clock the full solve's budget runs on.
@@ -785,29 +793,44 @@ public sealed class HandContactDrag
         /// First those where the fingers, held as they are, lie least past <see cref="TipInside"/> in a body, then by score; no more of them once the
         /// search, the lift and this have used their budgets together.
         /// </summary>
-        public IEnumerable<(Candidate By, ContactSpot On)> Others(Candidate best, ContactSpot spot, Vector3 palm)
+        public IEnumerable<Other> Others(Candidate best, ContactSpot spot, Vector3 palm)
         {
             bool Late() => watch.Elapsed.TotalMilliseconds >= owner.FullBudget + owner.LiftBudget + owner.OtherBudget;
             if (Late())
                 yield break;
             var (across, snap) = (Vector3.Normalize(Vector3.Cross(spot.Normal, MathF.Abs(spot.Normal.X) < .9f ? Vector3.UnitX : Vector3.UnitY)), surface.Model(SnapRadius));
-            var others = ranked.Where(other => (other.Turn, other.Tilt) != (best.Turn, best.Tilt)).Select(other => (By: other, On: spot)).ToList();
+            var others = new List<Other>();
+            foreach (var other in ranked)
+                if ((other.Turn, other.Tilt) != (best.Turn, best.Tilt))
+                    others.Add(new Other(other, spot));
             for (var k = 0; k < 16 && owner.Placed == null; k++)
             {
                 var way = Vector3.Transform(across, Quaternion.CreateFromAxisAngle(spot.Normal, k * 45 * Rad));
                 if (surface.Closest(spot.Point + way * surface.Model(k < 8 ? .015f : .03f), snap) is { } next && next.Actor == spot.Actor && Vector3.Distance(next.Point, palm) <= snap)
-                    others.Add((Place(owner.limb ?? owner.drag, next, best.Turn, best.Tilt, best.Cap), next));
+                    others.Add(new Other(Place(owner.limb ?? owner.drag, next, best.Turn, best.Tilt, best.Cap), next));
             }
             var back = Quaternion.Inverse(Quaternion.Normalize(plain[Palm.Hand].Rotation));
             Vector3[] tips = [.. Palm.Fingers.Chains.SelectMany(chain => PalmRig.Points(chain, plain)).Select(point => Vector3.Transform(point - plain[Palm.Hand].Position, back))];
-            float Inside(Candidate other) =>
-                tips.Max(tip => MathF.Max(0, -surface.Signed(other.Centre + Vector3.Transform(tip - Palm.Centre, other.Rotation), surface.Model(HandDepth.Reach), out _, noHair: true) - surface.Model(TipInside)));
-            foreach (var (other, on) in others.OrderBy(other => Inside(other.By)).ThenBy(other => other.By.Score))
+            // Those the budget leaves unread come last.
+            float Inside(Candidate other)
+            {
+                var deepest = surface.Model(TipInside);
+                foreach (var tip in tips)
+                    if (Late())
+                        return float.MaxValue;
+                    else
+                        deepest = MathF.Max(deepest, -surface.Signed(other.Centre + Vector3.Transform(tip - Palm.Centre, other.Rotation), surface.Model(HandDepth.Reach), out _, noHair: true));
+                return deepest;
+            }
+            foreach (var other in others)
+                other.Inside = Inside(other.By);
+            others.Sort((a, b) => a.Inside.CompareTo(b.Inside) is var order and not 0 ? order : a.By.Score.CompareTo(b.By.Score));
+            foreach (var other in others)
             {
                 if (Late())
                     yield break;
-                if (Place(owner.drag, on, other.Turn, other.Tilt, best.Cap) is { Reached: true } solved)
-                    yield return (solved, on);
+                if (Place(owner.drag, other.On, other.By.Turn, other.By.Tilt, best.Cap) is { Reached: true } solved)
+                    yield return new Other(solved, other.On);
             }
         }
 

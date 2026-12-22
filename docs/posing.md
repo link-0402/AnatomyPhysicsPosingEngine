@@ -107,6 +107,7 @@ drag.Keep();   // pose is the one shown
   side changes. A layer under cloth is left out, as it is still inside there. A palm still settles only on the outer layer (`IsOuter`, a ray of 8 cm):
   skin that close to other skin has no room for a hand.
 - `HandContactDrag` never blocks for long: `FullBudget`, `LiftBudget` and `OtherBudget` (ms) cut the full solve's search. The quick one has no limit in time.
+  A release takes 24 ms at worst on the two heaviest bodies here (processor time, 4 to 11 ms in the middle), 29 the first time in a game, when .NET compiles it.
 - `IContactArm` is what it drags with; `ContactArm` is the plain one, a plugin's own drag can stand in. It hands over the drag's `ReachWay` as `Way`: the
   hand settles on a way of its own in there, so that the drag's own solve and the settling one never swap theirs. One `Keep` a frame keeps both,
   whether a hand settled or not.
