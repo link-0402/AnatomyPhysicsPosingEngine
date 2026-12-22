@@ -145,7 +145,7 @@ public sealed class PosedSurface : IArmObstacle
             for (var c = 0; c < 3 && group[t] >= 0; c++)
                 extents[group[t]] = MathF.Max(extents[group[t]], Vector3.Distance(body.Corner(t, c), pivots[group[t]]));
         solids = new RestWinding[rides.Length];
-        Parallel.Invoke(() => Parallel.For(0, solids.Length, p => solids[p] = body.Solid(members[p])), () => body.ComputeSolids(own));
+        Parallel.Invoke(() => Parallel.For(0, solids.Length, p => solids[p] = body.Solid(members[p])), body.ComputeSolids);
     }
 
     /// <summary>

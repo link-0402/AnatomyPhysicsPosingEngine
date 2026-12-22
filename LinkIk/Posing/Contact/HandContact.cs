@@ -132,18 +132,18 @@ public sealed record PalmRig(MotionSide Side, int Hand, int Forearm, int Upper, 
     }
 
     /// <summary>
-    /// A whole finger in <paramref name="model"/>: <see cref="Points"/> and two places on the way to each from the joint before. Its base joint is
+    /// A whole finger in <paramref name="model"/>: <see cref="Points"/> and five places on the way to each from the joint before. Its base joint is
     /// left out: no turn of the finger moves it, and the thumb's lies so far out of the palm that it is in the skin wherever the palm rests well.
     /// </summary>
     public static Vector3[] Parts(HandChain chain, ReadOnlySpan<MotionTransform> model)
     {
         var points = Points(chain, model);
-        var parts = new Vector3[3 * points.Length];
+        var parts = new Vector3[6 * points.Length];
         var from = model[chain.Bones[0]].Position;
         for (var i = 0; i < points.Length; i++)
         {
-            for (var k = 1; k <= 3; k++)
-                parts[3 * i + k - 1] = Vector3.Lerp(from, points[i], k / 3f);
+            for (var k = 1; k <= 6; k++)
+                parts[6 * i + k - 1] = Vector3.Lerp(from, points[i], k / 6f);
             from = points[i];
         }
         return parts;
@@ -191,8 +191,9 @@ public sealed record HandContactResult(bool Snapped, bool Full, bool OutOfReach,
 /// under the surface than the Fit allows (<see cref="ContactFits.Sinks"/>; one that touches, or out of reach, than <see cref="TipInside"/>), of any
 /// body near, hair aside, as <see cref="HandDepth"/> reads it, is tried bent and lifted across its range in steps, the thumb's root across the palm
 /// too, until it is out or lies least deep, and comes back to the surface from there. If a part is still past <see cref="TipInside"/> the palm
-/// goes up from its gap by what is missing, at most <see cref="MaxPalmLift"/>, unless a finger then no longer touches. What still can't get out
-/// is named in the result.</item>
+/// goes up from its gap by what is missing, at most <see cref="MaxPalmLift"/>, unless a finger then no longer touches. If that doesn't bring it
+/// out either, the palm goes to a spot nearby or takes another turn that does, looked for as long as <see cref="OtherBudget"/> lasts; with none the
+/// least deep is kept and the finger named in the result.</item>
 /// </list>
 /// Pure.
 /// </summary>
@@ -217,6 +218,12 @@ public sealed class HandContactDrag
     /// How long the lift-out may take, the palm's lift with it, milliseconds: past it the fingers left are named, not moved.
     /// </summary>
     public double LiftBudget { get; set; } = 4;
+
+    /// <summary>
+    /// How much longer than <see cref="FullBudget"/> and <see cref="LiftBudget"/> the full solve may have taken for it to try one more place for a palm
+    /// that leaves a finger inside, milliseconds; one begun is finished. 0 for never.
+    /// </summary>
+    public double OtherBudget { get; set; } = 6;
 
     /// <summary>The most a finger spreads away from a neighbour it touches, degrees.</summary>
     public const float MaxSpread = 6;
@@ -248,6 +255,8 @@ public sealed class HandContactDrag
     // The score's weights (a degree past the wrist's range costs one): per metre the elbow rises, per metre sunk, a miss (per metre) and its
     // flat cost, per degree turned from the plain drag's hand, and per degree tilted, so a flat palm wins unless the wrist or the arm needs a tilt.
     private const float RiseWeight = 50, SinkWeight = 1000, MissWeight = 2000, Unreached = 100, TurnWeight = .02f, TiltWeight = .05f;
+    // A dragged palm leaves its turn for one that scores under this share of it, and by no less than a degree's worth.
+    private const float KeptTurn = .7f;
     private const float Rad = MathF.PI / 180;
     private static readonly float[] CurlShares = [.8f, 1, .7f];
 
@@ -331,15 +340,15 @@ public sealed class HandContactDrag
     {
         var watch = Stopwatch.StartNew();
         Last = null;
-        if (Surface is not { } surface || pose.Length != skeleton.Bones.Length || plain.Length != pose.Length)
-            return plain;
+        drag.Way.Settle();
         try
         {
-            return Settle(surface, pose, plain, aim, bend, full, watch);
+            return Surface is not { } surface || pose.Length != skeleton.Bones.Length || plain.Length != pose.Length ? plain
+                : Settle(surface, pose, plain, aim, bend, full, watch);
         }
         finally
         {
-            drag.ArmCap = ArmStage.Back;
+            (drag.ArmCap, drag.Way.Settling) = (ArmStage.Back, false);
         }
     }
 
@@ -371,7 +380,7 @@ public sealed class HandContactDrag
         if (!best.Reached)
         {
             // The hand stays as the plain drag left it, and so does the drag's report, but for a finger the full solve lifts out of the body.
-            drag.ArmCap = ArmStage.Back;
+            (drag.ArmCap, drag.Way.Settling) = (ArmStage.Back, false);
             drag.MoveTo(pose, aim, bend);
             var kept = plain;
             (string Finger, float Depth)? still = null;
@@ -386,47 +395,59 @@ public sealed class HandContactDrag
                 Miss: Vector3.Distance(palm, spot.Point + spot.Normal * gap) * surface.Scale, InsideFinger: still?.Finger, InsideDepth: still?.Depth ?? 0);
             return kept;
         }
-        var (target, locals, excess, wrist, _) = search.Write(best);
-        (string Finger, float Depth)? inside = null;
-        string[] touching = [];
-        var lift = 0f;
+        var rested = Rest(surface, search, best, contact, full);
+        if (rested.Inside != null && OtherBudget > 0)
+            foreach (var (other, on) in search.Others(best, contact, palm))
+            {
+                if (Rest(surface, search, other, on, full) is { Reached: true } next && (next.Inside?.Depth ?? 0) < (rested.Inside?.Depth ?? 0))
+                    rested = next;
+                if (rested.Inside == null)
+                    break;
+            }
         if (full)
         {
-            // Runs from the first lift-out on.
-            var clock = new Stopwatch();
-            touching = Fingers(surface, target, locals, search.Start, clock, out inside);
-            // What no finger's own turn brings out the palm does, lifted by what is missing. A lift that doesn't, or takes a finger off the body, isn't taken.
-            var dropped = false;
-            for (var more = inside?.Depth ?? 0; more > TipInside && clock.Elapsed.TotalMilliseconds < LiftBudget;)
-            {
-                lift += more - TipInside + .0005f;
-                if (lift > MaxPalmLift)
-                    break;
-                var raised = search.Write(best with { Centre = best.Centre + contact.Normal * surface.Model(lift) });
-                dropped = true;
-                if (!raised.Reached)
-                    break;
-                var fingers = Fingers(surface, raised.Target, raised.Locals, search.Start, clock, out var still);
-                more = still?.Depth ?? 0;
-                if (still != null)
-                    continue;
-                if (fingers.Length >= touching.Length)
-                    (target, locals, excess, wrist, touching, inside, dropped) = (raised.Target, raised.Locals, raised.Excess, raised.Aim, fingers, null, false);
-            }
-            if (inside != null)
-                lift = 0;
-            // The drag's last solve is the pose kept, not a lift tried in vain.
-            if (dropped)
-            {
-                drag.ArmCap = best.Cap;
-                drag.MoveTo(pose, wrist, bend);
-            }
+            // The drag's last solve is the pose kept, not one tried in vain.
+            drag.ArmCap = rested.By.Cap;
+            drag.MoveTo(pose, rested.Aim, bend);
         }
+        (best, contact) = (rested.By, rested.On);
+        var (target, inside) = (rested.Target, rested.Inside);
         var settled = surface.Signed(Palm.CentreOf(target[hand]) + Shift(target), snap) * surface.Scale;
         Last = new HandContactResult(true, full, false, distance * surface.Scale, settled, ContactFits.Gap(Fit), best.Turn, best.Tilt, slides,
-            contact.Actor, contact.Bone, touching, excess, search.Tried, watch.Elapsed.TotalMilliseconds, wrist, search.CutShort,
-            InsideFinger: inside?.Finger, InsideDepth: inside?.Depth ?? 0, Lifted: lift);
+            contact.Actor, contact.Bone, rested.Touching, rested.Excess, search.Tried, watch.Elapsed.TotalMilliseconds, rested.Aim, search.CutShort,
+            InsideFinger: inside?.Finger, InsideDepth: inside?.Depth ?? 0, Lifted: rested.Lift);
         return target;
+    }
+
+    /// <summary>A placement written out, with its fingers settled: the pose, what of it <see cref="Search.Write"/> tells, the fingers that touch, the one still inside and how far the palm was lifted (world metres).</summary>
+    private sealed record Rested(Candidate By, ContactSpot On, MotionTransform[] Target, float Excess, Vector3 Aim, bool Reached, string[] Touching, (string Finger, float Depth)? Inside, float Lift);
+
+    /// <summary>The placement <paramref name="best"/> on <paramref name="contact"/> written out, with the <paramref name="full"/> solve its fingers settled and the palm lifted for one inside.</summary>
+    private Rested Rest(ContactSurface surface, Search search, Candidate best, ContactSpot contact, bool full)
+    {
+        var (target, locals, excess, wrist, reached) = search.Write(best);
+        if (!full)
+            return new Rested(best, contact, target, excess, wrist, reached, [], null, 0);
+        // Runs from the first lift-out on.
+        var clock = new Stopwatch();
+        var touching = Fingers(surface, target, locals, search.Start, clock, out var inside);
+        var rested = new Rested(best, contact, target, excess, wrist, reached, touching, inside, 0);
+        // What no finger's own turn brings out the palm does, lifted by what is missing. A lift that doesn't, or takes a finger off the body, isn't taken.
+        var lift = 0f;
+        for (var more = inside?.Depth ?? 0; more > TipInside && clock.Elapsed.TotalMilliseconds < LiftBudget;)
+        {
+            lift += more - TipInside + .0005f;
+            if (lift > MaxPalmLift)
+                break;
+            var raised = search.Write(best with { Centre = best.Centre + contact.Normal * surface.Model(lift) });
+            if (!raised.Reached)
+                break;
+            var fingers = Fingers(surface, raised.Target, raised.Locals, search.Start, clock, out var still);
+            more = still?.Depth ?? 0;
+            if (still == null && fingers.Length >= touching.Length)
+                rested = new Rested(best, contact, raised.Target, raised.Excess, raised.Aim, true, fingers, null, lift);
+        }
+        return rested;
     }
 
     /// <summary>The local turn <paramref name="local"/> of <paramref name="bone"/> brought inside its range, taking in where the drag began (<paramref name="start"/>).</summary>
@@ -685,6 +706,8 @@ public sealed class HandContactDrag
         Stopwatch watch)
     {
         private (IContactArm Solver, Vector3 Aim)? lastSolved;
+        // What the last Best tried.
+        private Candidate[] ranked = [];
 
         public MotionTransform[] Start { get; } = MotionMath.LocalSpace(owner.skeleton, pose);
 
@@ -711,28 +734,9 @@ public sealed class HandContactDrag
             // A whole arm doesn't lean the back onto the actor's own body: its surface, built when the drag began, wouldn't lean with it.
             var cap = spot.Actor >= 0 && spot.Actor == owner.OwnActor ? ArmStage.Clavicle : ArmStage.Back;
             owner.drag.ArmCap = cap;
-            var normal = spot.Normal;
-            var forward = Vector3.Transform(Palm.Forward, Quaternion.Normalize(plain[Palm.Hand].Rotation));
-            var heading = forward - Vector3.Dot(forward, normal) * normal;
-            if (heading.LengthSquared() < 1e-8f)
-                heading = Vector3.Cross(normal, MathF.Abs(normal.X) < .9f ? Vector3.UnitX : Vector3.UnitY);
-            heading = Vector3.Normalize(heading);
             var ranker = owner.limb ?? owner.drag;
             var tried = new List<Candidate>(16);
-            void Try(float turn, float tilt)
-            {
-                turn = (turn % 360 + 360) % 360;
-                var toward = Vector3.Transform(heading, Quaternion.CreateFromAxisAngle(normal, turn * Rad));
-                var rotation = Facing(-normal, toward);
-                var centre = spot.Point + normal * gap;
-                if (tilt > 0)
-                {
-                    // The fingers lift off the surface about the palm's side; the heel stays at the gap.
-                    rotation = Quaternion.Normalize(Quaternion.CreateFromAxisAngle(Vector3.Normalize(Vector3.Cross(toward, normal)), tilt * Rad) * rotation);
-                    centre += normal * Lift(rotation, normal);
-                }
-                tried.Add(Evaluate(ranker, rotation, centre, turn, tilt, cap));
-            }
+            void Try(float turn, float tilt) => tried.Add(Place(ranker, spot, (turn % 360 + 360) % 360, tilt, cap));
             for (var k = 0; k < CoarseTurns; k++)
                 Try(360f * k / CoarseTurns, 0);
             if (full)
@@ -748,16 +752,80 @@ public sealed class HandContactDrag
                             Try(turn, tilt);
             }
             var best = tried.MinBy(candidate => candidate.Score)!;
+            // While the hand is dragged the palm keeps the last frame's turn until another is clearly better.
+            var way = owner.drag.Way;
+            if (!full && way.Turn is { } last && tried.Find(candidate => candidate.Turn == last) is { } same && (same.Reached || !best.Reached) &&
+                best.Score > KeptTurn * same.Score - 1)
+                best = same;
+            way.TurnTried = best.Turn;
             if (!ReferenceEquals(ranker, owner.drag))
             {
                 // The whole arm solves the limb's best few; one reached past the limb's reach can win.
                 Candidate? kept = null;
-                foreach (var ranked in tried.OrderBy(candidate => candidate.Score).Take(full ? 3 : 1))
+                foreach (var ranked in full ? tried.OrderBy(candidate => candidate.Score).Take(3) : [best])
+                {
+                    if (kept != null && Spent())
+                        break;
                     if (Evaluate(owner.drag, ranked.Rotation, ranked.Centre, ranked.Turn, ranked.Tilt, cap) is var solved && (kept == null || solved.Score < kept.Score))
                         kept = solved;
+                }
                 best = kept!;
             }
+            ranked = [.. tried.OrderBy(candidate => candidate.Score)];
             return best;
+        }
+
+        /// <summary>
+        /// Where else than at <paramref name="best"/> on <paramref name="spot"/> the palm could rest, solved by the drag's own solver: on the same body around
+        /// the spot, as near the dragged <paramref name="palm"/> as one that settles, and with the other turns and tilts tried on it. A picked spot stays.
+        /// First those where the fingers, held as they are, lie least past <see cref="TipInside"/> in a body, then by score; no more of them once the
+        /// search, the lift and this have used their budgets together.
+        /// </summary>
+        public IEnumerable<(Candidate By, ContactSpot On)> Others(Candidate best, ContactSpot spot, Vector3 palm)
+        {
+            bool Late() => watch.Elapsed.TotalMilliseconds >= owner.FullBudget + owner.LiftBudget + owner.OtherBudget;
+            if (Late())
+                yield break;
+            var (across, snap) = (Vector3.Normalize(Vector3.Cross(spot.Normal, MathF.Abs(spot.Normal.X) < .9f ? Vector3.UnitX : Vector3.UnitY)), surface.Model(SnapRadius));
+            var others = ranked.Where(other => (other.Turn, other.Tilt) != (best.Turn, best.Tilt)).Select(other => (By: other, On: spot)).ToList();
+            for (var k = 0; k < 16 && owner.Placed == null; k++)
+            {
+                var way = Vector3.Transform(across, Quaternion.CreateFromAxisAngle(spot.Normal, k * 45 * Rad));
+                if (surface.Closest(spot.Point + way * surface.Model(k < 8 ? .015f : .03f), snap) is { } next && next.Actor == spot.Actor && Vector3.Distance(next.Point, palm) <= snap)
+                    others.Add((Place(owner.limb ?? owner.drag, next, best.Turn, best.Tilt, best.Cap), next));
+            }
+            var back = Quaternion.Inverse(Quaternion.Normalize(plain[Palm.Hand].Rotation));
+            Vector3[] tips = [.. Palm.Fingers.Chains.SelectMany(chain => PalmRig.Points(chain, plain)).Select(point => Vector3.Transform(point - plain[Palm.Hand].Position, back))];
+            float Inside(Candidate other) =>
+                tips.Max(tip => MathF.Max(0, -surface.Signed(other.Centre + Vector3.Transform(tip - Palm.Centre, other.Rotation), surface.Model(HandDepth.Reach), out _, noHair: true) - surface.Model(TipInside)));
+            foreach (var (other, on) in others.OrderBy(other => Inside(other.By)).ThenBy(other => other.By.Score))
+            {
+                if (Late())
+                    yield break;
+                if (Place(owner.drag, on, other.Turn, other.Tilt, best.Cap) is { Reached: true } solved)
+                    yield return (solved, on);
+            }
+        }
+
+        /// <summary>The palm on <paramref name="spot"/>, turned about its normal and tilted (degrees), solved by <paramref name="solver"/> and scored.</summary>
+        private Candidate Place(IContactArm solver, ContactSpot spot, float turn, float tilt, ArmStage cap)
+        {
+            var normal = spot.Normal;
+            var forward = Vector3.Transform(Palm.Forward, Quaternion.Normalize(plain[Palm.Hand].Rotation));
+            var heading = forward - Vector3.Dot(forward, normal) * normal;
+            if (heading.LengthSquared() < 1e-8f)
+                heading = Vector3.Cross(normal, MathF.Abs(normal.X) < .9f ? Vector3.UnitX : Vector3.UnitY);
+            heading = Vector3.Normalize(heading);
+            var toward = Vector3.Transform(heading, Quaternion.CreateFromAxisAngle(normal, turn * Rad));
+            var rotation = Facing(-normal, toward);
+            var centre = spot.Point + normal * gap;
+            if (tilt > 0)
+            {
+                // The fingers lift off the surface about the palm's side; the heel stays at the gap.
+                rotation = Quaternion.Normalize(Quaternion.CreateFromAxisAngle(Vector3.Normalize(Vector3.Cross(toward, normal)), tilt * Rad) * rotation);
+                centre += normal * Lift(rotation, normal);
+            }
+            return Evaluate(solver, rotation, centre, turn, tilt, cap);
         }
 
         /// <summary>How far the palm must lift along <paramref name="normal"/> for none of its points to dip below the centre's plane, turned <paramref name="rotation"/>.</summary>
@@ -804,10 +872,10 @@ public sealed class HandContactDrag
                 : [elbow, Vector3.Lerp(elbow, wrist, .5f)];
             foreach (var point in along)
                 arm = MathF.Max(arm, surface.Depth(0, point, armRadius, target));
-            // The palm's points lying deeper than the gap allows (5 mm of slack), where the hand is drawn.
+            // The palm's points lying deeper than the gap allows (5 mm of slack), where the hand is drawn; hair aside, whose inside no point is surely in.
             var (floor, reach, palm, shift) = (gap - surface.Model(.005f), surface.Model(.05f), 0f, owner.Shift(target));
             for (var i = 0; i < (full ? Palm.Samples.Length : 3); i++)
-                palm = MathF.Max(palm, floor - surface.Signed(wrist + Vector3.Transform(Palm.Samples[i], rotation) + shift, reach));
+                palm = MathF.Max(palm, floor - surface.Signed(wrist + Vector3.Transform(Palm.Samples[i], rotation) + shift, reach, out _, noHair: true));
             var scale = surface.Scale;
             var score = past + rise * scale * RiseWeight + (arm + palm) * scale * SinkWeight + (reached ? 0 : Unreached + miss * scale * MissWeight) +
                         Angle(rotation, plain[Palm.Hand].Rotation) * TurnWeight + tilt * TiltWeight;

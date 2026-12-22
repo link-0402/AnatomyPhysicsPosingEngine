@@ -28,6 +28,8 @@ sealed class RestWinding {
     readonly int[]? names;
     readonly float far;
     readonly List<Node> nodes = [];
+    /// <summary>Each node's box, for the nearest face: the ball of a flat group reaches much nearer than its faces.</summary>
+    readonly (Vector3 Low, Vector3 High)[]? boxes;
 
     public RestWinding(BodyData body, int piece) : this(Corners(body, piece)) { }
 
@@ -35,6 +37,17 @@ sealed class RestWinding {
     public RestWinding(Vector3[] corners, int[]? names = null, float far = Far) {
         (this.corners, this.names, this.far) = (corners, names, far);
         if (corners.Length > 0) Build(0, corners.Length / 3);
+        if (names == null) return;
+        // Children come after their parent.
+        boxes = new (Vector3, Vector3)[nodes.Count];
+        for (int n = nodes.Count - 1; n >= 0; n--) {
+            var (low, high) = (new Vector3(float.PositiveInfinity), new Vector3(float.NegativeInfinity));
+            if (nodes[n].Last)
+                for (int i = 3 * nodes[n].Start; i < 3 * nodes[n].End; i++) (low, high) = (Vector3.Min(low, corners[i]), Vector3.Max(high, corners[i]));
+            else
+                foreach (int child in (ReadOnlySpan<int>)[n + 1, nodes[n + 1].Next]) (low, high) = (Vector3.Min(low, boxes[child].Low), Vector3.Max(high, boxes[child].High));
+            boxes[n] = (low, high);
+        }
     }
 
     static Vector3[] Corners(BodyData body, int piece) {
@@ -91,20 +104,30 @@ sealed class RestWinding {
     public float Turns(Vector3 p) {
         var all = System.Runtime.InteropServices.CollectionsMarshal.AsSpan(nodes);
         float sum = 0;
+        // The near faces' half angles, added up as the turn of (x, y) and whole turns, for one arc tangent in all.
+        float x = 1, y = 0;
+        int turns = 0;
         for (int i = 0; i < all.Length;) {
             ref readonly var n = ref all[i];
             var offset = n.Center - p;
             float squared = offset.LengthSquared();
             if (squared > n.Reach) sum += Vector3.Dot(offset, n.Area) / (squared * MathF.Sqrt(squared));
             else if (n.Last)
-                for (int k = 3 * n.Start; k < 3 * n.End; k += 3) sum += Angle(corners[k] - p, corners[k + 1] - p, corners[k + 2] - p);
+                for (int k = 3 * n.Start; k < 3 * n.End; k += 3) {
+                    var (cos, sin) = Half(corners[k] - p, corners[k + 1] - p, corners[k + 2] - p);
+                    float nextX = x * cos - y * sin, nextY = x * sin + y * cos, size = MathF.Abs(nextX) + MathF.Abs(nextY);
+                    if (!(size > 0)) continue;
+                    if (y >= 0 && sin >= 0 && nextY < 0) turns++;
+                    else if (y < 0 && sin < 0 && nextY >= 0 && !(x > 0 && cos > 0)) turns--;
+                    (x, y) = (nextX / size, nextY / size);
+                }
             else {
                 i++;
                 continue;
             }
             i = n.Next;
         }
-        return sum / (4 * MathF.PI);
+        return (sum + 2 * MathF.Atan2(y, x)) / (4 * MathF.PI) + turns;
     }
 
     /// <summary>How far p is from the nearest face whose name counts; most when none is nearer.</summary>
@@ -114,13 +137,13 @@ sealed class RestWinding {
         // The nearer half first; what waits is looked at again with the best found by then.
         Span<(int Node, float Bound)> wait = stackalloc (int, float)[128];
         int left = 0;
-        if (all.Length > 0) wait[left++] = (0, Bound(all[0], p));
+        if (all.Length > 0) wait[left++] = (0, Bound(0, p));
         while (left > 0) {
             var (i, bound) = wait[--left];
             if (bound >= best) continue;
             ref readonly var n = ref all[i];
             if (!n.Last && left + 2 <= wait.Length) {
-                var (a, b) = ((i + 1, Bound(all[i + 1], p)), (all[i + 1].Next, Bound(all[all[i + 1].Next], p)));
+                var (a, b) = ((i + 1, Bound(i + 1, p)), (all[i + 1].Next, Bound(all[i + 1].Next, p)));
                 (wait[left], wait[left + 1]) = a.Item2 < b.Item2 ? (b, a) : (a, b);
                 left += 2;
                 continue;
@@ -133,15 +156,15 @@ sealed class RestWinding {
         return best < most * most ? MathF.Sqrt(best) : most;
     }
 
-    /// <summary>No face of the group is nearer to p than the root of this.</summary>
-    float Bound(in Node n, Vector3 p) {
-        float gap = Vector3.Distance(n.Center, p) - MathF.Sqrt(n.Reach) * (1.00001f / far);
-        return gap > 0 ? gap * gap : 0;
+    /// <summary>No face of the group is nearer to p than the root of this: how far its box is, a hair less for rounding.</summary>
+    float Bound(int node, Vector3 p) {
+        var (low, high) = boxes![node];
+        return Vector3.Max(Vector3.Zero, Vector3.Max(low - p, p - high)).LengthSquared() * .99999f;
     }
 
-    static float Angle(Vector3 a, Vector3 b, Vector3 c) {
+    /// <summary>Cosine and sine of half the solid angle of a face's corners as seen from 0, both times the same.</summary>
+    static (float Cos, float Sin) Half(Vector3 a, Vector3 b, Vector3 c) {
         float x = a.Length(), y = b.Length(), z = c.Length();
-        return 2 * MathF.Atan2(Vector3.Dot(a, Vector3.Cross(b, c)),
-            x * y * z + Vector3.Dot(a, b) * z + Vector3.Dot(b, c) * x + Vector3.Dot(c, a) * y);
+        return (x * y * z + Vector3.Dot(a, b) * z + Vector3.Dot(b, c) * x + Vector3.Dot(c, a) * y, Vector3.Dot(a, Vector3.Cross(b, c)));
     }
 }

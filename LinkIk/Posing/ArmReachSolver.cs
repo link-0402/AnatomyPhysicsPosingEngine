@@ -194,8 +194,27 @@ public static class ArmReachSolver
         Vector3 aim, float bend, bool holdHead, ReadOnlySpan<MotionTransform> start, IArmObstacle? obstacle, bool backGazed = false,
         ArmStage most = ArmStage.Back, ReachWay? way = null)
     {
-        if (way != null)
-            way.Tried = null;
+        if (way?.Now is not { } track)
+            return Fresh(skeleton, local, model, arm, aim, bend, holdHead, start, obstacle, backGazed, most, null);
+        // The same question again (the drag's own solve after a palm out of reach): the same answer.
+        if (track.Answer is { } known && track.Asked is var asked && ReferenceEquals(asked.Skeleton, skeleton) && ReferenceEquals(asked.Arm, arm) &&
+            ReferenceEquals(asked.Body, obstacle) && (asked.Aim, asked.Bend, asked.HoldHead, asked.BackGazed, asked.Most) == (aim, bend, holdHead, backGazed, most) &&
+            start.SequenceEqual(asked.Start) && model.AsSpan().SequenceEqual(asked.Before))
+        {
+            Array.Copy(known.Local, local, local.Length);
+            Array.Copy(known.Model, model, model.Length);
+            return (known.Stage, known.Iterations);
+        }
+        (track.Tried, track.Answer) = (null, null);
+        track.Asked = (skeleton, arm, obstacle, aim, bend, holdHead, backGazed, most, start.ToArray(), [.. model]);
+        var (stage, iterations) = Fresh(skeleton, local, model, arm, aim, bend, holdHead, start, obstacle, backGazed, most, way);
+        track.Answer = ([.. local], [.. model], stage, iterations);
+        return (stage, iterations);
+    }
+
+    private static (ArmStage Stage, int Iterations) Fresh(PoseRig skeleton, MotionTransform[] local, MotionTransform[] model, ArmChain arm,
+        Vector3 aim, float bend, bool holdHead, ReadOnlySpan<MotionTransform> start, IArmObstacle? obstacle, bool backGazed, ArmStage most, ReachWay? way)
+    {
         if (!float.IsFinite(aim.X) || !float.IsFinite(aim.Y) || !float.IsFinite(aim.Z))
             return (ArmStage.Limb, 0);
         var headFacing = arm.Head >= 0 ? model[arm.Head].Rotation : Quaternion.Identity;
@@ -625,9 +644,10 @@ public static class ArmReachSolver
 
         /// <summary>
         /// Levenberg-Marquardt from <paramref name="x"/>: forward-difference Jacobians, the damping <paramref name="damping"/> times an adaptive
-        /// factor, and only steps that lower the cost taken. Returns the unknowns it ends at and their cost.
+        /// factor, and only steps that lower the cost taken, until one lowers it by less than <paramref name="gain"/> of it. Returns the unknowns it
+        /// ends at and their cost.
         /// </summary>
-        private (double[] X, double Cost) Minimise(double[] x, double[] damping, int rows, Func<double[], double[], double> residuals)
+        private (double[] X, double Cost) Minimise(double[] x, double[] damping, int rows, Func<double[], double[], double> residuals, double gain = 1e-9)
         {
             var n = x.Length;
             var (jacobian, normal, system) = (new double[rows * n], new double[n * n], new double[n * n]);
@@ -687,7 +707,7 @@ public static class ArmReachSolver
                     lambda *= 10;
                 }
                 Iterations++;
-                if (!taken || largest < 1e-6 || drop < 1e-14 + 1e-9 * cost)
+                if (!taken || largest < 1e-6 || drop < 1e-14 + gain * cost)
                     break;
             }
             return (x, cost);

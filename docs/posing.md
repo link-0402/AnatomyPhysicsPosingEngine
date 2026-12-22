@@ -103,11 +103,18 @@ drag.Keep();   // pose is the one shown
   Clothes over skin add up to more than 1, still inside. Two layers facing opposite ways (a lining) cancel each other, the body under them
   stays. Where a lined sleeve is all there is over a left out arm, its inside reads between the two.
 - Worked out when first asked, or by `SurfaceBuilder` with `outerLayer: true` ahead of time.
-- `HandContactDrag` never blocks for long: `FullBudget` and `LiftBudget` (ms) cut its search. `IContactArm` is what it
-  drags with; `ContactArm` is the plain one, a plugin's own drag can stand in.
+- **The nearest skin is every triangle with outside just off its face**, by the same winding number (`BodySurface.IsSkin`), so the depth is nothing where the
+  side changes. A layer under cloth is left out, as it is still inside there. A palm still settles only on the outer layer (`IsOuter`, a ray of 8 cm):
+  skin that close to other skin has no room for a hand.
+- `HandContactDrag` never blocks for long: `FullBudget`, `LiftBudget` and `OtherBudget` (ms) cut the full solve's search. The quick one has no limit in time.
+- `IContactArm` is what it drags with; `ContactArm` is the plain one, a plugin's own drag can stand in. It hands over the drag's `ReachWay` as `Way`: the
+  hand settles on a way of its own in there, so that the drag's own solve and the settling one never swap theirs. One `Keep` a frame keeps both,
+  whether a hand settled or not.
+- While dragged the palm keeps the last frame's turn until another scores clearly better (under 70% of it, and a point less).
 - A settled palm leaves no part of a finger more than 15 mm (`TipInside`) in a body: the finger is bent, lifted or, the
   thumb, swung aside. If that isn't enough the palm goes up from its gap, by at most 2 cm and only as far as needed
-  (`Lifted`), unless a finger would then no longer touch. What stays in is named: `InsideFinger`, `InsideDepth`.
+  (`Lifted`), unless a finger would then no longer touch. If that doesn't help either it goes to a spot up to 3 cm aside, still within 6 cm of the dragged
+  palm, or takes another turn. What stays in is named: `InsideFinger`, `InsideDepth`.
 - `HandDepth` looks at the palm and at whole fingers. Both leave out a finger's base joint: the thumb's lies 10 to 15 mm in
   the skin under any palm that rests well.
 
@@ -144,8 +151,9 @@ model = clear.Apply(model);
 
 A limb deeper in a body than where the drag began (by more than 1 mm) turns about the line from its root to its end, as
 little as brings it out. The hand or foot keeps its place and turn, the elbow or knee its bend, and the joints stay in
-range. The side it goes to is kept until the limb is clear by itself. When nothing clears it, it takes the turn it sinks
-least with, so a straight leg, or one at the end of its hip's range, may stay inside: look at `Last.After`.
+range; the very edge of the range is tried too. The side it goes to is kept until the limb is clear by itself, and on that side the turn, until another
+costs less than half. `Kept` is that turn, all a guard remembers: put it back after trying poses that aren't shown. When nothing clears the limb, it
+takes the turn it sinks least with, so a straight leg, or one at the end of its hip's range, may stay inside: look at `Last.After`.
 
 Ask it with `triangles: true`. Without, `PosedSurface` measures against thinned points, good to a few millimetres, but the depth goes in steps: knees
 jumped by up to 48 mm.
@@ -158,7 +166,7 @@ knees drawn up, where 3 mm of belly can take 18 degrees to get round.
 
 A limb pushed right through a body comes out on the far side in one step, as nothing touches it there any more.
 
-Each guard's `PosedSurface` shares the surface it was given: a second limb costs a byte a triangle and its own actor's pieces.
+Each guard's `PosedSurface` shares the surface it was given: a second limb costs two bytes a triangle and its own actor's pieces.
 
 ## Tests
 
@@ -172,22 +180,29 @@ that follows its pose, whole-arm drags against a surface, palms settling, limbs 
 characters, 2026-12-22, each with itself at 0.9 in front:
 
 - A surface of both bodies takes 3 to 5 ms for a vanilla pair and 52 ms for a modded one (494,518 triangles), without the winding numbers.
-- 175 of 185 palms settled, 149 within 2 mm of their gap. 16 were lifted off it to bring a finger out, the others rest over
+- 177 of 185 palms settled, 153 within 2 mm of their gap. 16 were lifted off it to bring a finger out, the others rest over
   a hollow or an edge.
-- Whole fingers, before and after they were looked at whole, and with the side told by the winding number:
+- Whole fingers, before and after they were looked at whole, with the side told by the winding number, with the arm's way round a body, and with a palm that
+  goes elsewhere for a finger (bones looked at in six places instead of three, by the bench in twelve instead of six):
 
-  | | only tips lifted out | whole fingers | winding number |
-  |---|---|---|---|
-  | Palms with a fingertip more than 15 mm inside | 3 | 0 | 0 |
-  | with any part more than 5 / 10 / 15 mm inside | 116 / 77 / 47 | 106 / 28 / 9 | 103 / 27 / 8 |
-  | the deepest part | 99 mm | 25 mm | 25 mm |
-  | more than 15 mm inside and not named | 44 | 1, by under 2 mm | 2, up to 18.5 mm |
-  | Palms within 2 mm of their gap | 167 | 157 | 149 |
-  | Fingers that touch, of 895 | 704 | 711 | 693 |
-  | A palm, on average / at most | 3.7 / 18.4 ms | 3.9 / 17.9 ms | 5.0 / 27.4 ms |
+  | | only tips lifted out | whole fingers | winding number | the arm's way | elsewhere |
+  |---|---|---|---|---|---|
+  | Palms with a fingertip more than 15 mm inside | 3 | 0 | 0 | 0 | 0 |
+  | with any part more than 5 / 10 / 15 mm inside | 116 / 77 / 47 | 106 / 28 / 9 | 103 / 27 / 8 | 107 / 37 / 12 | 92 / 27 / 0 |
+  | the deepest part | 99 mm | 25 mm | 25 mm | 58 mm | 15 mm |
+  | more than 15 mm inside and not named | 44 | 1, by under 2 mm | 2, up to 18.5 mm | 4 | 0 |
+  | Palms within 2 mm of their gap | 167 | 157 | 149 | 150 | 153 |
+  | Fingers that touch, of 895 | 704 | 711 | 693 | 711 | 723 |
+  | A palm, on average / at most | 3.7 / 18.4 ms | 3.9 / 17.9 ms | 5.0 / 27.4 ms | 5.2 / 21.7 ms | 6.4 / 21.7 ms |
 
-  The bench ends "FAILED" for one spot, on `vanilla_c1601` and `mens_c1601`: a thumb at the root of the tail lies 18.5 mm in between two of the points
-  a finger is looked at by, which read 13.8. The palms that no longer settle are on the thighs of the two Hrothgar and end short of their aim.
+- The bench ends sound on the 37 and on `reader-tops`. On `reader-builds` it ends "FAILED" for one line on `mens_overcoat`: with the ankle on the other knee the
+  knee goes from a swing of 1.5 degrees to one of 9.3 in one step, 46 mm, as the nearer hollow closes. It was so before (51 mm).
+- A ball pushed through the skin of an overcoat, a long skirt and a vanilla body, 39 mm deep on one side of the skin and 41 on the other: told 39 and 41. By the
+  8 cm ray it was told up to 67, as skin with other skin in front was passed over: 0.5 to 4.6% of the skin in the open on six characters, now none.
+- **A drag's frame**, the whole arm solved and the palm settled by the quick solve, five lines past the own body and a partner's: one result for
+  each character. On a PC under load (44 to 97%) 95% of the frames took at most 6.1 to 7.8 ms on `hrbody_chubby` and 2.9 to 4.0 on `cotton_kurta`, up to about 10.5 on
+  both in the busiest runs; the slowest frame 9.5 and 5.8 ms in the quietest run, up to 46 and 33 in busy ones. By line, 95% of the frames on their slowest one, before
+  and after: belly 20 to 30 -> 8 to 10 ms, own hip 16 to 25 -> 4 to 5. Letting go takes 17 to 34 ms at worst on those two, up to 59 in busy runs. Not measured on an idle PC.
 
 - Ankles crossed while seated: the leg sinks 64 mm at worst on average, 32 with `LimbClear`. Standing, or with the ankle
   on the other knee, the worst stays as it was (51 and 28 mm): a straight leg has no knee to swing, and the hip is at the
@@ -203,10 +218,10 @@ in the pose asked about. On the same 37, before and after the side became the wi
 | Of 174,000 points by belly, crotch, thighs, fingers, chin, cheeks and ears, on the wrong side | 8,951, up to 100 mm | 0 |
 | Feet moved in the air, seated, of 1,184: the leg swung with nothing there | 293, up to 33 degrees | 60, up to 17 |
 | the same standing | 202, up to 58 degrees | 0 |
-| Hips dragged 5 to 30 cm in four poses, of 7,104: told over 1 cm deep with nothing there | 740, up to 306 mm | 21, up to 68 mm |
+| Hips dragged 5 to 30 cm in four poses, of 7,104: told over 1 cm deep with nothing there | 740, up to 306 mm | 23, up to 68 mm |
 | in the same drags, a leg really over 1 cm in: caught / missed | 1,254 / 14 | 1,238 / 30 |
-| Hips dragged 25 cm in 1 mm steps, 296 a pose: steps of a knee over 2 cm further than the drag's own, knees drawn up | 660, up to 162 mm | 167, up to 119 mm |
-| sat with the legs wide | 532, up to 217 mm | 25, up to 114 mm |
+| Hips dragged 25 cm in 1 mm steps, 296 a pose: steps of a knee over 2 cm further than the drag's own, knees drawn up | 660, up to 162 mm | 123, up to 122 mm |
+| sat with the legs wide | 532, up to 217 mm | 21, up to 114 mm |
 | seated | 295, up to 262 mm | 8, up to 186 mm |
 | standing | 14, up to 92 mm | 0 |
 | Palms on chin, cheek, forehead and side of the head: a finger over 17 mm in and not named, of 138 | 0 | 0 |
@@ -223,7 +238,7 @@ the others are open.
 |---|---|---|
 | Built, winding numbers included in the second | 7.8, 7.8 | 179, 198 |
 | Two legs' guards | 9.1, 2.6 | 130, 60 |
-| Kept for them, MB | 7.4, 0.9 | 147, 24 |
+| Kept for them, MB | 7.4, 1.2 | 147, 32 |
 | A step that touches, median by drag | .5 to .95, .4 to .7 | 3.0 to 7.7, .7 to 1.4 |
 | the worst | 1.4, 1.3 | 12, 1.8 |
 
@@ -258,11 +273,10 @@ after 2026-12-22 (steps of 1,033,611; depth past the drag's start by the triangl
 - 17 clothed characters: 21,996 / 11,481 / 5,114 -> 338 / 70 / 11. The hand is farther off there on average, 4.2 mm against 2.9 (`reader-builds`)
   and 4.8 against 2.8 (`reader-tops`), the arm .2 and .07 mm deep against 1.1 and .7. A solve takes .62 and .86 ms on average (.51 and .63 before), 4.9 on the
   slowest drag (2.1).
+- Since the kept way is followed first and the others are only looked for when they could win (all of the 37): 636 / 42 / 14 steps, the largest 31 degrees,
+  1.9 mm deep at most and 2.13 off as before, .41 ms a solve against .48 in the same session, 2.8 on the slowest drag against 3.4. On the 17 clothed ones 310 / 61 / 10.
 - What is left over .5 degrees is mostly the arm grazing the hip: on the Miqo'te rig the least swing that stays out, found by brute force, itself
   moves by up to .74 degrees a step there. The steps over 10 are changes of way.
-
-The palms of `contact` use the whole arm too: 176 settle against 175, 711 fingers touch against 693, but 12 have a finger more than 15 mm in against 8. Two
-heavy ones (c0901 and c1501, on the other's chest) used to be out of reach and now settle with the index 55 to 58 mm in, which they name.
 
 Against Instant Pose e6d4c77 on the same model files: the same vertices and triangles on all 37, at rest within 0.01 mm,
 posed within 0.8 mm for 99% of the vertices (up to 3.8 mm), as weights are bytes here. Given one and the same surface,

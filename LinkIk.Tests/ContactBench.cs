@@ -36,6 +36,7 @@ static class ContactBench
         var files = Directory.GetFiles(folder, "*.json").Order().Where(f => Path.GetFileName(f).Contains(only)).ToArray();
         bool good = files.Length > 0;
         var settledAll = new List<(float Gap, float Tip, float Finger, bool Named, int Touching, double Took, bool Hidden, bool Lifted)>();
+        var frames = new List<(string Name, (double Often, double Worst) Frame, double Release)>();
         Console.WriteLine("millimetres and milliseconds; ms is the middle of five drops with the default time budget, everything else without one");
         foreach (string file in files)
         {
@@ -81,7 +82,7 @@ static class ContactBench
                     return contact;
                 }
                 var free = Contact(out var held);
-                (free.FullBudget, free.LiftBudget) = (1e6, 1e6);
+                (free.FullBudget, free.LiftBudget, free.OtherBudget) = (1e6, 1e6, 1e6);
                 var palm = free.Palm;
                 var aim = target;
                 for (int i = 0; i < 6; i++) aim += target - palm.CentreOf(held.MoveTo(rest, aim, 0)[palm.Hand]);
@@ -119,18 +120,64 @@ static class ContactBench
                 Console.WriteLine($"  {name,-14} gap {gap * 1000,4:F1} off, deepest finger {MathF.Max(0, deepest) * 1000,4:F1} in{(deepest > 0 ? $" ({finger.ToString().ToLowerInvariant()}{(result.InsideFinger is { } stuck ? $", {stuck} said to be stuck" : "")}{(result.Lifted > 0 ? $", palm lifted {result.Lifted * 1000:F1}" : "")})" : "")}, {result.Touching.Length} fingers touch, wrist {result.WristExcess:F1} past, palm {slid * 1000:F0} from its aim, {Middle(times):F1} ms{(sound ? "" : $"  WRONG (on actor {result.Actor})")}");
             }
             foreach (var cross in Enum.GetValues<Cross>()) good &= Crossed(rig, skin, shape, rest, index, cross);
+            var (frame, last) = Frames(rig, skin, rest);
+            frames.Add((Path.GetFileNameWithoutExtension(file), frame, last));
         }
-        Console.WriteLine($"\n{settledAll.Count} palms settled, {settledAll.Count(s => s.Gap <= .002f)} within 2 mm of the gap, {settledAll.Count(s => s.Lifted)} lifted off it for a finger; a tip past {HandContactDrag.TipInside * 1000:F0} mm inside on {settledAll.Count(s => s.Tip > HandContactDrag.TipInside)}");
+        Console.WriteLine($"\na drag's frame, the whole arm and the quick contact: 95 % within {frames.Max(f => f.Frame.Often):F1} ms and {frames.Max(f => f.Frame.Worst):F1} at most ({frames.MaxBy(f => f.Frame.Worst).Name}); the release {frames.Max(f => f.Release):F1} at most ({frames.MaxBy(f => f.Release).Name})");
+        Console.WriteLine($"{settledAll.Count} palms settled, {settledAll.Count(s => s.Gap <= .002f)} within 2 mm of the gap, {settledAll.Count(s => s.Lifted)} lifted off it for a finger; a tip past {HandContactDrag.TipInside * 1000:F0} mm inside on {settledAll.Count(s => s.Tip > HandContactDrag.TipInside)}");
         Console.WriteLine($"any part of a finger past 0, 5, 10 and 15 mm inside on {string.Join(", ", new[] { 0, .005f, .01f, .015f }.Select(d => settledAll.Count(s => s.Finger > d)))}, up to {settledAll.Max(s => s.Finger) * 1000:F0}; past 15 and not named {settledAll.Count(s => s.Finger > HandContactDrag.TipInside && !s.Named)}; within the time budgets on {settledAll.Count(s => s.Hidden)}; {settledAll.Sum(s => s.Touching)} fingers touch; {settledAll.Average(s => s.Took):F1} ms a palm, at most {settledAll.Max(s => s.Took):F1}");
         Console.WriteLine(good ? "\ncontact: all sound" : "\ncontact: FAILED");
         return good;
     }
 
-    /// <summary>A finger from a third of the way to its first joint past the base on to its tip, in sixths of the way from joint to joint.</summary>
+    /// <summary>A finger from a third of the way to its first joint past the base on to its tip, in twelfths of the way from joint to joint.</summary>
     static IEnumerable<Vector3> Along(HandChain chain, MotionTransform[] pose)
     {
         Vector3[] joints = [pose[chain.Bones[0]].Position, .. PalmRig.Points(chain, pose)];
-        return Enumerable.Range(2, 6 * (joints.Length - 1) - 1).Select(i => i / 6 is var k && k + 1 < joints.Length ? Vector3.Lerp(joints[k], joints[k + 1], i % 6 / 6f) : joints[^1]);
+        return Enumerable.Range(4, 12 * (joints.Length - 1) - 3).Select(i => i / 12 is var k && k + 1 < joints.Length ? Vector3.Lerp(joints[k], joints[k + 1], i % 12 / 12f) : joints[^1]);
+    }
+
+    /// <summary>
+    /// The left hand dragged along five lines past its own body and a partner's, 300 frames each, the whole arm solved and the palm settled by the quick solve in each: what a
+    /// frame takes, and the full solve on letting go at the end and twice on the way.
+    /// </summary>
+    static ((double Often, double Worst) Frame, double Release) Frames(PoseRig rig, ContactSkin skin, MotionTransform[] rest)
+    {
+        var arm = ArmReachSolver.Chain(rig, "j_te_l")!;
+        Vector3 shoulder = rest[arm.Upper].Position, hip = rest[MotionMath.Index(rig)["j_kosi"]].Position;
+        float reach = Vector3.Distance(shoulder, rest[arm.Forearm].Position) + Vector3.Distance(rest[arm.Forearm].Position, rest[arm.Hand].Position);
+        var away = Matrix4x4.CreateScale(.9f) * Matrix4x4.CreateRotationY(MathF.PI) * Matrix4x4.CreateTranslation(0, 0, reach * .8f);
+        var pose = skin.Pose(rig, rest);
+        var surface = new ContactSurface(SurfaceBuilder.Build(new ContactBody(1, skin, pose, Matrix4x4.Identity, LimbBones.Names(rig, "j_te_l")), new ContactBody(2, skin, pose, away)), Matrix4x4.Identity);
+        var body = new PosedSurface(surface, rig, rest, arm.Touched(true), 1, limb: LimbBones.Of(rig, "j_te_l"));
+        var (frames, releases) = (new List<double>(), new List<double>());
+        Vector3 By(float x, float y, float z) => new Vector3(x, y, z) * (reach / .5f);
+        // The first round warms up.
+        for (int round = 0; round < 2; round++)
+            foreach (var (from, to) in new[]
+            {
+                (hip + By(.2f, .1f, .2f), hip + By(-.15f, .1f, .13f)), (hip + By(.25f, -.05f, .05f), hip + By(.05f, -.05f, .02f)), (shoulder + By(.1f, -.1f, .3f), shoulder + By(-.25f, -.1f, .12f)),
+                (shoulder + By(.1f, -.1f, .3f), shoulder + By(-.3f, -.1f, .32f)), (hip + By(.25f, .05f, 0), hip + By(0, .08f, -.12f)),
+            })
+            {
+                var drag = ContactArm.Whole(rig, "j_te_l")!;
+                drag.Obstacle = body;
+                var contact = HandContactDrag.For(rig, "j_te_l", drag, ContactArm.Limb(rig, "j_te_l"))!;
+                (contact.Surface, contact.OwnActor) = (surface, 1);
+                for (int i = 0; i <= 300; i++)
+                {
+                    var aim = Vector3.Lerp(from, to, i / 300f);
+                    double took = Time(() => contact.Apply(rest, drag.MoveTo(rest, aim, 0), aim, 0, false));
+                    drag.Keep();
+                    if (round == 0) continue;
+                    frames.Add(took);
+                    if (i > 0 && i % 100 == 0) releases.Add(Time(() => contact.Apply(rest, drag.MoveTo(rest, aim, 0), aim, 0, true)));
+                }
+            }
+        frames.Sort();
+        var (often, worst) = (frames[(int)(frames.Count * .95)], frames[^1]);
+        Console.WriteLine($"  a drag's frame, the whole arm and the quick contact: {Middle(frames):F1} ms, 95 % within {often:F1}, {worst:F1} at most; the release {Middle(releases):F1}, {releases.Max():F1} at most");
+        return ((often, worst), releases.Max());
     }
 
     /// <summary>

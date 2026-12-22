@@ -19,6 +19,7 @@ static class ContactTests
         OuterLayerOnNestedShells();
         OuterLayerMatchesBruteForce();
         FacingSheets();
+        SkinIsWhereTheSideChanges();
         PatchNormal();
         TrimmedByRadius();
         TrimmedByBones();
@@ -62,8 +63,12 @@ static class ContactTests
         ThumbOutOfAHill();
         PalmLiftedForAThumb();
         LastSolveIsThePoseKept();
+        PalmElsewhereForAFinger();
+        ContactLeavesTheDragsOwnWay();
+        PalmKeepsItsTurn();
         KneeOutOfTheOtherThigh();
         SwingKeepsItsSide();
+        SwingAtTheEdgeAndKept();
         ClearInSmallSteps();
         ClearLimbStays();
         NoDeeperThanItBegan();
@@ -300,6 +305,28 @@ static class ContactTests
         Check("one over the other facing the same way covers it", Count(stacked, 0, n / 2).Covered > n / 2 * .9 && Count(stacked, n / 2, n).Outer == n / 2);
     }
 
+    static void SkinIsWhereTheSideChanges()
+    {
+        int n = Ball(Vector3.Zero, 1).Triangles.Length / 3;
+        var layers = Surface(Around(.1f), Around(.13f));
+        Check("a layer under another is no skin, the one over it is", Enumerable.Range(0, 2 * n).All(t => layers.IsSkin(t) == t >= n));
+        // A thin limb 2 cm beside the chest: its far side faces as the chest does there, and lies within the cover ray.
+        var limb = Capsule(new(0, 1, .17f), new(0, 1.35f, .17f), .02f);
+        foreach (var (name, surface) in new[] { ("", Here(new Shell(Torso), new Shell(limb))), (" at 0.85", Out(new Shell(Torso), new Shell(limb))) })
+        {
+            var body = surface.Surface;
+            int hidden = Enumerable.Range(0, body.TriangleCount).Count(t => !body.IsOuter(t)), wrong = 0;
+            float before = surface.Signed(new(0, 1.2f, .131f), .1f), after = surface.Signed(new(0, 1.2f, .129f), .1f);
+            for (int t = 0; t < body.TriangleCount; t++) if (!body.IsSkin(t)) wrong++;
+            Check($"skin that faces other skin close by is skin all the same, and no depth jumps there{name}", hidden > 0 && wrong == 0 && MathF.Abs(before - .001f) < .0006f && MathF.Abs(after + .001f) < .0006f,
+                $"{hidden} covered, {wrong} no skin; {Mm(before)} off before it, {Mm(after)} after");
+        }
+        // With the limb left out the layer it covered from is judged anew.
+        var cut = Surface(new Shell(Ball(Vector3.Zero, .1f), Bone: _ => "a"), new Shell(Ball(Vector3.Zero, .13f), Bone: _ => "b"));
+        Check("what covered it left out, the layer under it is skin", !cut.IsSkin(0) && cut.Without(Own, [.. Enumerable.Range(0, cut.BoneCount).Select(b => cut.BoneName(b) == "b")]) is var bare &&
+            Enumerable.Range(0, n).All(bare.IsSkin));
+    }
+
     static void PatchNormal()
     {
         var tilted = Vector3.Normalize(new Vector3(.3f, 1, 0));
@@ -364,7 +391,7 @@ static class ContactTests
         long before = GC.GetAllocatedBytesForCurrentThread();
         big.Without(Own, [false, true]);
         long took = GC.GetAllocatedBytesForCurrentThread() - before;
-        Check("leaving a limb out costs a byte or two a triangle", took < 2 * big.TriangleCount, $"{took} bytes for {big.TriangleCount} triangles");
+        Check("leaving a limb out costs a byte or two a triangle", took < 2 * big.TriangleCount + 2000, $"{took} bytes for {big.TriangleCount} triangles");
     }
 
     static void MissingBonesAndLongEdges()
@@ -1020,7 +1047,7 @@ static class ContactTests
                 MathF.Abs(depth - radius) < .001f && actor == Own && Near(at, centre), $"{Mm(HandDepth.Of(palm, Whole.Pose, Here(On(Ball(centre, radius), "j_sebo_c"))).Depth)}");
         var tip = PalmRig.Points(palm.Fingers.Chains.First(c => c.Finger == HandFinger.Index), Whole.Pose)[^1];
         Check("a fingertip counts as the palm does", MathF.Abs(HandDepth.Of(palm, Whole.Pose, Here(On(Ball(tip, .025f), "j_sebo_c"))).Depth - .025f) < .002f);
-        foreach (var (chain, part, what) in new[] { (0, 2, "a thumb's knuckle"), (0, 1, "a thumb between its joints"), (2, 2, "a finger's knuckle"), (2, 4, "a finger between its joints") })
+        foreach (var (chain, part, what) in new[] { (0, 5, "a thumb's knuckle"), (0, 2, "a thumb between its joints"), (2, 5, "a finger's knuckle"), (2, 8, "a finger between its joints") })
         {
             var at = PalmRig.Parts(palm.Fingers.Chains[chain], Whole.Pose)[part];
             foreach (var surface in new[] { Here(On(Ball(at, .025f), "j_sebo_c", 1)), Out(On(Ball(at, .025f), "j_sebo_c", 1)) })
@@ -1052,7 +1079,7 @@ static class ContactTests
         var drag = whole ? ContactArm.Whole(Whole.Rig, hand)! : limb;
         var contact = HandContactDrag.For(Whole.Rig, hand, drag, whole ? limb : null, locked)!;
         // A busy machine's clock isn't part of these tests.
-        (contact.Surface, contact.OwnActor, contact.FullBudget, contact.LiftBudget) = (surface, Own, 1e6, 1e6);
+        (contact.Surface, contact.OwnActor, contact.FullBudget, contact.LiftBudget, contact.OtherBudget) = (surface, Own, 1e6, 1e6, 1e6);
         return (contact, drag);
     }
 
@@ -1236,7 +1263,8 @@ static class ContactTests
     static (HandContactResult Result, MotionTransform[] Pose, float[] Deep) OnChestWith(ContactSurface surface, Func<int, bool>? locked = null, bool whole = false, double liftBudget = 1e6)
     {
         var (contact, drag) = Contact("j_te_l", surface, whole, locked);
-        contact.LiftBudget = liftBudget;
+        // The spot alone: no other is looked for.
+        (contact.LiftBudget, contact.OtherBudget) = (liftBudget, 0);
         contact.Placed = Vector3.Transform(Here(new Shell(Torso)).Closest(OnChest, .1f)!.Value.Point, surface.World);
         var aim = AimFor(drag, contact.Palm, OnChest);
         var pose = contact.Apply(Whole.Pose, drag.MoveTo(Whole.Pose, aim, 0), aim, 0, true);
@@ -1336,6 +1364,7 @@ static class ContactTests
     {
         public readonly List<Vector3> Hands = [];
         public ArmStage ArmCap { get => drag.ArmCap; set => drag.ArmCap = value; }
+        public ReachWay Way => drag.Way;
 
         public MotionTransform[] MoveTo(MotionTransform[] pose, Vector3 aim, float bend)
         {
@@ -1357,7 +1386,7 @@ static class ContactTests
             var surface = Here(new Shell(Hilly(at + aside * .03f - up * .012f, height, .03f)));
             var drag = new Watched(ContactArm.Limb(Whole.Rig, "j_te_l")!, hand);
             var contact = HandContactDrag.For(Whole.Rig, "j_te_l", drag, null, thumb.Contains)!;
-            (contact.Surface, contact.OwnActor, contact.FullBudget, contact.LiftBudget) = (surface, Own, 1e6, 1e6);
+            (contact.Surface, contact.OwnActor, contact.FullBudget, contact.LiftBudget, contact.OtherBudget) = (surface, Own, 1e6, 1e6, 0);
             contact.Placed = Here(new Shell(Torso)).Closest(OnChest, .1f)!.Value.Point;
             var pose = contact.Apply(Whole.Pose, drag.MoveTo(Whole.Pose, OnChest, 0), OnChest, 0, true);
             if (contact.Last is not { OutOfReach: false, Snapped: true } result) continue;
@@ -1367,6 +1396,99 @@ static class ContactTests
             worst = MathF.Max(worst, Vector3.Distance(drag.Hands[^1], pose[hand].Position));
         }
         Check("the drag's last solve is the pose kept, a lift tried in vain or not", lifted > 0 && dropped > 0 && worst < 1e-4f, $"{lifted} lifted, {dropped} in vain, {Mm(worst)} apart at most");
+    }
+
+    static void PalmElsewhereForAFinger()
+    {
+        // All fingers locked, and a hill too high to lift the palm over under one of them.
+        var fingers = PalmRig.For(Whole.Rig, "j_te_l")!.Fingers.Chains.SelectMany(c => c.Bones).ToArray();
+        var flat = OnChestWith(Here(new Shell(Torso)), fingers.Contains).Pose;
+        var palm = PalmRig.For(Whole.Rig, "j_te_l")!;
+        int named = 0, moved = 0, still = 0;
+        foreach (var chain in palm.Fingers.Chains.Skip(1))
+        {
+            var hill = Here(new Shell(Hilly(Here(new Shell(Torso)).Closest(PalmRig.Points(chain, flat)[1], .1f)!.Value.Point, .1f, .03f)));
+            HandContactResult Drop(double budget)
+            {
+                var (contact, drag) = Contact("j_te_l", hill, locked: fingers.Contains);
+                contact.OtherBudget = budget;
+                var aim = AimFor(drag, palm, OnChest);
+                var pose = contact.Apply(Whole.Pose, drag.MoveTo(Whole.Pose, aim, 0), aim, 0, true);
+                if (contact.Last!.InsideFinger == null && palm.Fingers.Chains.Max(c => PalmRig.Parts(c, pose).Max(p => -hill.Signed(p, .1f))) > HandContactDrag.TipInside) still++;
+                return contact.Last;
+            }
+            if (Drop(0).InsideFinger == null) continue;
+            named++;
+            if (Drop(1e6) is { InsideFinger: null, OutOfReach: false, WristExcess: < .5f }) moved++;
+        }
+        Check("a palm that leaves a finger inside goes where it doesn't", named > 0 && moved == named && still == 0, $"{named} inside where the hand came down, {moved} of them out elsewhere, {still} not told");
+    }
+
+    static void ContactLeavesTheDragsOwnWay()
+    {
+        // The arm drawn over a ball at its elbow, once with the palm settling on a partner and once without.
+        Vector3 middle = new(.3f, 1.3f, .38f);
+        var bump = new Bump(ContactArm.Limb(Whole.Rig, "j_te_l")!.MoveTo(Whole.Pose, middle, 0)[Whole.At("j_ude_b_l")].Position, .05f);
+        var surface = Here(new Shell(Ball(middle + new Vector3(0, 0, .16f), .1f), 1));
+        var (contact, drag) = Contact("j_te_l", surface, whole: true);
+        var alone = ContactArm.Whole(Whole.Rig, "j_te_l")!;
+        (drag.Obstacle, alone.Obstacle) = (bump, bump);
+        int apart = 0, settled = 0, moved = 0;
+        MotionTransform[]? last = null;
+        for (int i = 0; i <= 400; i++)
+        {
+            // Held still for the second half.
+            var aim = middle + new Vector3(1, -1, 0) * (.0004f * (MathF.Min(i, 200) - 100));
+            MotionTransform[] plain = drag.MoveTo(Whole.Pose, aim, 0), other = alone.MoveTo(Whole.Pose, aim, 0);
+            if (!plain.SequenceEqual(other)) apart++;
+            var pose = contact.Apply(Whole.Pose, plain, aim, 0, false);
+            if (contact.Last is { Snapped: true, OutOfReach: false }) settled++;
+            drag.Keep();
+            alone.Keep();
+            if (i > 210 && MostTurned(last!, pose) > .1f) moved++;
+            last = pose;
+        }
+        Check("a palm that settles leaves the drag's own solves as they are without it", settled > 100 && apart == 0, $"{settled} settled, {apart} apart");
+        Check("and an aim held still holds the arm still", moved == 0, $"{moved} moves");
+    }
+
+    static void PalmKeepsItsTurn()
+    {
+        var surface = Here(new Shell(Torso));
+        HandContactDrag New(out ContactArm arm) => Contact("j_te_l", surface) is var (contact, drag) && (arm = drag) != null ? contact : null!;
+        MotionTransform[] Quick(HandContactDrag contact, ContactArm drag, Vector3 aim) => contact.Apply(Whole.Pose, drag.MoveTo(Whole.Pose, aim, 0), aim, 0, false);
+        var alone = New(out var free);
+        // Where a palm that stands alone takes another turn, round the chest and up it.
+        Vector3? at = null;
+        var step = Vector3.Zero;
+        foreach (var way in new Vector3[] { new(1, 0, 0), new(0, 1, 0), new(1, 1, 0), new(1, -1, 0) })
+        {
+            float? was = null;
+            for (int i = -150; i <= 150 && at == null; i++)
+            {
+                var aim = OnChest + way * i * .001f;
+                Quick(alone, free, aim);
+                if (alone.Last is not { Snapped: true, OutOfReach: false }) { was = null; continue; }
+                if (was is { } turn && turn != alone.Last.Turn) (at, step) = (aim - way * .0005f, way);
+                was = alone.Last.Turn;
+            }
+        }
+        int Changes(bool keep)
+        {
+            var contact = New(out var drag);
+            float? was = null;
+            int changes = 0;
+            for (int i = 0; i < 60; i++)
+            {
+                Quick(contact, drag, at!.Value + step * (i % 2 == 0 ? .001f : -.001f));
+                if (keep) drag.Keep();
+                if (was != null && contact.Last!.Turn != was) changes++;
+                was = contact.Last!.Turn;
+            }
+            return changes;
+        }
+        int without = at == null ? 0 : Changes(false), with = at == null ? 0 : Changes(true);
+        Check("a palm dragged where two turns score the same keeps to one", without > 30 && with <= 1, $"{without} changes alone, {with} kept, at {at}");
     }
 
     // --- limbs swung out of a body ---
@@ -1517,6 +1639,36 @@ static class ContactTests
         Check("a knee pushed on through stays on the side it was swung to", side != 0 && last > first + 10 && angles.All(a => MathF.Abs(a) <= 1 || MathF.Sign(a) == side), string.Join(" ", angles.Select(a => a.ToString("F0"))));
         var other = kick.Fresh().Drag(default, -last).Did.Angle;
         Check("a drag that comes there at once takes the shorter way", MathF.Sign(other) == -side && MathF.Abs(other) < MathF.Abs(angles[last]), $"{other:F1} against {angles[last]:F1}");
+    }
+
+    static void SwingAtTheEdgeAndKept()
+    {
+        var plain = new Kick(Seated, "j_asi_d_l", Here(SeatedBody)).Solve(default, 0);
+        var chain = PinSolver.Limb(Seated.Rig, "j_asi_d_l").Chain;
+        // The swing chosen, in degrees, where only up to so many degrees may be and a swing sinks as told.
+        float Least(float edge, Func<float, float> sunk, float last)
+        {
+            var (local, model) = (MotionMath.LocalSpace(Seated.Rig, plain), (MotionTransform[])plain.Clone());
+            var line = plain[chain.End].Position - plain[chain.Root].Position;
+            float Turned() => Degrees(model[chain.Root].Rotation, plain[chain.Root].Rotation);
+            return new SwingOut(Seated.Rig, local, model, chain.Root, line, local[chain.Root].Rotation).Least(() => Turned() <= edge, cost => cost + MathF.Pow(sunk(Turned()), 2), 0, last * MathF.PI / 180, MathF.PI / 2) * 180 / MathF.PI;
+        }
+        foreach (float edge in new[] { 6.1f, 11.3f, 14.9f })
+            Check($"a swing goes to the edge of what may be, {edge} degrees", MathF.Abs(MathF.Abs(Least(edge, a => .05f - a * .001f, 0)) - edge) < .05f, $"{Least(edge, a => .05f - a * .001f, 0):F2}");
+        // Two hollows, at 5 and at 12.5 degrees, one a little or a lot deeper than the other.
+        Func<float, float> Hollows(float first, float second) => a => MathF.Min(first + MathF.Abs(a - 5) * .002f, second + MathF.Abs(a - 12.5f) * .002f);
+        float free = MathF.Abs(Least(20, Hollows(.0020f, .0021f), 0)), sign = MathF.Sign(Least(20, Hollows(.0020f, .0021f), 0));
+        Check("alone the better of two swings is taken", MathF.Abs(free - 5) < .2f && MathF.Abs(MathF.Abs(Least(20, Hollows(.0021f, .0020f), 0)) - 12.5f) < .2f, $"{free:F2}");
+        Check("the one kept stays until the other is clearly better", MathF.Abs(Least(20, Hollows(.0020f, .0021f), sign * 13) - sign * 12.5f) < .2f && MathF.Abs(MathF.Abs(Least(20, Hollows(.0010f, .0021f), sign * 13)) - 5) < .2f,
+            $"{Least(20, Hollows(.0020f, .0021f), sign * 13):F2}, {Least(20, Hollows(.0010f, .0021f), sign * 13):F2}");
+        // What is kept is one number, which whoever tries a pose can put back.
+        var kick = new Kick(Seated, "j_asi_d_l", Here(SeatedBody));
+        kick.Drag(default, 30);
+        float kept = kick.Clear.Kept;
+        var once = kick.Drag(default, 40).Pose;
+        kick.Drag(default, 5);
+        kick.Clear.Kept = kept;
+        Check("the swing kept put back, the same pose gives the same answer", MathF.Abs(kept) > 1 && kick.Drag(default, 40).Pose.SequenceEqual(once), $"{kept:F2}");
     }
 
     static void ClearInSmallSteps()

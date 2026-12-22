@@ -8,6 +8,12 @@ namespace LinkIk.Posing;
 /// </summary>
 public interface IContactArm
 {
+    /// <summary>
+    /// What the drag keeps from one frame to the next: one object for the whole drag, given to every whole-arm solve of it, and
+    /// <see cref="ReachWay.Keep"/> called once a frame, for the pose shown. The contact tells in it which solves are its own.
+    /// </summary>
+    ReachWay Way { get; }
+
     /// <summary>The last stage a whole arm may run (<see cref="ArmReachSolver.Solve"/>); without a meaning for a limb alone.</summary>
     ArmStage ArmCap { get; set; }
 
@@ -26,7 +32,6 @@ public sealed class ContactArm : IContactArm
     private readonly LimbRest rest;
     private readonly ArmChain? arm;
     private readonly bool holdHead;
-    private readonly ReachWay way = new();
 
     private ContactArm(PoseRig skeleton, PinChain limb, LimbRest rest, ArmChain? arm, bool holdHead) =>
         (this.skeleton, this.limb, this.rest, this.arm, this.holdHead) = (skeleton, limb, rest, arm, holdHead);
@@ -48,10 +53,12 @@ public sealed class ContactArm : IContactArm
     public ArmStage Stage { get; private set; }
 
     /// <summary>
-    /// The last <see cref="MoveTo"/> is the pose shown: a whole arm stays on its way round a body from there (<see cref="ReachWay"/>). Once a frame, after
-    /// <see cref="HandContactDrag"/> too, which moves the arm last to the pose it gives.
+    /// The last <see cref="MoveTo"/> is the pose shown, or what <see cref="HandContactDrag"/> made of it: a whole arm stays on its way round a body from
+    /// there, and so does a settled palm (<see cref="ReachWay"/>). Once a frame, after both.
     /// </summary>
-    public void Keep() => way.Keep();
+    public void Keep() => Way.Keep();
+
+    public ReachWay Way { get; } = new();
 
     public MotionTransform[] MoveTo(MotionTransform[] pose, Vector3 aim, float bend)
     {
@@ -60,7 +67,7 @@ public sealed class ContactArm : IContactArm
         if (arm == null)
             PinSolver.Reach(skeleton, local, model, limb, aim, rest, 1, bend);
         else
-            (Stage, _) = ArmReachSolver.Solve(skeleton, local, model, arm, aim, bend, holdHead, start, Obstacle ?? arm.Body, most: ArmCap, way: way);
+            (Stage, _) = ArmReachSolver.Solve(skeleton, local, model, arm, aim, bend, holdHead, start, Obstacle ?? arm.Body, most: ArmCap, way: Way);
         // Every bone the solve left alone keeps the pose's own value.
         var target = (MotionTransform[])pose.Clone();
         var replaced = new bool[pose.Length];

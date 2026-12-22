@@ -12,8 +12,8 @@ public readonly record struct LimbClearing(float Angle, float Before, float Afte
 /// where the solve has them. When no swing brings it out, the one it sinks least with is taken. The skin the limb grows out of (a leg's own
 /// hips, buttocks and belly) doesn't count at the middle of its upper bone, and wholly from the middle joint on: every raised leg folds against it.
 /// <para>
-/// One object per drag: it remembers the side a limb was swung to, so a limb pushed on into a body never flips to the other side; a pose that is
-/// clear again without a swing forgets it. Every pose given is a solve from the drag's start, never one of this class's own answers. For a pose
+/// One object per drag: it remembers the last swing (<see cref="Kept"/>), so a limb pushed on into a body never flips to the other side, nor to
+/// another swing on its own side until that costs less than half; a pose that is clear again without a swing forgets it. Every pose given is a solve from the drag's start, never one of this class's own answers. For a pose
 /// solved past what it touches the answer returns to no swing at once, as that pose needs none. One thread at a time.
 /// </para>
 /// </summary>
@@ -47,7 +47,6 @@ public sealed class LimbClear
     private readonly MotionTransform[] start;
     private readonly (int From, int To, float T, float Radius, float Root)[] samples;
     private readonly float[] allowed;
-    private int side;
 
     private LimbClear(PoseRig skeleton, PinChain limb, MotionTransform[] start, IArmObstacle body, BodyShape? shape)
     {
@@ -87,6 +86,12 @@ public sealed class LimbClear
     public static LimbClear? For(PoseRig skeleton, string end, MotionTransform[] start, IArmObstacle body, BodyShape? shape = null) =>
         PinSolver.Limb(skeleton, end).Chain is { Shape: PinChainShape.Limb } limb ? new LimbClear(skeleton, limb, start, body, shape) : null;
 
+    /// <summary>
+    /// The swing the next <see cref="Apply"/> starts from, in degrees, 0 for none: all that is kept from one to the next. Whoever tries poses that
+    /// aren't shown puts it back after them.
+    /// </summary>
+    public float Kept { get; set; }
+
     /// <summary>What the last <see cref="Apply"/> did.</summary>
     public LimbClearing Last { get; private set; }
 
@@ -101,7 +106,7 @@ public sealed class LimbClear
         var line = solved[limb.End].Position - solved[limb.Root].Position;
         if (!(before > Sinks) || line.Length() < 1e-6f)
         {
-            side = 0;
+            Kept = 0;
             return solved;
         }
         var (upper, lower) = (solved[limb.Mid].Position - solved[limb.Root].Position, solved[limb.End].Position - solved[limb.Mid].Position);
@@ -113,21 +118,21 @@ public sealed class LimbClear
         var rest = skeleton.Bones[limb.End].Reference.Rotation;
         var range = JointLimits.For(skeleton, limb.End);
         var (from, now) = (JointLimits.Angles(rest, start[limb.End].Rotation), JointLimits.Angles(rest, local[limb.End].Rotation));
-        var angle = new SwingOut(skeleton, local, model, limb.Root, line, start[limb.Root].Rotation).Least(cost =>
+        var side = MathF.Abs(Kept) >= SideFrom ? MathF.Sign(Kept) : 0;
+        // The end keeps its turn, so what the swing turns above it its own joint takes up.
+        bool May() => range is not { } limit || JointLimits.Angles(rest, Quaternion.Inverse(Quaternion.Normalize(model[above].Rotation)) * holds) is var angles &&
+            (JointLimits.Excess(limit, angles, from) <= Inside || JointLimits.Excess(limit, angles, now) <= Inside);
+        var angle = new SwingOut(skeleton, local, model, limb.Root, line, start[limb.Root].Rotation).Least(May, cost =>
         {
-            // The end keeps its turn, so what the swing turns above it its own joint takes up.
-            if (range is { } limit && JointLimits.Angles(rest, Quaternion.Inverse(Quaternion.Normalize(model[above].Rotation)) * holds) is var angles &&
-                JointLimits.Excess(limit, angles, from) > Inside && JointLimits.Excess(limit, angles, now) > Inside)
-                return float.PositiveInfinity;
             for (var s = 0; s < samples.Length; s++)
                 for (var p = 0; p < body.Parts; p++)
                     cost += MathF.Max(0, Deeper(s, p, model) - Sinks) is var sunk ? sunk * sunk : 0;
             return cost;
-        }, side, most);
+        }, side, Kept * Rad, most);
+        // Under a degree the side stays the one it was.
+        Kept = side != 0 && MathF.Abs(angle) < SideFrom * Rad ? side * SideFrom : angle / Rad;
         if (angle == 0)
             return solved;
-        if (MathF.Abs(angle) >= SideFrom * Rad)
-            side = MathF.Sign(angle);
         PinSolver.HoldTurn(skeleton, local, model, limb.End, holds);
         if (helper >= 0)
         {

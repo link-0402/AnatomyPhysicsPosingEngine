@@ -88,16 +88,13 @@ public sealed class ContactSurface : IArmObstacle
         var world = Vector3.Transform(point, World);
         var (far, signed) = (max * Scale, max * Scale);
         actor = -1;
-        if (!noHair && Surface.Closest(world, far) is { } spot)
-        {
-            (signed, actor) = (spot.Distance, spot.Actor);
-            if (Surface.IsHair(spot.Triangle) && Vector3.Dot(world - spot.Point, spot.Normal) < 0)
-                signed = -signed;
-        }
         // Each body on its own: the point may lie in one and nearer to another's skin.
         for (var slot = 0; slot < Surface.Actors.Count; slot++)
-            if (Surface.Side(slot, world) is var side && (side < 1 || noHair) && side * Surface.Distance(slot, world, far) is var from && from < signed)
+            if (Surface.Side(slot, world) * Surface.Distance(slot, world, far) is var from && from < signed)
                 (signed, actor) = (from, Surface.Actors[slot]);
+        // Hair tells only outside of every body, and nearer than the skin.
+        if (!noHair && signed > 0 && Surface.ClosestHair(world, signed) is { } spot)
+            (signed, actor) = (Vector3.Dot(world - spot.Point, spot.Normal) < 0 ? -spot.Distance : spot.Distance, spot.Actor);
         return signed / Scale;
     }
 
