@@ -24,6 +24,7 @@ static class ArmTests
             Sliding(check, s);
             SomebodyElse(check, s);
             Leaning(check, s);
+            Told(check, s);
         }
         Mirror(check, body);
         Limits(check, body);
@@ -122,6 +123,61 @@ static class ArmTests
                 link = MathF.Max(link, MathF.Abs(Vector3.Distance(model[b].Translation, model[parent].Translation) - Vector3.Distance(before[b].Translation, before[parent].Translation)));
         }
         check($"{s} writes nothing but the arm, keeps sizes and lengths", others == 0 && sizes < 1e-5f && link < 1e-5f, $"{others}, {sizes}, {link * 1000:F4} mm");
+    }
+
+    /// <summary>A held arm made again from what is told of it, by a rig that has only the bones.</summary>
+    static void Told(Action<string, bool, string> check, Scene s)
+    {
+        var (solver, state) = s.Find(s.On(Torso, new(s.Rig.Out * .5f, -.3f, .8f)));
+        if (state != ArmState.Held)
+        {
+            check($"{s} told arm: there is one", false, state.ToString());
+            return;
+        }
+        var told = solver.Pose.Tell(s.Frame);
+        var bare = new ArmRig(new BodyData(s.Body.Bones.ToArray(), [], [], [], []), s.Rig.Left);
+        var frame = bare.Read(s.Model, s.World);
+        var pose = bare.Build(frame, told, out float shortBy);
+        var (meant, made) = (s.Model.ToArray(), s.Model.ToArray());
+        solver.Pose.Write(s.Rig, s.Frame, meant, s.World);
+        pose.Write(bare, frame, made, s.World);
+        float arm = 0, fingers = 0;
+        for (int b = 0; b < made.Length; b++)
+        {
+            bool finger = Array.IndexOf(s.Rig.FingerBones, s.Rig.Carrier[b]) >= 0;
+            float off = Apart(made[b], meant[b]);
+            if (finger) fingers = MathF.Max(fingers, Vector3.Distance(made[b].Translation, meant[b].Translation));
+            else arm = MathF.Max(arm, off);
+        }
+        check($"{s} told arm: the same without a mesh", pose.Reaches && shortBy == 0 && arm < 1e-4f && fingers < .005f, $"bones {arm}, fingers {fingers * 1000:F1} mm");
+        var ask = s.On(Torso, new(s.Rig.Out * .5f, -.3f, .8f));
+        check($"{s} told arm: says which way its palm lies", Vector3.Dot(told.Outward(bare), ask.Outward) > .9f, $"{told.Outward(bare)} for {ask.Outward}");
+
+        // Too far away: pulled in on its line, as long as the arm is.
+        var far = told with { Wrist = told.Wrist + Vector3.Normalize(told.Wrist - s.Frame.ToWorld(solver.Pose.ShoulderAt)) * 1.5f };
+        pose = bare.Build(frame, far, out shortBy);
+        float reach = Vector3.Distance(pose.WristAt, pose.ShoulderAt);
+        check($"{s} told arm: one too far is pulled in", pose.Reaches && shortBy > .8f && MathF.Abs(reach - frame.Upper - frame.Fore) < .001f &&
+            MathF.Abs(Vector3.Distance(frame.ToWorld(pose.WristAt), far.Wrist) - shortBy) < 1e-4f, $"{shortBy * 1000:F0} mm short, {reach * 1000:F0} mm long");
+        var grip = told.Grip;
+        grip[2] = new(float.NaN, 0);
+        ArmTold[] wrong = [told with { Wrist = new(float.NaN) }, told with { Wrist = new(float.PositiveInfinity) }, told with { Hand = default }, told with { Swing = float.NaN }, told with { Grip = grip }];
+        check($"{s} told arm: nonsense gives none", wrong.All(w => !bare.Build(frame, w, out _).Reaches), "");
+
+        var way = new ArmWay(bare);
+        pose = bare.Build(frame, told, out _);
+        long bytes = long.MaxValue;
+        int calls = 0;
+        for (int round = 0; round < 4; round++)
+        {
+            way.Release();
+            long before = GC.GetAllocatedBytesForCurrentThread();
+            for (calls = 1; calls < 100 && !way.Find(frame, s.Model, s.World, pose); calls++) { }
+            s.Model.CopyTo(made, 0);
+            way.Write(.5f, frame, bare.Build(frame, told, out _), made, s.World);
+            bytes = Math.Min(bytes, GC.GetAllocatedBytesForCurrentThread() - before);
+        }
+        check($"{s} told arm: a way there without a body, without allocating", way.Found && way.Excess < .01f && bytes == 0, $"{calls} calls, {way.Excess * 1000:F1} mm, {bytes} B");
     }
 
     /// <summary>The shoulder's helper turns with the arm: never far in one small step.</summary>

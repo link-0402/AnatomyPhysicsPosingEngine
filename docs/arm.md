@@ -182,6 +182,26 @@ none. That is why it runs on a worker.
 
 Leaning forward alone does not help: from 10 degrees on the chests meet, and the shoulder is no better placed. What helps is mostly to turn the
 reaching shoulder forward, by 15 to 45 degrees.
+
+## An arm told to another machine
+
+Somebody else's screen needs neither the search nor the mesh to show the arm that was found:
+
+```csharp
+ArmTold told = solver.Pose.Tell(frame);                       // wrist, hand's turn, elbow, collarbone, fingers
+
+// There, on a body made of nothing but its bones:
+var rig = new ArmRig(new BodyData(bones, [], [], [], []), left);
+var pose = rig.Build(rig.Read(model, modelToWorld), told, out float shortBy);
+pose.Write(rig, frame, model, modelToWorld);
+```
+
+`Wrist` and `Hand` are in the common space. Send them against the skin the hand lies on, or a body that breathes out of step moves away from under
+it. A wrist out of reach is pulled in on its line from the shoulder and `shortBy` says how far. Numbers that are not finite give no arm. The limits
+are the caller's to check (`ArmLimits.Keep`). `ArmWay.Find` without a clearance gives the way there and back, still round the trunk by its front.
+
+On a recorded body the arm comes out where it was, to a thousandth of a millimetre. A frame of it takes 0.02 ms, and the bones, both rigs and both ways 0.1 MB.
+
 ## The way there
 
 ```csharp
@@ -219,6 +239,7 @@ dotnet run --project LinkIk.Tests -c Release -- slideoutfits <folder> [names]
 dotnet run --project LinkIk.Tests -c Release -- pair <recording> [frame] [right|left] [front|back|beside]
 dotnet run --project LinkIk.Tests -c Release -- pairoutfits <recording> <folder> [names]
 dotnet run --project LinkIk.Tests -c Release -- lean <recording> [cm] [right|left]
+dotnet run --project LinkIk.Tests -c Release -- armcost <recording>
 ```
 
 The first two put a hand on spots all over the body, with any turn of the hand and with four given directions, and

@@ -10,7 +10,7 @@ readonly record struct Limb(Vector3 A, Vector3 B, float RadiusA, float RadiusB);
 /// solver works in body space: the model axes as the chest carries them, from the collarbone's pivot, in
 /// common-space metres.
 /// </summary>
-public sealed class ArmRig {
+public sealed partial class ArmRig {
     internal const int Fingers = 5;
     static readonly string[] FingerNames = ["j_hito_a", "j_naka_a", "j_kusu_a", "j_ko_a", "j_oya_a"];
 

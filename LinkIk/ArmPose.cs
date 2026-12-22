@@ -61,7 +61,11 @@ public readonly partial struct ArmPose {
 
     internal static ArmPose Build(ArmRig rig, in ArmFrame frame, in Seat seat, in ArmSetting s) {
         var hand = HandTurn(rig, seat, s);
-        var wrist = WristOf(rig, frame, seat, s, hand);
+        return Build(rig, frame, WristOf(rig, frame, seat, s, hand), hand, s);
+    }
+
+    /// <param name="pull">A wrist out of the arm's length is brought in to where it reaches.</param>
+    internal static ArmPose Build(ArmRig rig, in ArmFrame frame, Vector3 wrist, Quaternion hand, in ArmSetting s, bool pull = false) {
         float length = frame.Upper + frame.Fore;
 
         // The collarbone follows the wrist, as in the game's clips.
@@ -75,8 +79,15 @@ public readonly partial struct ArmPose {
 
         var line = wrist - shoulder;
         float far = line.Length();
-        if (!(far > MathF.Abs(frame.Upper - frame.Fore) + 1e-4f && far < length - 1e-5f)) return default;
+        float least = MathF.Abs(frame.Upper - frame.Fore) + 1e-4f;
+        bool reaches = far > least && far < length - 1e-5f;
+        if (!reaches && !(pull && far > 1e-4f)) return default;
         var way = line / far;
+        if (!reaches) {
+            far = Math.Clamp(far, least + 1e-4f, length - 1e-4f);
+            wrist = shoulder + way * far;
+            line = way * far;
+        }
 
         // The elbow's natural side, likewise.
         v = Sided(rig, line) / length;

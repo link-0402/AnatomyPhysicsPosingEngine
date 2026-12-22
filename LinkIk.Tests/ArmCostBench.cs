@@ -113,6 +113,58 @@ static class ArmCostBench
             string Times(List<float> of) => $"p50 {ArmBench.Pick(of, .5f):F2} p99 {ArmBench.Pick(of, .99f):F2} max {ArmBench.Pick(of, 1):F2} ms ({of.Count})";
             Console.WriteLine($"  {(two ? "both bodies" : "one body")}: posed {Times(pose)}; a hand held {Times(hold)}; dragged {Times(drag)}, {ArmBench.Pick(asked, .5f):F0} queries, p99 {ArmBench.Pick(asked, .99f):F0}");
         }
+        Told(f, holder, data, stand, Say);
         return true;
+    }
+
+    // An arm that was told, on the real body: what its rig without a mesh takes, a frame of it, and how far its bones are off.
+    static void Told(Fixture f, FixtureBody holder, BodyData data, Matrix4x4 stand, Action<string, (float, float)> say)
+    {
+        say("somebody whose arms are told: bones, both arms and their ways", Making(() =>
+        {
+            var body = new BodyData(data.Bones.ToArray(), [], [], [], []);
+            ArmRig[] arms = [new(body, true), new(body, false)];
+            return (arms, new ArmWay(arms[0]), new ArmWay(arms[1]));
+        }));
+        foreach (bool left in new[] { true, false })
+        {
+            var now = PairBench.At(f, holder, data, stand, 0);
+            var s = ArmBench.Make("told", new(PairBench.Posed(data, now[0]), PairBench.Posed(data, now[1])), data, left, 1);
+            var bare = new ArmRig(new BodyData(data.Bones.ToArray(), [], [], [], []), left);
+            List<float> arm = [], fingers = [], time = [], ways = [];
+            var (meant, made, way) = (new Matrix4x4[data.Bones.Length], new Matrix4x4[data.Bones.Length], new ArmWay(bare));
+            var place = PairBench.Posed(data, now[0]).ModelToWorld;
+            foreach (var ask in ArmBench.Spots(s, .08f))
+            {
+                var solver = new ArmSolver(s.Rig);
+                ArmState state;
+                do state = solver.Update(s.Frame, ask, s.Points, s.Own, 1 / 60f);
+                while (state == ArmState.Searching);
+                if (state != ArmState.Held) continue;
+                var told = solver.Pose.Tell(s.Frame);
+                now[0].Model.CopyTo(meant, 0);
+                solver.Pose.Write(s.Rig, s.Frame, meant, place);
+                for (int round = 0; round < 3; round++)
+                {
+                    now[0].Model.CopyTo(made, 0);
+                    var clock = Stopwatch.StartNew();
+                    var frame = bare.Read(made, place);
+                    var pose = bare.Build(frame, told, out _);
+                    pose.Write(bare, frame, made, place);
+                    if (round > 0) time.Add((float)clock.Elapsed.TotalMilliseconds);
+                    way.Release();
+                    clock.Restart();
+                    while (!way.Find(frame, now[0].Model, place, pose)) { }
+                    if (round > 0) ways.Add((float)clock.Elapsed.TotalMilliseconds);
+                }
+                for (int b = 0; b < made.Length; b++)
+                {
+                    float off = Vector3.Distance(made[b].Translation, meant[b].Translation) * 1000;
+                    (Array.IndexOf(s.Rig.FingerBones, s.Rig.Carrier[b]) >= 0 ? fingers : arm).Add(off);
+                }
+            }
+            Console.WriteLine($"  told, {(left ? "left" : "right")}: arm bones off by {ArmBench.Pick(arm, 1):F3} mm at most, fingers p99 {ArmBench.Pick(fingers, .99f):F1} max {ArmBench.Pick(fingers, 1):F1} mm; " +
+                $"a frame p50 {ArmBench.Pick(time, .5f):F3} p99 {ArmBench.Pick(time, .99f):F3} ms, finding a way p50 {ArmBench.Pick(ways, .5f):F2} max {ArmBench.Pick(ways, 1):F2} ms ({time.Count / 2} arms)");
+        }
     }
 }

@@ -70,6 +70,10 @@ public sealed class ArmWay {
         handTurn = default;
     }
 
+    /// <summary>The same way with no body to keep out of but one's own trunk, which it goes round by the front. For an arm that was told.</summary>
+    public bool Find(in ArmFrame frame, ReadOnlySpan<Matrix4x4> model, in Matrix4x4 modelToWorld, in ArmPose to) =>
+        Find(frame, model, modelToWorld, to, Nobody.There, default);
+
     /// <summary>Look for the way, over as many calls as it takes. Once found it stays until <see cref="Release"/>.</summary>
     /// <param name="model">The animated pose the frame was read from.</param>
     /// <param name="to">The arm to go to, made for this frame.</param>
