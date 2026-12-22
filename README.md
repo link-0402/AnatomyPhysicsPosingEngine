@@ -16,6 +16,8 @@ git submodule with a `ProjectReference`, the way LinkUi is.
   it). The library knows nothing of triangles, capsules or point clouds beyond the providers it ships.
 - **Body providers** behind the clearance interface: points on the skin posed with its own weights (the live
   test), a surface with proven bounds, and capsules. See [docs/clearance.md](docs/clearance.md).
+- **The skin as a surface**, for picking a spot and landing a hand on it: the triangle under the cursor, the
+  nearest skin, the skin round a spot, seating the hand. See [docs/surface.md](docs/surface.md).
 - **Fixtures.** A recording format (rig, mesh, weights once; bones and hand records per frame), its loader, an
   offline reference measure against the skinned mesh, and a bench that replays recordings.
 

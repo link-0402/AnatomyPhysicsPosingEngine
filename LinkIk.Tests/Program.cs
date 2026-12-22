@@ -25,6 +25,12 @@ if (args.Contains("open")) {
     return failed;
 }
 
+if (args.Contains("skintests")) {
+    SkinSurfaceTests.Run(Check);
+    Console.WriteLine(failed == 0 ? "all passed" : $"{failed} failed");
+    return failed;
+}
+
 if (args.Contains("round4")) {
     RoundFour.Run(Check);
     Console.WriteLine(failed == 0 ? "all passed" : $"{failed} failed");
@@ -231,6 +237,7 @@ foreach (var provider in all) {
 }
 Check("queries allocate nothing and intervals cover the reference", Bench.Run());
 RegionTests.Run(Check);
+SkinSurfaceTests.Run(Check);
 RoundThree.Run(Check);
 RoundFour.Run(Check);
 OpenSurface.Run(Check);
