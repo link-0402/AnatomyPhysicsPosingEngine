@@ -67,7 +67,7 @@ static class SlideBench
     }
 
     /// <summary>Drags along the skin and back, at 30 cm a second. The mouse does not care what an arm can do.</summary>
-    static bool Drags(ArmBench.Scene s, int count, int steps)
+    internal static bool Drags(ArmBench.Scene s, int count, int steps)
     {
         var spots = ArmBench.Spots(s, .06f).Where(a => ArmBench.Find(s, a).State == ArmState.Held).ToArray();
         if (spots.Length == 0) return true;
@@ -190,7 +190,7 @@ static class SlideBench
     }
 
     /// <summary>Clicks all over the body: the spot itself, or the nearest one round it that an arm can hold.</summary>
-    static bool Clicks(ArmBench.Scene s, float apart)
+    internal static bool Clicks(ArmBench.Scene s, float apart)
     {
         var spots = ArmBench.Spots(s, apart).Where(a => ArmBench.Place(s, a) != "lower leg").ToArray();
         var rows = new (bool Itself, ArmState State, float Off, int Calls, int Most)[spots.Length];

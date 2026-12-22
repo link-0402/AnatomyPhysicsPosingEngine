@@ -144,6 +144,20 @@ smoothed over 8 mm for the place and 20 mm for the way it faces, clothes include
 
 `PointSurface.Anchor` and `Where` carry a spot with the skin round it, for as long as the surface lives.
 
+## Somebody else's skin
+
+Nothing in the arm knows whose skin it is on. Put both bodies in one scene, yours first, and give each its own root in the same metres:
+
+```csharp
+var frame = new ClearanceFrame(new BodySnapshot(me, them));       // once per pair, not in the pose pass
+var surface = new PointSurface(frame.Snapshot);
+frame.Bind([new(0, myModel, myScale, Matrix4x4.Identity), new(1, theirModel, theirScale, theirRootFromMine)]);   // every frame
+surface.Rebind(own);                                              // only your own arm is left out: their arms are in the way
+```
+
+A spot on them goes with them (`Anchor`, `Where`). When they are gone, bind them where they were last for the way back: a scene
+with one body missing answers nothing.
+
 ## The way there
 
 ```csharp
@@ -178,6 +192,8 @@ dotnet run --project LinkIk.Tests -c Release -- gripoutfits <folder> [names]
 dotnet run --project LinkIk.Tests -c Release -- way <recording> [frame]
 dotnet run --project LinkIk.Tests -c Release -- slide <recording> [frame] [right|left]
 dotnet run --project LinkIk.Tests -c Release -- slideoutfits <folder> [names]
+dotnet run --project LinkIk.Tests -c Release -- pair <recording> [frame] [right|left] [front|back|beside]
+dotnet run --project LinkIk.Tests -c Release -- pairoutfits <recording> <folder> [names]
 ```
 
 The first two put a hand on spots all over the body, with any turn of the hand and with four given directions, and
@@ -194,6 +210,9 @@ straight over.
 
 `slide` drags hands up to 30 cm over the body and back, 5 mm a frame, with a rest at the far end, and compares where they get to with a
 solver alone at the same spot. It clicks all over the body, and leaves hands at edges while the recorded body moves on.
+
+`pair` puts the hand on a second body: facing it 45 cm ahead, turned away, or beside it. The same checks, then hands left there while
+both bodies move. `pairoutfits` does it with a clothed one.
 
 On the recording (both arms) and 16 bodies:
 
@@ -212,3 +231,11 @@ On the recording (both arms) and 16 bodies:
   does: it goes another 7 mm (left) and 24 mm (right) deeper at the median, against 39 and 28 blended. The `way` bench fails on that.
 - Swaying, 672 of 702 spots stay calm. At the others the arm twitches or lets go now and then. A single frame can move
   the fingertips up to 30 mm where the hand has to turn.
+
+On a second body, the recorded one from three sides (both arms) and 12 clothed ones:
+
+- The solver misses 1.0 % of what the exhaustive search holds with 5 mm to spare on the recorded body (7 of 699).
+- Of 2,270 arms one limb presses in 0.4 mm further than allowed, none of the others does.
+- 720 drags: never let go, no limb in either body.
+- Of 1,673 clicks 639 are held, against 411 of the asked spots themselves. Only spots within 75 cm of the shoulder are asked for.
+- Of 506 hands left there while both bodies move 6 let go. For one of them there was still an arm within a step.

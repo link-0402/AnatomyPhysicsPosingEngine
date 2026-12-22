@@ -10,6 +10,7 @@ using System.Text;
 static class ArmBench
 {
     internal const int LeftArm = 1, RightArm = 2;
+    const float Reach = .75f; // metres from the shoulder: what lies further off on another body is no question
 
     /// <summary>
     /// The truth, by brute force: every triangle of the body but the arm's own, the distance to the nearest one
@@ -19,7 +20,8 @@ static class ArmBench
     {
         readonly (Vector3 A, Vector3 B, Vector3 C)[] faces;
 
-        public Bare(BodyPose pose, int region)
+        /// <param name="other">Another body, all of it.</param>
+        public Bare(BodyPose pose, int region, BodyPose? other = null)
         {
             var body = pose.Body;
             var own = new bool[body.Positions.Length];
@@ -31,6 +33,10 @@ static class ArmBench
                 foreach (var w in body.Weights(v)) if (w.Weight > most) (own[v], most) = (body.BoneRegions[w.Bone] == region, w.Weight);
             });
             faces = [.. body.Faces(0).ToArray().Where(t => !(own[t.A] || own[t.B] || own[t.C])).Select(t => (at[t.A], at[t.B], at[t.C]))];
+            if (other == null) return;
+            var there = new Vector3[other.Body.Positions.Length];
+            Parallel.For(0, there.Length, v => there[v] = other.Blend(v));
+            faces = [.. faces, .. other.Body.Faces(0).ToArray().Select(t => (there[t.A], there[t.B], there[t.C]))];
         }
 
         /// <summary>The least gap along a limb, every 5 mm. A distance changes no faster than the point moves, so what
@@ -91,6 +97,7 @@ static class ArmBench
     {
         public required string Name;
         public required BodyPose Pose;
+        public BodyPose? Touched; // whose skin it is, when that is somebody else
         public required ArmRig Rig;
         public required ArmFrame Frame;
         public required PointSurface Points;
@@ -149,34 +156,43 @@ static class ArmBench
         }
     }
 
-    internal static Scene Make(string name, BodySnapshot snap, BodyData data, bool left)
+    /// <param name="touched">The actor whose skin the hand goes on, when it is not the arm's own.</param>
+    internal static Scene Make(string name, BodySnapshot snap, BodyData data, bool left, int? touched = null)
     {
         var pose = snap.Bodies.ToArray().First(b => b.Body == data);
+        var other = touched is { } actor ? snap.Bodies.ToArray().First(b => b.Actor == actor) : null;
         int region = left ? LeftArm : RightArm;
         Part[] own = [new(pose.Actor, 0, region)];
         var points = new PointSurface(snap, range: .025f); // farther than any answer matters here
         points.Rebind(own);
         var rig = new ArmRig(data, left);
-        var (at, way) = RealPoints.Skin(pose, data, region);
+        var (at, way) = other == null ? RealPoints.Skin(pose, data, region) : RealPoints.Skin(other, other.Body);
+        var frame = rig.Read(pose.Model, pose.ModelToWorld);
         // Skin under clothes is inside the body. Only what lies open can be touched.
         var open = Enumerable.Range(0, at.Length).AsParallel().AsOrdered()
-            .Where(i => way[i].LengthSquared() > .5f && points.Query(Sweep.Ball(at[i] + way[i] * .008f), own).Gap > .004f).ToArray();
+            .Where(i => way[i].LengthSquared() > .5f && (other == null || Vector3.Distance(at[i], frame.ToWorld(default)) < Reach) && points.Query(Sweep.Ball(at[i] + way[i] * .008f), own).Gap > .004f).ToArray();
         var scene = new Scene
         {
-            Name = name, Pose = pose, Rig = rig, Frame = rig.Read(pose.Model, pose.ModelToWorld), Points = points,
-            Truth = new Bare(pose, region), Own = own, At = [.. open.Select(i => at[i])], Way = [.. open.Select(i => way[i])]
+            Name = name, Pose = pose, Touched = other, Rig = rig, Frame = frame, Points = points,
+            Truth = new Bare(pose, region, other), Own = own, At = [.. open.Select(i => at[i])], Way = [.. open.Select(i => way[i])]
         };
         scene.Index();
         return scene;
     }
 
-    internal static Scene Recorded(Fixture f, int frame, bool left)
+    /// <summary>The recorded body with its skin, as one piece.</summary>
+    internal static (FixtureBody Holder, BodyData Data) Holder(Fixture f)
     {
         var holder = f.Bodies.First(b => b.Skin != null);
         var regions = RealBody.Regions(holder.Bones);
         var byName = new Dictionary<string, int>();
         for (int b = 0; b < holder.Bones.Count; b++) byName.TryAdd(holder.Bones[b].Name, regions[b]);
-        var data = holder.ToBodyData(n => byName.GetValueOrDefault(n)).Joined();
+        return (holder, holder.ToBodyData(n => byName.GetValueOrDefault(n)).Joined());
+    }
+
+    internal static Scene Recorded(Fixture f, int frame, bool left)
+    {
+        var (holder, data) = Holder(f);
         var origin = f.Record(frame, holder.Gen)!.Root("in").T;
         return Make($"recording, frame {frame}", f.Snapshot(frame, "in", b => b == holder ? data : b.ToBodyData(), origin), data, left);
     }
@@ -192,9 +208,10 @@ static class ArmBench
 
     internal static string Place(Scene s, in ArmAsk ask)
     {
-        Matrix4x4.Invert(s.Pose.ModelToWorld, out var back);
+        var body = s.Touched ?? s.Pose;
+        Matrix4x4.Invert(body.ModelToWorld, out var back);
         var p = Vector3.Transform(ask.Spot, back);
-        var n = Vector3.TransformNormal(ask.Outward, back) * s.Pose.RootScale.X;
+        var n = Vector3.TransformNormal(ask.Outward, back) * body.RootScale.X;
         float height = Bone("j_kao").Y / 1.363f;
         string side = p.X * s.Rig.Out < -.03f ? "far" : p.X * s.Rig.Out > .03f ? "own" : "mid";
         string way = n.Z > .5f ? "front" : n.Z < -.5f ? "back" : "side";
@@ -208,8 +225,8 @@ static class ArmBench
 
         Vector3 Bone(string name)
         {
-            for (int b = 0; b < s.Pose.Body.Bones.Length; b++)
-                if (s.Pose.Body.Bones[b].Name == name) return s.Pose.Model[b].Translation;
+            for (int b = 0; b < body.Body.Bones.Length; b++)
+                if (body.Body.Bones[b].Name == name) return body.Model[b].Translation;
             return default;
         }
     }
@@ -333,7 +350,7 @@ static class ArmBench
     // Over a whole run: one arm of one body has too few spots for a share of three in a hundred. It is only told then.
     static int couldAll, missedAll;
 
-    static bool Missed(bool judged)
+    internal static bool Missed(bool judged)
     {
         bool ok = !judged || missedAll <= couldAll * .03f;
         Console.WriteLine($"{(!judged ? "    " : ok ? "ok  " : "FAIL")} over all of them the solver missed {missedAll} of {couldAll} that the exhaustive search holds with 5 mm room ({100f * missedAll / Math.Max(1, couldAll):F1} %)");
@@ -542,7 +559,7 @@ static class ArmBench
         Vector3.Normalize(s.Rig.PalmPoint - s.Rig.PalmSide * Vector3.Dot(s.Rig.PalmPoint, s.Rig.PalmSide)), p.Hand), s.Frame.Turn);
 
     /// <summary>After letting go: is there an arm within a step of the last one after all? A dense look around it.</summary>
-    static bool Beside(Scene s, in ArmAsk ask, in ArmPose last, Vector3 fingers)
+    internal static bool Beside(Scene s, in ArmAsk ask, in ArmPose last, Vector3 fingers)
     {
         var back = Quaternion.Conjugate(s.Frame.Turn);
         var seat = new Seat(s.Frame.ToBody(ask.Spot), Vector3.Transform(ask.Outward, back), fingers);

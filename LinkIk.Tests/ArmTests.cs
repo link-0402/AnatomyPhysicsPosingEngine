@@ -22,6 +22,7 @@ static class ArmTests
             Easing(check, s);
             Way(check, s);
             Sliding(check, s);
+            SomebodyElse(check, s);
         }
         Mirror(check, body);
         Limits(check, body);
@@ -556,6 +557,73 @@ static class ArmTests
         check($"{s} takes another surface after a release", Ask(other, upright, near2, 60) == ArmState.Held, other.Solver.State.ToString());
         Ask(other, upright, near2 with { Spot = near2.Spot + near2.Outward * .001f }, 200);
         check($"{s} is not at an edge once it is there", !other.AtEdge, $"{other.AtEdge}");
+    }
+
+    /// <summary>A hand on another body, and another body in the way of a hand on its own.</summary>
+    static void SomebodyElse(Action<string, bool, string> check, Scene s)
+    {
+        // Face to face.
+        Matrix4x4 Ahead(float far) => Matrix4x4.CreateRotationY(MathF.PI) * Matrix4x4.CreateTranslation(0, 0, far) * s.World;
+        PoseInput[] At(Matrix4x4 there) => [new(1, s.Model, Vector3.One, s.World), new(2, s.Model, Vector3.One, there)];
+        BodySnapshot Both(Matrix4x4 there) => new([.. At(there).Select(i => new BodyPose(i.Actor, s.Body, i.Model, i.RootScale, i.Root))]);
+        float Clear(MeshReference mesh, ArmPose p) => s.Limbs(p).Min(l => mesh.Query(l.Sweep, s.Own, l.Press) is var c && c.Quality == Quality.ProvenClear ? c.Gap + l.Press : -1);
+
+        var there = Ahead(.42f);
+        // They sway and turn a little.
+        Matrix4x4 Swayed(float a) => Matrix4x4.CreateRotationY(.06f * MathF.Sin(a)) * there * Matrix4x4.CreateTranslation(0, .01f * MathF.Sin(a), .015f * MathF.Sin(a));
+        ArmAsk On(Vector3 unit, Matrix4x4 at) => new(Vector3.Transform(Torso.At + Torso.Size * unit, at), Vector3.Normalize(Vector3.TransformNormal(unit / Torso.Size, at)));
+        var live = new ClearanceFrame(Both(there));
+        var points = new PointSurface(live.Snapshot);
+        points.Rebind(s.Own);
+        // A spot an arm can hold wherever they sway to: at the edge of its reach the hand rightly stays behind.
+        PointSurface[] ends = [points, new(Both(Swayed(MathF.PI / 2))), new(Both(Swayed(-MathF.PI / 2)))];
+        foreach (var end in ends) end.Rebind(s.Own);
+        var units = Enumerable.Range(0, 60).Select(i => Vector3.Normalize(new Vector3(-s.Rig.Out * (i % 10 - 2) * .15f, i / 10 * .15f - .5f, 1)));
+        var unit = units.FirstOrDefault(u => Enumerable.Range(0, 3).All(k => s.Find(On(u, k == 0 ? there : Swayed(k == 1 ? MathF.PI / 2 : -MathF.PI / 2)), null, ends[k]).State == ArmState.Held));
+        check($"{s} has a spot on somebody else to hold while they sway", unit != default, unit.ToString());
+        if (unit == default) return;
+        var ask = On(unit, there);
+        var slide = new ArmSlide(s.Rig);
+        ArmState state;
+        int calls = 0, lost = 0;
+        do state = slide.Update(s.Frame, ask, points, s.Own, 1 / 60f);
+        while (state == ArmState.Searching && ++calls < 2000);
+        float clear = state == ArmState.Held ? Clear(new MeshReference(live.Snapshot), slide.Solver.Pose) : -1, off = 0, moved = 0;
+        check($"{s} holds a spot on somebody else, clear of both", state == ArmState.Held && clear >= 0, $"{state}, {clear * 1000:F1} mm");
+
+        // Only they move.
+        var anchor = points.Anchor(ask.Spot, ask.Outward);
+        for (int i = 1; i <= 120 && state == ArmState.Held; i++)
+        {
+            var now = Swayed(i / 60f * MathF.PI);
+            live.Bind(At(now));
+            points.Rebind(s.Own);
+            var spot = points.Where(anchor)!.Value;
+            if (slide.Update(s.Frame, new(spot.At, spot.Facing), points, s.Own, 1 / 60f) != ArmState.Held) lost++;
+            else if (i % 10 == 0) clear = MathF.Min(clear, Clear(new MeshReference(Both(now)), slide.Solver.Pose));
+            off = MathF.Max(off, Vector3.Distance(slide.Spot, spot.At));
+            moved = MathF.Max(moved, Vector3.Distance(spot.At, ask.Spot));
+        }
+        check($"{s} goes with the other body when only that one moves", moved > .01f && lost == 0 && clear >= 0 && off < .004f,
+            $"moved {moved * 1000:F0} mm, lost {lost}, clear by {clear * 1000:F1}, off by {off * 1000:F1}");
+
+        // The arm for a spot on its own belly, with somebody ever nearer.
+        var belly = s.On(Torso, new(s.Rig.Out * .3f, -.3f, 1));
+        var (alone, _) = s.Find(belly);
+        int blocked = 0, held = 0, through = 0;
+        for (float far = .2f; far < .6f; far += .02f)
+        {
+            var both = Both(Ahead(far));
+            var mesh = new MeshReference(both);
+            var near = new PointSurface(both);
+            near.Rebind(s.Own);
+            if (Clear(mesh, alone.Pose) < 0) blocked++;
+            var (with, found) = s.Find(belly, null, near);
+            if (found != ArmState.Held) continue;
+            held++;
+            if (Clear(mesh, with.Pose) < 0) through++;
+        }
+        check($"{s} keeps out of somebody standing in the way", blocked > 0 && held > 0 && through == 0, $"in the way {blocked} times, held {held}, through them {through}");
     }
 
     static void Holding(Action<string, bool, string> check, Scene s)
