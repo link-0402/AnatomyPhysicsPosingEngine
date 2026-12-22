@@ -19,9 +19,9 @@ the skin, `outward` the way the skin faces there, taken over about a palm's widt
 body that are this arm, and a `PointSurface` must be bound to the same ones. Pass a direction for the fingers and
 how far the hand may turn off it, or leave it out for any turn that suits the arm.
 
-`Update` allocates nothing. A hand at rest costs about 16 body queries a frame, 38 at most in 99 of 100 frames: 0.2 to
-0.4 ms. One that slides 5 mm a frame needs more where its arm has to give way: about 65 queries in one frame of ten,
-about 210 in one of a hundred, 2 to 4 ms at most. A search takes about 14 calls of 60 queries and 1 ms each, 53 calls
+`Update` allocates nothing. A hand at rest costs about 18 body queries a frame, 47 at most in 99 of 100 frames: 0.2 to
+0.4 ms. One that slides 5 mm a frame needs more where its arm has to give way: about 80 queries in one frame of ten,
+about 220 in one of a hundred, 2 to 4 ms at most. A search takes about 14 calls of 60 queries and 1 ms each, 53 calls
 at most so far.
 
 The arm is read as it is this frame: bones scaled with all that hangs on them are longer, and the limbs tested with
@@ -161,7 +161,7 @@ On the recording (both arms) and 16 bodies:
 - No limb of 2,989 arms goes into the mesh further than allowed.
 - Sliding, the hand lets go at one step in 25. In a fifth of those cases an arm was within a step and was not found.
 - Fingers in reach of the body lie 0 to 0.5 mm off the mesh at the median and 1 to 4 mm at the worst tenth. The deepest place of a
-  hand is 5.5 mm in, 3 mm for most bodies. Three of 16 bodies miss the bench's bounds (4 mm at the worst tenth, 5 mm deep) by up to 0.5 mm.
+  hand is 5.7 mm in, 3 mm for most bodies. Three of 16 bodies miss the bench's bounds (4 mm at the worst tenth, 5 mm deep) by up to 0.5 mm.
 - The way stays within 3 mm of what is allowed in 57 of 63 cases from an arm at the side and in 158 of 189 from a hand elsewhere;
   joints blended straight over do in 50 and 48. Most of the others end at the head or on the other arm. From the recording's own pose, arms folded with the hands 2 to 3 cm in the body, it never
   does: it goes another 7 mm (left) and 24 mm (right) deeper at the median, against 39 and 28 blended. The `way` bench fails on that.
