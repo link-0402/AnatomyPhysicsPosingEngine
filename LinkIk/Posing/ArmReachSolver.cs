@@ -106,10 +106,9 @@ public static class ArmReachSolver
     // metre sunk.
     private const float PositionWeight = 1, PostureWeight = .005f, LimitWeight = .1f, BodyWeight = 3;
 
-    // The arm's swing out of the body (Work.Swing): its cost per radian against the depth sunk, in metres (a tenth of a millimetre a radian,
-    // so the least swing that brings the arm out wins); the scan's step and reach either way, in degrees; and how far past Sinks a swing may
-    // leave the arm and still count as out, in metres (deeper, the arm's own solve, Work.Clear, runs).
-    private const float SwingWeight = 1e-4f, SwingScan = 2.5f, SwingMost = 90, SwingLeft = .0002f;
+    // How far past Sinks the arm's swing out of the body (Work.Swing) may leave it and still count as out, in metres (deeper, the arm's own
+    // solve, Work.Clear, runs).
+    private const float SwingLeft = .0002f;
 
     // How hard a back bone or the clavicle presses into its budget (Pressing): from this share of the budget turned the press grows to its
     // weight at the whole budget; past WallAt budgets in the unknowns (99.5% of it turned) a wall of WallWeight a budget holds them.
@@ -596,9 +595,8 @@ public static class ArmReachSolver
         /// The arm swung whole about the line from its shoulder to its hand, the way the plain drag's Bend turns it, as little as brings it back
         /// to <see cref="Sinks"/> deeper than it began, never past that mark (so the swing starts from none where the arm first sinks past it):
         /// the hand stays exactly where it is and the elbow keeps its bend, so the swing follows the body's surface smoothly as the aim moves.
-        /// Tried every <see cref="SwingScan"/>° outward to <see cref="SwingMost"/>° either way, inside the upper arm's range (taking in where the
-        /// drag began and where it stands now), then narrowed about the best; left as it stands when no swing sinks it less. Whether it brought the
-        /// arm out. (The arm's own solve, <see cref="Clear"/>, once took this alone: with its turns nearly free against the body's weight it swung
+        /// Tried both ways inside the upper arm's range (<see cref="SwingOut.Least"/>); left as it stands when no swing sinks it less. Whether it
+        /// brought the arm out. (The arm's own solve, <see cref="Clear"/>, once took this alone: with its turns nearly free against the body's weight it swung
         /// a hanging arm's upper arm 40-80°, a different answer every 0.05 mm, to get its forearm past the hip.)
         /// </summary>
         public bool Swing(MotionTransform[] local, MotionTransform[] model, ReadOnlySpan<MotionTransform> start)
@@ -606,22 +604,8 @@ public static class ArmReachSolver
             var line = model[arm.Hand].Position - model[arm.Upper].Position;
             if (line.Length() < 1e-6f)
                 return false;
-            var axis = Vector3.Normalize(line);
-            var parent = skeleton.Bones[arm.Upper].Parent;
-            var above = parent >= 0 ? Quaternion.Normalize(model[parent].Rotation) : Quaternion.Identity;
-            var (turn, kept) = (Quaternion.Normalize(model[arm.Upper].Rotation), local[arm.Upper]);
-            var upperRest = skeleton.Bones[arm.Upper].Reference.Rotation;
-            var (from, now) = (JointLimits.Angles(upperRest, start[arm.Upper].Rotation), JointLimits.Angles(upperRest, kept.Rotation));
-            var range = JointLimits.For(skeleton, arm.Upper);
-            float Cost(float angle)
+            new SwingOut(skeleton, local, model, arm.Upper, line, start[arm.Upper].Rotation).Least(cost =>
             {
-                var rotation = Quaternion.Normalize(Quaternion.Inverse(above) * Quaternion.CreateFromAxisAngle(axis, angle) * turn);
-                if (range is { } limit && JointLimits.Angles(upperRest, rotation) is var angles &&
-                    JointLimits.Excess(limit, angles, from) > Inside && JointLimits.Excess(limit, angles, now) > Inside)
-                    return float.PositiveInfinity;
-                local[arm.Upper] = kept with { Rotation = rotation };
-                PinSolver.Refresh(skeleton, local, model, arm.Upper);
-                var cost = SwingWeight * angle * SwingWeight * angle;
                 for (var s = 0; s < samples.Length; s++)
                 {
                     var point = Point(samples[s], model);
@@ -633,35 +617,7 @@ public static class ArmReachSolver
                     }
                 }
                 return cost;
-            }
-            // What a swing that brings the arm out costs: its own weight alone.
-            static float Out(float angle) => SwingWeight * angle * SwingWeight * angle * 1.0001f;
-            var (best, lowest) = (0f, Cost(0));
-            // Outward from none, both ways at each step: once a swing brings the arm out, a wider one only costs more.
-            for (var step = SwingScan * Rad; step <= SwingMost * Rad + 1e-6f && !(lowest <= Out(best)); step += SwingScan * Rad)
-                foreach (var angle in new[] { step, -step })
-                    if (Cost(angle) is var cost && cost < lowest)
-                        (best, lowest) = (angle, cost);
-            // Golden section about the best, a scan step either way.
-            var (a, b) = (best - SwingScan * Rad, best + SwingScan * Rad);
-            for (var i = 0; i < 12; i++)
-            {
-                var (c, d) = (b - .618034f * (b - a), a + .618034f * (b - a));
-                if (Cost(c) < Cost(d))
-                    b = d;
-                else
-                    a = c;
-            }
-            var middle = (a + b) / 2;
-            if (Cost(middle) is var found && found < lowest)
-                (best, lowest) = (middle, found);
-            if (best != 0)
-                Cost(best);
-            else
-            {
-                local[arm.Upper] = kept;
-                PinSolver.Refresh(skeleton, local, model, arm.Upper);
-            }
+            });
             return Sinking(model) <= Sinks + SwingLeft;
         }
 

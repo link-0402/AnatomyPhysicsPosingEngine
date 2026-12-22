@@ -1,0 +1,1194 @@
+using LinkIk;
+using LinkIk.Posing;
+using System.Numerics;
+
+// Contact with bodies on made shapes: the surface's queries against brute force, its building, a body that follows its pose, a palm settling on
+// it, and limbs swung out of it. From Instant Pose's suite: SurfaceScenarios, ArmSurfaceScenarios, HandContactScenarios and the surface half of
+// RigArmScenarios, less what tests its reader and its editor. LimbClear's are new.
+static class ContactTests
+{
+    static Action<string, bool, string> report = null!;
+
+    static void Check(string name, bool ok, string detail = "") => report("contact: " + name, ok, detail);
+
+    public static void Run(Action<string, bool, string> check)
+    {
+        report = check;
+        ClosestMatchesBruteForce();
+        RaycastMatchesBruteForce();
+        OuterLayerOnNestedShells();
+        OuterLayerMatchesBruteForce();
+        FacingSheets();
+        PatchNormal();
+        TrimmedByRadius();
+        TrimmedByBones();
+        MissingBonesAndLongEdges();
+        Skinning();
+        SkinOfACharacter();
+        ManyBodies();
+        LimbsByBones();
+        PartsRideTheirBones();
+        SurfaceFollowsALean();
+        UnmovedPoseReadsAsTheStaticSurface();
+        LimbLeftOut();
+        CreaseReadsOutside();
+        CrossBodyArmStaysOut();
+        HairLeftOut();
+        ScaledTurnedFarWorld();
+        HangingArmAgainstTheSurface();
+        DepthOfAHand();
+        PalmFromBones();
+        Settles();
+        FitSetsTheGap();
+        SlidesIntoReach();
+        OutOfReachStaysAsDragged();
+        NothingNearLeavesTheDrag();
+        LockedFingersKeepTheirPose();
+        SettlesThroughAGaze();
+        DrawnOffsetIsTakenOff();
+        WholeArmLeansOnlyForAPartner();
+        BudgetCutsTheSearch();
+        DeepInsideReadsInside();
+        KneeOutOfTheOtherThigh();
+        SwingKeepsItsSide();
+        ClearInSmallSteps();
+        ClearLimbStays();
+        NoDeeperThanItBegan();
+        LeastBadWhenNothingClears();
+        ElbowOutOfTheTorso();
+    }
+
+    // --- made shapes ---
+
+    internal sealed record Mesh(Vector3[] Positions, Vector3[] Normals, int[] Triangles)
+    {
+        public Mesh Moved(Matrix4x4 by) => new([.. Positions.Select(p => Vector3.Transform(p, by))], [.. Normals.Select(n => Vector3.Normalize(Vector3.TransformNormal(n, by)))], Triangles);
+    }
+
+    /// <summary>Rings of corners about an axis, each ring a centre and how much its normal leans along the axis and out from it.</summary>
+    static Mesh Rings(Vector3 axis, IReadOnlyList<(Vector3 Centre, float Along, float Out)> rings, float radius, int segments = 48)
+    {
+        Vector3 u = Vector3.Normalize(axis), v = Vector3.Normalize(Vector3.Cross(u, MathF.Abs(u.Y) < .9f ? Vector3.UnitY : Vector3.UnitX)), w = Vector3.Cross(u, v);
+        var (positions, normals, triangles) = (new List<Vector3>(), new List<Vector3>(), new List<int>());
+        foreach (var (centre, along, outward) in rings)
+            for (int s = 0; s < segments; s++)
+            {
+                var (sin, cos) = MathF.SinCos(MathF.Tau * s / segments);
+                var normal = u * along + (v * cos + w * sin) * outward;
+                positions.Add(centre + normal * radius);
+                normals.Add(normal);
+            }
+        for (int r = 0; r + 1 < rings.Count; r++)
+            for (int s = 0; s < segments; s++)
+            {
+                int a = r * segments + s, b = r * segments + (s + 1) % segments, c = a + segments, d = b + segments;
+                triangles.AddRange([a, c, b, b, c, d]);
+            }
+        return new([.. positions], [.. normals], [.. triangles]);
+    }
+
+    internal static Mesh Capsule(Vector3 from, Vector3 to, float radius)
+    {
+        const int cap = 8, length = 24;
+        const float quarter = MathF.PI / 2 * .95f;
+        var rings = new List<(Vector3, float, float)>();
+        for (int i = 0; i <= cap; i++) rings.Add((from, MathF.Sin(quarter * (i / (float)cap - 1)), MathF.Cos(quarter * (i / (float)cap - 1))));
+        for (int i = 1; i < length; i++) rings.Add((from + (to - from) * i / length, 0, 1));
+        for (int i = 0; i <= cap; i++) rings.Add((to, MathF.Sin(quarter * i / cap), MathF.Cos(quarter * i / cap)));
+        return Rings(to - from, rings, radius);
+    }
+
+    static Mesh Ball(Vector3 centre, float radius, int count = 24, int segments = 48) => Rings(Vector3.UnitY,
+        [.. Enumerable.Range(0, count).Select(r => MathF.PI * .95f * (r / (count - 1f) - .5f)).Select(l => (centre, MathF.Sin(l), MathF.Cos(l)))], radius, segments);
+
+    /// <summary>A flat sheet of squares, from a corner along two sides.</summary>
+    static Mesh Sheet(Vector3 corner, Vector3 across, Vector3 up, int columns, int rows, Vector3 normal)
+    {
+        var (positions, triangles) = (new List<Vector3>(), new List<int>());
+        for (int x = 0; x <= columns; x++)
+            for (int y = 0; y <= rows; y++) positions.Add(corner + across * x + up * y);
+        for (int x = 0; x < columns; x++)
+            for (int y = 0; y < rows; y++)
+            {
+                int a = x * (rows + 1) + y, b = a + 1, c = a + rows + 1, d = c + 1;
+                triangles.AddRange([a, b, c, b, d, c]);
+            }
+        return new([.. positions], [.. Enumerable.Repeat(normal, positions.Count)], [.. triangles]);
+    }
+
+    static Mesh Wall(float z) => Sheet(new(-.1f, .8f, z), Vector3.UnitX * .02f, Vector3.UnitY * .02f, 40, 45, -Vector3.UnitZ);
+    static readonly Mesh Torso = Capsule(new(0, .98f, 0), new(0, 1.38f, 0), .13f);
+
+    const int Own = 200, Partner = 201;
+
+    /// <summary>A shape on an actor (0 the posed one, 1 a partner), each corner on the bone the rule names.</summary>
+    internal readonly record struct Shell(Mesh Mesh, int Actor = 0, Func<Vector3, string>? Bone = null, bool Hair = false);
+
+    static Shell On(Mesh mesh, string bone, int actor = 0, bool hair = false) => new(mesh, actor, _ => bone, hair);
+
+    internal static BodySurface Surface(params Shell[] shells)
+    {
+        var (positions, normals, triangles, actors, hair) = (new List<Vector3>(), new List<Vector3>(), new List<int>(), new List<int>(), new List<bool>());
+        var (bones, names) = (new List<int>(), new List<string>());
+        foreach (var (mesh, actor, bone, isHair) in shells)
+        {
+            triangles.AddRange(mesh.Triangles.Select(c => c + positions.Count));
+            positions.AddRange(mesh.Positions);
+            normals.AddRange(mesh.Normals);
+            actors.AddRange(Enumerable.Repeat(actor, mesh.Triangles.Length / 3));
+            hair.AddRange(Enumerable.Repeat(isHair, mesh.Triangles.Length / 3));
+            foreach (var at in mesh.Positions)
+            {
+                if (bone == null) { bones.Add(-1); continue; }
+                string name = bone(at);
+                if (!names.Contains(name)) names.Add(name);
+                bones.Add(names.IndexOf(name));
+            }
+        }
+        return new([.. positions], [.. normals], [.. triangles], [.. actors], [.. hair], [.. bones], [.. names], [Own, Partner]);
+    }
+
+    static ContactSurface Here(params Shell[] shells) => new(Surface(shells), Matrix4x4.Identity);
+
+    static Vector3 Any(Random random, float size) => new Vector3(random.NextSingle() * 2 - 1, random.NextSingle() * 2 - 1, random.NextSingle() * 2 - 1) * size;
+    static float Between(Random random, float from, float to) => from + (to - from) * random.NextSingle();
+    static bool Near(Vector3 a, Vector3 b, float tolerance = 1e-5f) => Vector3.Distance(a, b) <= tolerance;
+    static string Mm(float metres) => $"{metres * 1000:F2} mm";
+    static float Degrees(Quaternion a, Quaternion b) =>
+        Quaternion.Normalize(Quaternion.Inverse(Quaternion.Normalize(a)) * Quaternion.Normalize(b)) is var d ? 2 * MathF.Atan2(new Vector3(d.X, d.Y, d.Z).Length(), MathF.Abs(d.W)) * 180 / MathF.PI : 0;
+
+    // --- the surface's queries ---
+
+    static BodySurface Plain(Vector3[] positions, int[] triangles, float? cell = null) => new(positions, new Vector3[positions.Length], triangles,
+        new int[triangles.Length / 3], new bool[triangles.Length / 3], [.. Enumerable.Repeat(-1, positions.Length)], [], [0], cell);
+
+    // Mostly small triangles, some up to 20 cm, which span many cells.
+    static BodySurface Soup(Random random, int count, float size, float? cell = null)
+    {
+        var positions = new Vector3[count * 3];
+        for (int t = 0; t < count; t++)
+        {
+            var centre = Any(random, size);
+            float reach = random.NextDouble() < .1 ? .2f : .02f;
+            for (int k = 0; k < 3; k++) positions[t * 3 + k] = centre + Any(random, reach);
+        }
+        return Plain(positions, [.. Enumerable.Range(0, count * 3)], cell);
+    }
+
+    static void ClosestMatchesBruteForce()
+    {
+        var random = new Random(11);
+        foreach (float? cell in new float?[] { null, .05f })
+        {
+            var surface = Soup(random, 2000, .4f, cell);
+            int wrong = 0, found = 0;
+            for (int q = 0; q < 400; q++)
+            {
+                var point = Any(random, .6f);
+                float max = Between(random, .01f, .4f);
+                float best = Enumerable.Range(0, surface.TriangleCount).Min(t => Vector3.Distance(point, SkinMath.Closest(point, surface.Corner(t, 0), surface.Corner(t, 1), surface.Corner(t, 2), out _)));
+                var hit = surface.Closest(point, max, outerOnly: false);
+                if (best > max * 1.001f) wrong += hit == null ? 0 : 1;
+                else if (best < max * .999f)
+                {
+                    found++;
+                    wrong += hit is { } spot && MathF.Abs(spot.Distance - best) <= 1e-5f && MathF.Abs(Vector3.Distance(spot.Point, point) - best) <= 1e-5f ? 0 : 1;
+                }
+            }
+            Check($"the closest spot is brute force's, cell {cell?.ToString() ?? "its own"}", wrong == 0 && found > 100, $"{found} found, {wrong} wrong");
+        }
+        var empty = Plain([], []);
+        empty.ComputeOuterLayer();
+        Check("an empty surface has nothing", empty.Closest(Vector3.Zero, 1) == null && empty.OuterCount() == 0);
+    }
+
+    static void RaycastMatchesBruteForce()
+    {
+        var random = new Random(12);
+        var surface = Soup(random, 2000, .4f);
+        int wrong = 0, hits = 0;
+        for (int q = 0; q < 400; q++)
+        {
+            var origin = Vector3.Normalize(Any(random, 1)) * Between(random, .1f, 1.5f);
+            var direction = Vector3.Normalize(Any(random, .3f) - origin);
+            float max = Between(random, .2f, 3);
+            float best = Enumerable.Range(0, surface.TriangleCount).Min(t =>
+                SkinMath.Hit(origin, direction, surface.Corner(t, 0), surface.Corner(t, 1), surface.Corner(t, 2), out float d, out _) && d <= max ? d : float.PositiveInfinity);
+            var hit = surface.Raycast(origin, direction, max);
+            if (float.IsFinite(best)) hits++;
+            wrong += float.IsFinite(best) ? hit is { } spot && MathF.Abs(spot.Distance - best) <= 1e-4f && Near(spot.Point, origin + direction * best, 1e-4f) ? 0 : 1 : hit == null ? 0 : 1;
+        }
+        Check("a ray's first hit is brute force's", wrong == 0 && hits > 100 && surface.Raycast(new(5), Vector3.UnitX, 10) == null, $"{hits} hits, {wrong} wrong");
+    }
+
+    static (int Outer, int Covered) Count(BodySurface surface, int from, int to)
+    {
+        int outer = Enumerable.Range(from, to - from).Count(surface.IsOuter);
+        return (outer, to - from - outer);
+    }
+
+    static Shell Around(float radius, int actor = 0, bool hair = false) => new(Ball(Vector3.Zero, radius), actor, Hair: hair);
+
+    static void OuterLayerOnNestedShells()
+    {
+        int n = Ball(Vector3.Zero, 1).Triangles.Length / 3;
+        var surface = Surface(Around(.1f), Around(.13f));
+        Check("a shell 3 cm under another is covered, the one over it isn't", Count(surface, 0, n).Covered == n && Count(surface, n, 2 * n).Outer == n);
+        Check("a shell 10 cm under another isn't", Count(Surface(Around(.1f), Around(.2f)), 0, n).Outer == n);
+        var from = new Vector3(0, .002f, .105f);
+        Check("the closest spot on any layer is on the shell beneath", surface.Closest(from, .1f, false) is { } low && MathF.Abs(low.Distance - .005f) < .002f);
+        Check("on the outer layer it is on the shell over it", surface.Closest(from, .1f) is { Actor: Own } high && MathF.Abs(high.Distance - .025f) < .002f && high.Triangle >= n &&
+            Vector3.Dot(high.Normal, Vector3.Normalize(high.Point)) > .99f);
+        surface.ComputeOuterLayer();
+        Check("worked out all at once it is the same", surface.OuterCount() == n);
+        var hair = Surface(Around(.1f), Around(.13f, hair: true));
+        Check("hair covers nothing, and a ray hits it", Count(hair, 0, n).Outer == n && hair.Raycast(new(0, .001f, 1), -Vector3.UnitZ, 2) is { } hit && hair.IsHair(hit.Triangle) && MathF.Abs(hit.Distance - .87f) < .002f);
+        var other = Surface(Around(.1f), Around(.13f, 1));
+        Check("another actor covers nothing", Count(other, 0, n).Outer == n && other.ActorOf(n) == Partner && other.ActorOf(0) == Own);
+    }
+
+    // The fast cover test against every triangle tried, far from the world's middle and with actors far apart too.
+    static void OuterLayerMatchesBruteForce()
+    {
+        static bool Outer(BodySurface surface, int t)
+        {
+            var face = surface.FaceNormal(t);
+            var origin = (surface.Corner(t, 0) + surface.Corner(t, 1) + surface.Corner(t, 2)) / 3 + face * .0005f;
+            for (int u = 0; u < surface.TriangleCount && face != Vector3.Zero; u++)
+                if (u != t && surface.ActorOf(u) == surface.ActorOf(t) && !surface.IsHair(u) && Vector3.Dot(surface.FaceNormal(u), face) > 0 &&
+                    SkinMath.Hit(origin, face, surface.Corner(u, 0), surface.Corner(u, 1), surface.Corner(u, 2), out float distance, out _) && distance <= BodySurface.CoverRay) return false;
+            return true;
+        }
+        var random = new Random(31);
+        Vector3 far = new(800, 20, -650), here = new(0, 1, 0), there = new(300, 1.2f, 40);
+        foreach (var (name, surface) in new[]
+        {
+            ("a dense soup", Soup(random, 3000, .15f)), ("a sparse soup", Soup(random, 3000, .4f)),
+            ("nested shells", Surface(Around(.1f), Around(.12f), Around(.14f, 1), Around(.16f, hair: true), Around(.17f))),
+            ("shells 1 km out", Surface(new Shell(Ball(far, .1f, 40, 80)), new Shell(Ball(far, .115f, 40, 80)))),
+            ("actors 300 m apart", Surface(new Shell(Ball(here, .1f, 40, 80)), new Shell(Ball(here, .113f, 40, 80)), new Shell(Ball(there, .1f, 40, 80), 1), new Shell(Ball(there, .113f, 40, 80), 1))),
+        })
+        {
+            surface.ComputeOuterLayer();
+            int wrong = Enumerable.Range(0, surface.TriangleCount).Count(t => surface.IsOuter(t) != Outer(surface, t)), covered = surface.TriangleCount - surface.OuterCount();
+            Check($"the outer layer is brute force's on {name}", wrong == 0 && covered > 0, $"{covered} of {surface.TriangleCount} covered, {wrong} wrong");
+        }
+    }
+
+    static Mesh Floor(float y, Vector3 normal) => Sheet(new(0, y, 0), Vector3.UnitX * .01f, Vector3.UnitZ * .01f, 20, 20, normal);
+
+    static void FacingSheets()
+    {
+        var facing = Surface(new Shell(Floor(0, Vector3.UnitY)), new Shell(Floor(.02f, -Vector3.UnitY)));
+        int n = facing.TriangleCount;
+        Check("two sheets facing each other 2 cm apart, an arm against the side, are both outer", Count(facing, 0, n).Outer == n);
+        var stacked = Surface(new Shell(Floor(0, Vector3.UnitY)), new Shell(Floor(.02f, Vector3.UnitY)));
+        Check("one over the other facing the same way covers it", Count(stacked, 0, n / 2).Covered > n / 2 * .9 && Count(stacked, n / 2, n).Outer == n / 2);
+    }
+
+    static void PatchNormal()
+    {
+        var tilted = Vector3.Normalize(new Vector3(.3f, 1, 0));
+        var surface = Surface(new Shell(Floor(0, tilted)));
+        var spot = surface.Closest(new(.1f, .02f, .1f), .1f)!.Value;
+        Check("a spot's normal is its corners', a patch's the faces' around it", Vector3.Dot(spot.Normal, tilted) > .999f && Vector3.Dot(surface.PatchNormal(spot), Vector3.UnitY) > .999f);
+    }
+
+    // --- building one ---
+
+    static MotionTransform At(Vector3 position, Quaternion? turn = null) => new(position, turn ?? Quaternion.Identity, Vector3.One);
+
+    /// <summary>A skin whose bones stand at their places at rest, each vertex with the bones and weights the rule gives it.</summary>
+    static ContactSkin Skin((string Name, MotionTransform At)[] bones, Vector3[] positions, int[] triangles, Func<int, (ushort Bone, byte Weight)[]> held)
+    {
+        const int slots = 8;
+        var (on, weights) = (new ushort[positions.Length * slots], new byte[positions.Length * slots]);
+        for (int v = 0; v < positions.Length; v++)
+            foreach (var ((bone, weight), k) in held(v).Select((h, k) => (h, k))) (on[v * slots + k], weights[v * slots + k]) = (bone, weight);
+        return new([.. bones.Select(b => b.Name)], [.. bones.Select(b => SkinMath.Matrix(b.At))], positions, [.. Enumerable.Repeat(Vector3.UnitY, positions.Length)], slots, on, weights,
+            triangles, new bool[triangles.Length / 3]);
+    }
+
+    static readonly (string Name, MotionTransform At)[] Ends = [("a", At(Vector3.Zero)), ("b", At(Vector3.UnitX))];
+
+    /// <summary>A strip of 2 cm triangles along x from 0 to 1 m, on bone a up to 0.48 and on b from 0.5.</summary>
+    static ContactSkin Strip(params Vector3[] more)
+    {
+        var positions = Enumerable.Range(0, 51).SelectMany(i => new Vector3[] { new(i * .02f, 0, 0), new(i * .02f, 0, .02f) }).Concat(more).ToArray();
+        var triangles = Enumerable.Range(0, 50).SelectMany(i => new[] { 2 * i, 2 * i + 1, 2 * i + 2, 2 * i + 1, 2 * i + 3, 2 * i + 2 }).Concat(Enumerable.Range(102, more.Length)).ToArray();
+        return Skin(Ends, positions, triangles, v => [(v < 102 && positions[v].X > .49f ? (ushort)1 : (ushort)0, 255)]);
+    }
+
+    static ContactBody Resting(ContactSkin skin, (string, MotionTransform)[]? pose = null, Matrix4x4? world = null, IReadOnlySet<string>? exclude = null) =>
+        new(Partner, skin, skin.Pose(pose ?? Ends), world ?? Matrix4x4.Identity, exclude);
+
+    static void TrimmedByRadius()
+    {
+        var strip = Strip();
+        var all = SurfaceBuilder.Build([Resting(strip)], Vector3.Zero, float.PositiveInfinity, true, out var full);
+        Check("a build without a radius keeps everything", all.TriangleCount == 100 && full.Bodies[0] == new SurfaceBodyStats(102, 100, 0, 0) && all.OuterCount() == 100);
+        var near = SurfaceBuilder.Build([Resting(strip)], Vector3.Zero, .31f, false, out var stats);
+        bool Reaches(BodySurface s, int t) => Enumerable.Range(0, 3).Any(k => s.Corner(t, k).Length() <= .31f);
+        Check("a radius keeps the triangles that reach into it and skins no far bone's", near.TriangleCount == 32 && Enumerable.Range(0, 100).Count(t => Reaches(all, t)) == 32 &&
+            Enumerable.Range(0, 32).All(t => Reaches(near, t)) && stats.Bodies[0].Skinned == 50, $"{stats.Bodies[0]}");
+    }
+
+    static void TrimmedByBones()
+    {
+        var surface = SurfaceBuilder.Build(Resting(Strip(), exclude: new HashSet<string> { "a" }));
+        Check("without bone a its triangles and those touching it go", surface.TriangleCount == 50 && Enumerable.Range(0, 50).All(t => Enumerable.Range(0, 3).All(k => surface.Corner(t, k).X > .49f)));
+        Check("a spot names its bone and actor", surface.Closest(new(.8f, .01f, .01f), .05f) is { Bone: "b", Actor: Partner });
+        var whole = SurfaceBuilder.Build(Resting(Strip()));
+        var later = whole.Without(Partner, [true, false]);
+        Check("bones taken out of a surface later leave the same triangles, and another actor's bones nothing", later.TriangleCount == 50 && later.Cell == surface.Cell &&
+            Enumerable.Range(0, 50).All(t => Enumerable.Range(0, 3).All(k => later.Corner(t, k) == surface.Corner(t, k))) && ReferenceEquals(whole.Without(Own, [true, false]), whole));
+    }
+
+    static void MissingBonesAndLongEdges()
+    {
+        var surface = SurfaceBuilder.Build([Resting(Strip(), [Ends[0]])], Vector3.Zero, float.PositiveInfinity, false, out var stats);
+        Check("triangles on a bone the pose lacks are dropped and counted", surface.TriangleCount == 48 && stats.Bodies[0] is { Kept: 48, MissingBone: 52, LongEdge: 0 }, $"{stats.Bodies[0]}");
+        SurfaceBuilder.Build([Resting(Strip(new(0, .1f, 0), new(.6f, .1f, 0), new(0, .7f, 0)))], Vector3.Zero, float.PositiveInfinity, false, out stats);
+        Check("a triangle with a 60 cm edge is dropped and counted", stats.Bodies[0] is { Kept: 100, MissingBone: 0, LongEdge: 1 }, $"{stats.Bodies[0]}");
+    }
+
+    static void Skinning()
+    {
+        Vector3[] Corner(Vector3 at) => [at, at + Vector3.UnitX * .01f, at + Vector3.UnitZ * .01f];
+        // A bone at rest under a turned parent, posed elsewhere.
+        var (rest, posed) = (At(new(0, 1, -.5f), Quaternion.CreateFromAxisAngle(Vector3.UnitY, MathF.PI / 2)), At(new(.3f, 1.2f, .1f), Quaternion.CreateFromAxisAngle(Vector3.UnitZ, MathF.PI / 6)));
+        var vertex = new Vector3(.1f, 1, -.5f);
+        var one = Skin([("bone", rest)], Corner(vertex), [0, 1, 2], _ => [(0, 255)]);
+        Check("at rest a vertex stays where the model has it", Near(SurfaceBuilder.Build(Resting(one, [("bone", rest)])).Corner(0, 0), vertex));
+        var world = Matrix4x4.CreateScale(.85f) * Matrix4x4.CreateRotationY(MathF.PI / 2) * Matrix4x4.CreateTranslation(10, 0, -5);
+        var expected = Vector3.Transform(posed.Position + Vector3.Transform(Vector3.Transform(vertex - rest.Position, Quaternion.Inverse(rest.Rotation)), posed.Rotation), world);
+        Check("the pose, then the world with its scale, move it", Near(SurfaceBuilder.Build(Resting(one, [("bone", posed)], world)).Corner(0, 0), expected, 2e-6f));
+        var loose = Skin([("bone", rest)], Corner(vertex), [0, 1, 2], _ => []);
+        Check("one without weights goes with the world only", Near(SurfaceBuilder.Build(Resting(loose, [("bone", posed)], world)).Corner(0, 0), Vector3.Transform(vertex, world), 2e-6f));
+
+        var eight = Enumerable.Range(0, 8).Select(i => ($"j_{i}", At(Vector3.Zero))).ToArray();
+        Vector3 Off(int i) => new(i * .01f, -i * .02f, i * .005f);
+        byte Share(int i) => (byte)(i == 0 ? 31 : 32);
+        var many = Skin(eight, Corner(vertex), [0, 1, 2], _ => [.. Enumerable.Range(0, 8).Select(i => ((ushort)i, Share(i)))]);
+        var mean = Enumerable.Range(0, 8).Aggregate(Vector3.Zero, (sum, i) => sum + Off(i) * Share(i) / 255f);
+        Check("one on eight bones goes where they take it together", Near(SurfaceBuilder.Build(Resting(many, [.. eight.Select((b, i) => (b.Item1, At(Off(i))))])).Corner(0, 0), vertex + mean));
+    }
+
+    static void SkinOfACharacter()
+    {
+        // Two meshes of a made character: a square of skin and one of hair over it.
+        Vector3[] square = [new(0, 1, 0), new(.02f, 1, 0), new(0, 1.02f, 0), new(.02f, 1.02f, 0)];
+        MadeFiles.Mesh Part(string material, float z, string bone) => new(material, [.. square.Select(p => p with { Z = z })], [.. square.Select(_ => Vector3.UnitZ)],
+            [.. square.Select(_ => new[] { (bone, (byte)200), ("n_root", (byte)55) })], [new([0, 1, 2, 1, 3, 2])]);
+        var reader = new BodyReader(path => path switch
+        {
+            "chara/human/c0101/obj/body/b0001/model/c0101b0001_top.mdl" => MadeFiles.Model([], Part("/mt_c0101b0001_a.mtrl", 0, "j_kosi")),
+            "chara/human/c0101/obj/hair/h0001/model/c0101h0001_hir.mdl" => MadeFiles.Model([], Part("/mt_c0101h0001_acc_a.mtrl", .03f, "j_kao")),
+            _ => null,
+        });
+        BoneTransform Up(float y) => new(new(0, y, 0), Quaternion.Identity, Vector3.One);
+        var body = reader.Read(new(101, [new(["n_root", "j_kosi", "j_kao"], [-1, 0, 1], [Up(0), Up(1), Up(.5f)])],
+            [new("chara/human/c0101/obj/body/b0001/model/c0101b0001_top.mdl", null), new("chara/human/c0101/obj/hair/h0001/model/c0101h0001_hir.mdl", null)]));
+        var skin = ContactSkin.From(body);
+        Check("a character's skin has every triangle, the hair model's as hair", skin.Triangles.Length == 12 && skin.Hair.SequenceEqual([false, false, true, true]) &&
+            skin.Main.SequenceEqual([1, 1, 1, 1, 2, 2, 2, 2]), string.Join(" ", body.Problems));
+        var pose = skin.Pose([("n_root", At(Vector3.Zero)), ("j_kosi", At(new(0, 1.1f, 0))), ("j_kosi", At(new(9, 9, 9))), ("j_kao", At(new(0, 1.5f, 0)))]);
+        var surface = SurfaceBuilder.Build(new ContactBody(Own, skin, pose, Matrix4x4.Identity));
+        Check("posed by name, the first to name a bone giving it", Near(surface.Corner(0, 0), new(0, 1 + .1f * 200 / 255, 0)) && surface.IsHair(2), $"{surface.Corner(0, 0)}");
+    }
+
+    static void ManyBodies()
+    {
+        var strip = Strip();
+        Matrix4x4 left = Matrix4x4.CreateScale(.85f) * Matrix4x4.CreateTranslation(2, 0, 0), right = Matrix4x4.CreateRotationY(1) * Matrix4x4.CreateTranslation(-2, 0, 0);
+        var both = SurfaceBuilder.Build([new(7, strip, strip.Pose(Ends), left), new(9, strip, strip.Pose([Ends[1], ("a", At(new(0, .2f, 0)))]), right)], Vector3.Zero, float.PositiveInfinity, false, out var stats);
+        Check("two bodies in one surface, each with its own pose, place and scale", both.TriangleCount == 200 && stats.Bodies.Count == 2 && both.ActorOf(0) == 7 && both.ActorOf(199) == 9 &&
+            both.Actors.SequenceEqual([7, 9]) && Near(both.Corner(0, 1), Vector3.Transform(new(0, 0, .02f), left)) && Near(both.Corner(100, 1), Vector3.Transform(new(0, .2f, .02f), right)));
+    }
+
+    // --- a body with hands ---
+
+    static readonly (string Name, string? Parent, Vector3 At)[] BodyBones =
+    [
+        ("n_root", null, Vector3.Zero), ("n_hara", "n_root", new(0, 1, 0)), ("j_kosi", "n_hara", new(0, 1, 0)),
+        ("j_asi_a_l", "j_kosi", new(.1f, .95f, 0)), ("j_asi_b_l", "j_asi_a_l", new(.1f, .52f, .03f)), ("j_asi_c_l", "j_asi_b_l", new(.1f, .3f, .01f)), ("j_asi_d_l", "j_asi_c_l", new(.1f, .08f, 0)),
+        ("j_asi_a_r", "j_kosi", new(-.1f, .95f, 0)), ("j_asi_b_r", "j_asi_a_r", new(-.1f, .52f, .03f)), ("j_asi_c_r", "j_asi_b_r", new(-.1f, .3f, .01f)), ("j_asi_d_r", "j_asi_c_r", new(-.1f, .08f, 0)),
+        ("j_sebo_a", "n_hara", new(0, 1.05f, 0)), ("j_sebo_b", "j_sebo_a", new(0, 1.2f, 0)), ("j_sebo_c", "j_sebo_b", new(0, 1.35f, 0)), ("j_kubi", "j_sebo_c", new(0, 1.5f, 0)), ("j_kao", "j_kubi", new(0, 1.58f, 0)),
+        ("j_sako_l", "j_sebo_c", new(.05f, 1.45f, 0)), ("j_ude_a_l", "j_sako_l", new(.18f, 1.45f, 0)), ("j_ude_b_l", "j_ude_a_l", new(.35f, 1.25f, -.03f)),
+        ("j_te_l", "j_ude_b_l", new(.5f, 1.08f, .02f)), ("n_hte_l", "j_ude_b_l", new(.48f, 1.1f, .02f)),
+        ("j_sako_r", "j_sebo_c", new(-.05f, 1.45f, 0)), ("j_ude_a_r", "j_sako_r", new(-.18f, 1.45f, 0)), ("j_ude_b_r", "j_ude_a_r", new(-.35f, 1.25f, -.03f)),
+        ("j_te_r", "j_ude_b_r", new(-.5f, 1.08f, .02f)), ("n_hte_r", "j_ude_b_r", new(-.48f, 1.1f, .02f)),
+    ];
+
+    sealed record Doll(PoseRig Rig, MotionTransform[] Pose)
+    {
+        readonly Dictionary<string, int> index = MotionMath.Index(Rig);
+        public int At(string bone) => index[bone];
+        public Vector3 Place(string bone) => Pose[index[bone]].Position;
+    }
+
+    static readonly Doll Bare = Make(false), Whole = Make(true);
+
+    /// <summary>
+    /// Each hand hangs along its forearm with the palm facing in: four fingers of two bones and a tip, index toward the front, and a thumb. A hand
+    /// bone's X runs along it and its Z is the palm's normal crossed with that, so a finger curls about -Z, inside the ranges as the game's are.
+    /// </summary>
+    static Doll Make(bool hands)
+    {
+        var bones = BodyBones.ToList();
+        var frames = new Dictionary<string, (Vector3 Along, Vector3 Palm)>();
+        // A leg bends forward and back about its bones' Z, as the game's does.
+        foreach (string leg in new[] { "j_asi_a_l", "j_asi_b_l", "j_asi_c_l", "j_asi_a_r", "j_asi_b_r", "j_asi_c_r" })
+            frames[leg] = (BodyBones.First(b => b.Parent == leg).At - BodyBones.First(b => b.Name == leg).At, Vector3.UnitZ);
+        foreach (float sx in hands ? new[] { 1f, -1f } : [])
+        {
+            string side = sx > 0 ? "_l" : "_r";
+            var wrist = new Vector3(.5f * sx, 1.08f, .02f);
+            Vector3 d = Vector3.Normalize(wrist - new Vector3(.35f * sx, 1.25f, -.03f)), inward = new(-sx, 0, 0);
+            var p = Vector3.Normalize(inward - Vector3.Dot(inward, d) * d);
+            var a = Vector3.Normalize(Vector3.UnitZ - Vector3.Dot(Vector3.UnitZ, d) * d - Vector3.Dot(Vector3.UnitZ, p) * p);
+            frames["j_te" + side] = (d, p);
+            foreach (var (finger, across, length) in new[] { ("hito", .03f, .045f), ("naka", .01f, .05f), ("kusu", -.01f, .045f), ("ko", -.03f, .035f) })
+            {
+                var root = wrist + d * .085f + a * across;
+                string[] names = [$"j_{finger}_a{side}", $"j_{finger}_b{side}", $"iv_{finger}_c{side}"];
+                bones.AddRange([(names[0], "j_te" + side, root), (names[1], names[0], root + d * length), (names[2], names[1], root + d * (length + .025f))]);
+                foreach (string name in names) frames[name] = (d, p);
+            }
+            Vector3 thumb = Vector3.Normalize(d + a * .8f), thumbRoot = wrist + d * .03f + a * .03f;
+            bones.AddRange([("j_oya_a" + side, "j_te" + side, thumbRoot), ("j_oya_b" + side, "j_oya_a" + side, thumbRoot + thumb * .035f)]);
+            frames["j_oya_a" + side] = frames["j_oya_b" + side] = (thumb, p);
+        }
+        int[] parents = [.. bones.Select(b => bones.FindIndex(o => o.Name == b.Parent))];
+        var rest = new MotionTransform[bones.Count];
+        for (int b = 0; b < rest.Length; b++)
+        {
+            int child = Array.IndexOf(parents, b);
+            var turn = frames.TryGetValue(bones[b].Name, out var frame) ? Frame(frame.Along, frame.Palm)
+                : child >= 0 && bones[child].At != bones[b].At ? PinSolver.Between(Vector3.UnitX, Vector3.Normalize(bones[child].At - bones[b].At))
+                : parents[b] >= 0 ? rest[parents[b]].Rotation : Quaternion.Identity;
+            rest[b] = At(bones[b].At, turn);
+        }
+        var rig = new PoseRig("made", [.. rest.Select((r, b) => new RigBone(bones[b].Name, (short)parents[b], parents[b] < 0 ? r : MotionMath.Relative(rest[parents[b]], r)))]);
+        return new(rig, rig.RestModel());
+    }
+
+    static Quaternion Frame(Vector3 along, Vector3 palm)
+    {
+        Vector3 x = Vector3.Normalize(along), z = Vector3.Normalize(Vector3.Cross(palm, x)), y = Vector3.Cross(z, x);
+        return Quaternion.Normalize(Quaternion.CreateFromRotationMatrix(new(x.X, x.Y, x.Z, 0, y.X, y.Y, y.Z, 0, z.X, z.Y, z.Z, 0, 0, 0, 0, 1)));
+    }
+
+    static void LimbsByBones()
+    {
+        var rig = Whole.Rig;
+        string[] Limb(string bone) => [.. LimbBones.Names(rig, bone).Order(StringComparer.Ordinal)];
+        Check("an arm is one from whichever of its bones", Limb("j_te_l").Length == 18 && Limb("j_te_l").SequenceEqual(Limb("j_ude_a_l")) && Limb("j_te_l").SequenceEqual(Limb("iv_ko_c_l")) &&
+            Limb("j_te_l").All(b => b.EndsWith("_l")), string.Join(" ", Limb("j_te_l")));
+        Check("a leg and the head with the neck too", Limb("j_asi_d_r").SequenceEqual(["j_asi_a_r", "j_asi_b_r", "j_asi_c_r", "j_asi_d_r"]) && Limb("j_kao").SequenceEqual(["j_kao", "j_kubi"]));
+        var real = PosingTests.Read.Value.Idle;
+        var names = LimbBones.Names(real.Rig, "j_asi_d_l");
+        Check("on a real rig the skirt goes with the leg, and the shoulder pad with the arm", names.Contains("j_asi_e_l") && names.Contains("j_sk_b_a_l") && !names.Contains("j_asi_a_r") && !names.Contains("j_kosi") &&
+            LimbBones.Names(real.Rig, "j_te_l") is var arm && arm.Contains("n_hkata_l") && arm.Contains("n_hte_l") && !arm.Contains("j_sako_l"));
+    }
+
+    // --- a body that follows its pose ---
+
+    static string TorsoBone(Vector3 at) => at.Y < 1.05f ? "j_kosi" : at.Y < 1.2f ? "j_sebo_a" : at.Y < 1.35f ? "j_sebo_b" : "j_sebo_c";
+    static readonly Vector3 HeadAt = new(0, 1.66f, .02f), PartnerAt = new(.6f, 1.3f, .6f);
+    static readonly Shell OwnTorso = new(Torso, 0, TorsoBone);
+
+    /// <summary>The torso on the back, the head on the head bone, and a partner's ball on a bone named as the posed actor's chest.</summary>
+    static readonly Shell[] BodyShells = [OwnTorso, On(Ball(HeadAt, .1f), "j_kao"), On(Ball(PartnerAt, .15f), "j_sebo_c", 1)];
+
+    static float Deepest(IArmObstacle body, Vector3 point, float radius, MotionTransform[] model) => Enumerable.Range(0, body.Parts).Max(part => body.Depth(part, point, radius, model));
+
+    static MotionTransform[] Bent(Doll doll, string bone, Vector3 axis, float degrees)
+    {
+        var (local, model) = (MotionMath.LocalSpace(doll.Rig, doll.Pose), (MotionTransform[])doll.Pose.Clone());
+        PinSolver.HoldTurn(doll.Rig, local, model, doll.At(bone), Quaternion.CreateFromAxisAngle(axis, degrees * MathF.PI / 180) * doll.Pose[doll.At(bone)].Rotation);
+        return model;
+    }
+
+    static Vector3 Carried(Vector3 point, MotionTransform from, MotionTransform to) =>
+        to.Position + Vector3.Transform(point - from.Position, Quaternion.Normalize(to.Rotation * Quaternion.Inverse(from.Rotation)));
+
+    static PosedSurface Posed(ContactSurface surface, bool holdHead = true, Func<string, int>? boneOf = null, bool triangles = false) =>
+        new(surface, Whole.Rig, Whole.Pose, ArmReachSolver.Chain(Whole.Rig, "j_te_l")!.Touched(holdHead), Own, boneOf, triangles);
+
+    static void PartsRideTheirBones()
+    {
+        var posed = Posed(Here(BodyShells));
+        string[] Rides(PosedSurface s) => [.. Enumerable.Range(1, s.Parts - 1).Select(p => Whole.Rig.Bones[s.Ride(p)].Name).Order(StringComparer.Ordinal)];
+        Check("a body is a still part and one per bone the drag turns", posed.Ride(0) == -1 && Rides(posed).SequenceEqual(["j_kao", "j_sebo_a", "j_sebo_b", "j_sebo_c"]), string.Join(" ", Rides(posed)));
+        Check("with the head let go it rides the chest", Rides(Posed(Here(BodyShells), false)).SequenceEqual(["j_sebo_a", "j_sebo_b", "j_sebo_c"]));
+        var face = Here(OwnTorso, On(Ball(HeadAt, .1f), "j_f_face"));
+        Check("a face's bone rides the head it hangs from, once told", Posed(face).Parts == 4 && Posed(face, boneOf: name => Whole.At(name == "j_f_face" ? "j_kao" : name)).Parts == 5);
+    }
+
+    static void SurfaceFollowsALean()
+    {
+        var posed = Posed(Here(BodyShells));
+        int chest = Whole.At("j_sebo_c");
+        var leaned = Bent(Whole, "j_sebo_b", Vector3.UnitX, 12);
+        const float radius = .03f;
+        // 1 cm inside the chest's front, 30 degrees up its top, away from the seam with the bone below.
+        var onChest = new Vector3(0, 1.38f + .12f * .5f, .12f * .8660254f);
+        var carried = Carried(onChest, Whole.Pose[chest], leaned[chest]);
+        float before = Deepest(posed, onChest, radius, Whole.Pose), after = Deepest(posed, carried, radius, leaned), left = Deepest(posed, onChest, radius, leaned);
+        Check("a ball 1 cm in the chest sinks its radius and that", MathF.Abs(before - radius - .01f) < .003f, Mm(before));
+        Check("the chest's skin leans with the chest", MathF.Abs(after - before) < 1e-4f && MathF.Abs(left - before) > .005f, $"{Mm(before)}, {Mm(after)}, left where it was {Mm(left)}");
+        foreach (var (point, what) in new[] { (new Vector3(0, 1, .12f), "the hips"), (PartnerAt - Vector3.UnitZ * .14f, "the partner") })
+            Check($"{what} stay put", Deepest(posed, point, radius, Whole.Pose) is var still && still > radius && still == Deepest(posed, point, radius, leaned));
+        var middle = new Vector3(0, 1.2f, 0);
+        Check("the torso's middle is inside before and after", Deepest(posed, middle, radius, Whole.Pose) > radius && Deepest(posed, Carried(middle, Whole.Pose[chest], leaned[chest]), radius, leaned) > radius);
+        Check("well in front is outside", Deepest(posed, new(0, 1.2f, .5f), radius, leaned) <= 0);
+    }
+
+    static void UnmovedPoseReadsAsTheStaticSurface()
+    {
+        var flat = Here(BodyShells);
+        // How far a point lies outside the shapes themselves.
+        static float Truth(Vector3 p) => MathF.Min(Vector3.Distance(p, new(0, Math.Clamp(p.Y, .98f, 1.38f), 0)) - .13f, MathF.Min(Vector3.Distance(p, HeadAt) - .1f, Vector3.Distance(p, PartnerAt) - .15f));
+        const float radius = .03f, edge = PosedSurface.Margin;
+        foreach (var (triangles, tolerance, what) in new[] { (true, 1e-4f, "its triangles"), (false, .005f, "its stand-in") })
+        {
+            var posed = Posed(flat, triangles: triangles);
+            var random = new Random(11);
+            int touching = 0, deep = 0, wrong = 0;
+            float worst = 0;
+            for (int i = 0; i < 600; i++)
+            {
+                var point = new Vector3(Between(random, -.25f, .25f), Between(random, .8f, 1.8f), Between(random, -.25f, .25f));
+                float mine = Deepest(posed, point, radius, Whole.Pose), theirs = flat.Depth(0, point, radius, Whole.Pose), truth = Truth(point);
+                // Under the surface a part's edge near a seam can read deeper than the closest spot, never shallower.
+                if (theirs > radius && theirs < 2 * radius + edge - 1e-4f) wrong += mine >= theirs - tolerance ? 0 : 1;
+                else if (theirs > -edge + 1e-4f && theirs <= radius) (touching, worst) = (touching + 1, MathF.Max(worst, MathF.Abs(mine - theirs)));
+                // Past the searches' reach the shapes themselves tell.
+                else if (truth < -(radius + edge) - .01f) (deep, wrong) = (deep + 1, wrong + (mine > radius ? 0 : 1));
+                else if (truth > radius + edge + .002f) wrong += mine <= 0 ? 0 : 1;
+            }
+            Check($"where nothing moved, {what} read as the surface", touching > 30 && deep > 10 && wrong == 0 && worst < tolerance, $"{touching} touching, {Mm(worst)} off at worst; {deep} deep; {wrong} wrong");
+        }
+    }
+
+    static Shell[] Limbs(MotionTransform[] pose, Doll doll, int actor = 0)
+    {
+        Shell Bone(string from, string to, float radius) => On(Capsule(pose[doll.At(from)].Position, pose[doll.At(to)].Position, radius), from, actor);
+        return [.. new[] { "_l", "_r" }.SelectMany(s => new[] { Bone("j_ude_a" + s, "j_ude_b" + s, .04f), Bone("j_ude_b" + s, "j_te" + s, .03f), Bone("j_asi_a" + s, "j_asi_b" + s, .07f), Bone("j_asi_b" + s, "j_asi_d" + s, .045f) })];
+    }
+
+    static void LimbLeftOut()
+    {
+        var rig = Whole.Rig;
+        // The partner has limbs of the same bones, which stay.
+        var partner = Limbs(Whole.Pose, Whole, 1).Select(s => s with { Mesh = s.Mesh.Moved(Matrix4x4.CreateTranslation(0, 0, .5f)) });
+        Shell[] all = [.. BodyShells, .. Limbs(Whole.Pose, Whole), .. partner];
+        foreach (string bone in new[] { "j_te_l", "j_asi_d_r", "j_kao" })
+        {
+            var limb = LimbBones.Names(rig, bone);
+            var turned = new[] { "j_sebo_b", "j_sebo_c" }.Select(Whole.At).ToArray();
+            var asked = new PosedSurface(Here(all), rig, Whole.Pose, turned, Own, limb: LimbBones.Of(rig, bone));
+            var without = new PosedSurface(Here([.. all.Where(s => s.Actor == 1 || !limb.Contains(s.Bone!(s.Mesh.Positions[0])))]), rig, Whole.Pose, turned, Own);
+            var kept = new PosedSurface(Here(all), rig, Whole.Pose, turned, Own);
+            var random = new Random(3);
+            var leaned = Bent(Whole, "j_sebo_b", Vector3.UnitX, 8);
+            var points = Enumerable.Range(0, 2000).Select(_ => new Vector3(Between(random, -.5f, .5f), Between(random, .1f, 1.75f), Between(random, -.15f, .65f))).ToArray();
+            float apart = points.Max(p => MathF.Abs(Deepest(asked, p, .04f, leaned) - Deepest(without, p, .04f, leaned)));
+            int told = points.Count(p => MathF.Abs(Deepest(asked, p, .04f, leaned) - Deepest(kept, p, .04f, leaned)) > .001f);
+            Check($"asked about {bone}, a body is as if built without that limb, and the partner whole", apart < 1e-6f && told > 5, $"{Mm(apart)} apart, {told} points differ with it");
+        }
+    }
+
+    static void CreaseReadsOutside()
+    {
+        // A wedge 20 degrees sharp whose sides share no corners. Past its edge one of them always faces away from the ball.
+        var (sin, cos) = MathF.SinCos(MathF.PI / 18);
+        var edge = new Vector3(-.2f, 1.2f, .2f);
+        Mesh over = Sheet(edge, new Vector3(0, sin, -cos) * .02f, Vector3.UnitX * .02f, 10, 20, new(0, cos, sin)), under = Sheet(edge, Vector3.UnitX * .02f, new Vector3(0, -sin, -cos) * .02f, 20, 10, new(0, -cos, sin));
+        var posed = Posed(Here(new Shell(over), new Shell(under)), triangles: true);
+        float worst = 0;
+        for (int tilt = -60; tilt <= 60; tilt += 5)
+        {
+            var (y, z) = MathF.SinCos(tilt * MathF.PI / 180);
+            worst = MathF.Max(worst, MathF.Abs(Deepest(posed, edge + new Vector3(.21f, y * .04f, z * .04f), .05f, Whole.Pose) - .01f));
+        }
+        Check("a ball past a sharp edge is outside, whichever side is found", worst < 1e-4f, Mm(worst));
+    }
+
+    // --- the whole arm against it ---
+
+    /// <summary>How deep, at worst, the arm's balls sink in a pose, as the solve samples the arm.</summary>
+    static float Sunk(IArmObstacle mesh, MotionTransform[] pose)
+    {
+        var arm = ArmReachSolver.Chain(Whole.Rig, "j_te_l")!;
+        return new[] { (arm.Upper, arm.Forearm, .5f), (arm.Upper, arm.Forearm, 1), (arm.Forearm, arm.Hand, .25f), (arm.Forearm, arm.Hand, .5f) }
+            .Max(s => Deepest(mesh, Vector3.Lerp(pose[s.Item1].Position, pose[s.Item2].Position, s.Item3), arm.Body!.Arm, pose));
+    }
+
+    static void CrossBodyArmStaysOut()
+    {
+        var mesh = Posed(Here(BodyShells));
+        int hand = Whole.At("j_te_l");
+        ContactArm limb = ContactArm.Limb(Whole.Rig, "j_te_l")!, capsules = ContactArm.Whole(Whole.Rig, "j_te_l")!, surface = ContactArm.Whole(Whole.Rig, "j_te_l")!;
+        surface.Obstacle = mesh;
+        // Aims across the chest, a centimetre clear of it, that the plain drag reaches with its forearm through it.
+        var aims = new List<Vector3>();
+        for (float x = .05f; x >= -.2f; x -= .05f)
+            for (float z = .12f; z <= .24f; z += .03f)
+                for (float y = 1.15f; y <= 1.4f; y += .05f)
+                {
+                    var aim = new Vector3(x, y, z);
+                    var plain = limb.MoveTo(Whole.Pose, aim, 0);
+                    if (Near(plain[hand].Position, aim, 1e-3f) && Sunk(mesh, plain) > .01f && Deepest(mesh, aim, .01f, Whole.Pose) <= 0) aims.Add(aim);
+                }
+        var solved = aims.Take(8).Select(aim => (Aim: aim, Capsules: capsules.MoveTo(Whole.Pose, aim, 0), Surface: surface.MoveTo(Whole.Pose, aim, 0))).ToArray();
+        float start = Sunk(mesh, Whole.Pose), byCapsules = solved.Max(s => Sunk(mesh, s.Capsules)), bySurface = solved.Max(s => Sunk(mesh, s.Surface)), miss = solved.Max(s => Vector3.Distance(s.Surface[hand].Position, s.Aim));
+        Check("an arm across the chest stays out of its skin", aims.Count > 0 && bySurface <= MathF.Max(start, 0) + .002f && bySurface <= byCapsules + 1e-3f && miss < 1e-3f,
+            $"{aims.Count} aims, {Mm(bySurface)} in, {Mm(byCapsules)} against capsules, miss {Mm(miss)}");
+        var near = surface.MoveTo(Whole.Pose, new(.45f, 1.15f, .2f), 0);
+        Check("an aim the arm reaches leaves the back and the clavicle", surface.Stage == ArmStage.Limb && new[] { "j_sebo_a", "j_sebo_b", "j_sebo_c", "j_sako_l" }.All(b => near[Whole.At(b)] == Whole.Pose[Whole.At(b)]));
+        var far = surface.MoveTo(Whole.Pose, new(.05f, 1.35f, .62f), 0);
+        Check("past reach the back leans, its skin too, and the arm stays out", surface.Stage == ArmStage.Back && Sunk(mesh, far) <= MathF.Max(0, start) + .002f, Mm(Sunk(mesh, far)));
+    }
+
+    static void HairLeftOut()
+    {
+        var hair = Capsule(new(0, .98f, 0), new(0, 1.38f, 0), .17f);
+        foreach (bool triangles in new[] { false, true })
+        {
+            PosedSurface with = Posed(Here(OwnTorso, new Shell(hair, 0, TorsoBone, true)), triangles: triangles), without = Posed(Here(OwnTorso), triangles: triangles);
+            float worst = new Vector3[] { new(0, 1.2f, .15f), new(0, 1.2f, .16f), new(.1f, 1.1f, .1f), new(0, 1.2f, .05f) }.Max(p => MathF.Abs(Deepest(with, p, .03f, Whole.Pose) - Deepest(without, p, .03f, Whole.Pose)));
+            Check($"an arm passes through hair, the skin under it counts ({(triangles ? "triangles" : "stand-in")})", with.Parts == without.Parts && worst < 1e-5f, Mm(worst));
+        }
+        var palm = PalmRig.For(Whole.Rig, "j_te_l")!;
+        var centre = palm.CentreOf(Whole.Pose[palm.Hand]);
+        var shell = On(Ball(centre, .06f), "j_kao", hair: true);
+        Check("a palm deep in hair is in no body", HandDepth.Of(palm, Whole.Pose, Here(shell)) is { Depth: < 0, Actor: -1 });
+        Check("under the hair the skin's depth counts", MathF.Abs(HandDepth.Of(palm, Whole.Pose, Here(shell, On(Ball(centre, .03f), "j_kao"))).Depth - .03f) < .001f);
+        var at = centre + new Vector3(0, 0, .06f);
+        Check("a hand may still land on hair", Surface(shell).Closest(at, .01f) != null && Surface(shell).ClosestSkin(at, .01f) == null);
+    }
+
+    static readonly Matrix4x4 FarOut = Matrix4x4.CreateScale(.85f) * Matrix4x4.CreateRotationY(.7f) * Matrix4x4.CreateTranslation(310, 12, -295);
+
+    static ContactSurface Out(params Shell[] shells) => new(Surface([.. shells.Select(s => s with { Mesh = s.Mesh.Moved(FarOut), Bone = s.Bone == null ? null : Back(s.Bone) })]), FarOut);
+
+    // A rule for places in the model, asked with places in the world.
+    static Func<Vector3, string> Back(Func<Vector3, string> bone)
+    {
+        Matrix4x4.Invert(FarOut, out var back);
+        return at => bone(Vector3.Transform(at, back));
+    }
+
+    static void ScaledTurnedFarWorld()
+    {
+        // The rule by height is told apart by a hair's breadth on the rings themselves, so it sits between them here.
+        static string Between5(Vector3 at) => TorsoBone(at + new Vector3(0, .003f, 0));
+        Shell[] shells = [new(Torso, 0, Between5), On(Ball(HeadAt, .1f), "j_kao")];
+        var leaned = Bent(Whole, "j_sebo_b", Vector3.UnitX, 12);
+        foreach (var (triangles, tolerance) in new[] { (true, 1e-3f), (false, .006f) })
+        {
+            PosedSurface home = Posed(Here(shells), triangles: triangles), away = Posed(Out(shells), triangles: triangles);
+            var random = new Random(5);
+            int count = 0;
+            float worst = 0;
+            for (int i = 0; i < 400; i++)
+            {
+                var point = new Vector3(Between(random, -.2f, .2f), Between(random, .9f, 1.5f), Between(random, -.2f, .2f));
+                float x = Deepest(home, point, .03f, leaned), y = Deepest(away, point, .03f, leaned);
+                // The margin is world metres, so what lies past it, outside or deep in, differs; where the ball touches nothing does.
+                if (x <= 0 && y <= 0 || x > .064f || y > .064f) continue;
+                (count, worst) = (count + 1, MathF.Max(worst, MathF.Abs(x - y)));
+            }
+            Check($"at 0.85, turned and 400 m out a leaned body reads as at home ({(triangles ? "triangles" : "stand-in")})", count > 40 && worst < tolerance, $"{count} points, {Mm(worst)}");
+        }
+        var palm = PalmRig.For(Whole.Rig, "j_te_l")!;
+        var centre = palm.CentreOf(Whole.Pose[palm.Hand]);
+        var (depth, actor, at) = HandDepth.Of(palm, Whole.Pose, Out(On(Ball(centre, .03f), "j_sebo_c", 1)));
+        Check("a hand's depth is in the world's metres, its palm in the world", actor == Partner && MathF.Abs(depth - .03f * .85f) < .001f && Near(at, Vector3.Transform(centre, FarOut), 1e-3f), Mm(depth));
+    }
+
+    /// <summary>
+    /// The real rig's body made of capsules, sized as a Miqo'te's: the torso on the back bones by height, the hips and both thighs still. A hanging
+    /// hand rests against its thigh.
+    /// </summary>
+    static PosedSurface Miqote(PosingTests.Figure body)
+    {
+        (string Bone, float Y)[] heights = [.. new[] { "j_sebo_a", "j_sebo_b", "j_sebo_c" }.Select(b => (b, body.Place(b).Y))];
+        string Back(Vector3 at) => heights.LastOrDefault(h => at.Y >= h.Y).Bone ?? "j_kosi";
+        Mesh Bone(string from, string to, float radius) => Capsule(body.Place(from), body.Place(to), radius);
+        var surface = Here(new(Bone("j_kosi", "j_sebo_c", .1f), 0, Back), On(Bone("j_asi_a_l", "j_asi_a_r", .085f), "j_kosi"), On(Bone("j_asi_a_r", "j_asi_b_r", .075f), "j_kosi"),
+            On(Bone("j_asi_a_l", "j_asi_b_l", .075f), "j_kosi"));
+        return new(surface, body.Rig, body.Pose, body.Arm("j_te_r").Touched(true), Own);
+    }
+
+    static void HangingArmAgainstTheSurface()
+    {
+        var body = PosingTests.Hanging.Value;
+        var skin = Miqote(body);
+        foreach (var (name, direction) in new[] { ("forward", Vector3.UnitZ), ("sideways", -Vector3.UnitX), ("up", Vector3.UnitY) })
+        {
+            var coarse = PosingTests.Along(body, direction, .0295f, 16, obstacle: skin);
+            float back = PosingTests.Held.Max(coarse.GaveBack);
+            Check($"real rig, a hanging arm {name} past its hip in 2.95 cm steps: no spike, little given back", PosingTests.Held.All(j => coarse.Spikes(j) == 0) && back < 1.5f && coarse.WorstWithin <= .001f,
+                $"at most {coarse.MostOf(PosingTests.Held):F2} a step, {back:F2} back, {Mm(coarse.WorstWithin)}");
+            var fine = PosingTests.Along(body, direction, .0005f, 320, obstacle: skin);
+            back = PosingTests.Held.Max(fine.GaveBack);
+            Check($"real rig, a hanging arm {name} in 0.5 mm steps: under 1 degree a step", fine.MostOf(PosingTests.Held) < 1 && back < 1.5f && fine.WorstWithin <= .001f, $"{fine.MostOf(PosingTests.Held):F2}, {back:F2} back");
+            // Where the swing lets go of the hip, about 10 cm forward, the upper arm still turns up to 1.2 degrees in one 0.05 mm step: not held there.
+            foreach (float from in name == "forward" ? new[] { 0, .09f } : [0])
+            {
+                var held = from > 0 ? PosingTests.Held : Enumerable.Range(0, PosingTests.Joints.Length).ToArray();
+                var finer = PosingTests.Along(body, direction, .00005f, from > 0 ? 400 : 800, from, skin);
+                Check($"real rig, a hanging arm {name} in 0.05 mm steps from {from * 100:F0} cm: no jitter", finer.MostOf(held) < .5f && finer.WorstWithin <= .001f, $"{finer.MostOf(held):F2}");
+            }
+        }
+    }
+
+    // --- a hand in a body ---
+
+    static void DepthOfAHand()
+    {
+        var palm = PalmRig.For(Whole.Rig, "j_te_l")!;
+        var centre = palm.CentreOf(Whole.Pose[palm.Hand]);
+        foreach (float radius in new[] { .01f, .03f, .05f })
+            Check($"a palm in the middle of a ball of {radius * 100:F0} cm is that deep", HandDepth.Of(palm, Whole.Pose, Here(On(Ball(centre, radius), "j_sebo_c"))) is var (depth, actor, at) &&
+                MathF.Abs(depth - radius) < .001f && actor == Own && Near(at, centre), $"{Mm(HandDepth.Of(palm, Whole.Pose, Here(On(Ball(centre, radius), "j_sebo_c"))).Depth)}");
+        var tip = PalmRig.Points(palm.Fingers.Chains.First(c => c.Finger == HandFinger.Index), Whole.Pose)[^1];
+        Check("a fingertip counts as the palm does", MathF.Abs(HandDepth.Of(palm, Whole.Pose, Here(On(Ball(tip, .025f), "j_sebo_c"))).Depth - .025f) < .002f);
+        Check("deep in a partner, the ray names them", HandDepth.Of(palm, Whole.Pose, Here(On(Ball(centre, .14f), "j_sebo_c", 1))) is { Actor: Partner, Depth: > .04f });
+    }
+
+    static void PalmFromBones()
+    {
+        foreach (var (hand, sx) in new[] { ("j_te_l", 1), ("j_te_r", -1) })
+        {
+            var palm = PalmRig.For(Whole.Rig, hand)!;
+            var at = Whole.Pose[palm.Hand];
+            var mean = new[] { "hito", "naka", "kusu", "ko" }.Aggregate(Vector3.Zero, (sum, f) => sum + Whole.Place($"j_{f}_a{hand[^2..]}") / 4);
+            Check($"{hand}'s palm faces the body, its middle between the wrist and the fingers", palm.NormalOf(at.Rotation).X * sx < -.5f && Near(palm.CentreOf(at), at.Position + PalmRig.CentreShare * (mean - at.Position)) &&
+                palm.Forearm == Whole.At("j_ude_b" + hand[^2..]) && palm.Upper == Whole.At("j_ude_a" + hand[^2..]) && palm.Helper == Whole.At("n_hte" + hand[^2..]) && ReferenceEquals(palm, PalmRig.For(Whole.Rig, hand)));
+        }
+        Check("a hand without fingers and a foot have no palm", PalmRig.For(Bare.Rig, "j_te_l") == null && PalmRig.For(Whole.Rig, "j_asi_d_l") == null);
+    }
+
+    // --- a palm settling ---
+
+    static readonly Vector3 OnChest = new(.06f, 1.25f, .145f);
+
+    static (HandContactDrag Contact, ContactArm Drag) Contact(string hand, ContactSurface? surface, bool whole = false, Func<int, bool>? locked = null)
+    {
+        var limb = ContactArm.Limb(Whole.Rig, hand)!;
+        var drag = whole ? ContactArm.Whole(Whole.Rig, hand)! : limb;
+        var contact = HandContactDrag.For(Whole.Rig, hand, drag, whole ? limb : null, locked)!;
+        // A busy machine's clock isn't part of these tests.
+        (contact.Surface, contact.OwnActor, contact.FullBudget, contact.LiftBudget) = (surface, Own, 1e6, 1e6);
+        return (contact, drag);
+    }
+
+    static float Lean(MotionTransform[] pose)
+    {
+        var (start, now) = (MotionMath.LocalSpace(Whole.Rig, Whole.Pose), MotionMath.LocalSpace(Whole.Rig, pose));
+        return new[] { "j_sebo_a", "j_sebo_b", "j_sebo_c" }.Max(b => Degrees(start[Whole.At(b)].Rotation, now[Whole.At(b)].Rotation));
+    }
+
+    /// <summary>The aim that puts the plain drag's palm at a place.</summary>
+    static Vector3 AimFor(ContactArm drag, PalmRig palm, Vector3 centre)
+    {
+        var aim = centre;
+        for (int i = 0; i < 6; i++) aim += centre - palm.CentreOf(drag.MoveTo(Whole.Pose, aim, 0)[palm.Hand]);
+        return aim;
+    }
+
+    static string Describe(HandContactResult? r) => r == null ? "no result" : $"snapped {r.Snapped}, out of reach {r.OutOfReach}, gap {r.Gap * 1000:F2} mm, turn {r.Turn}, tilt {r.Tilt}, slides {r.Slides}, " +
+        $"touching {string.Join("/", r.Touching)}, wrist past {r.WristExcess:F1}, {r.Candidates} tried, {r.Milliseconds:F1} ms";
+
+    /// <summary>A hand dragged so its plain palm is near a place, settled in full, and its gap, facing, wrist and fingers checked.</summary>
+    static (HandContactResult Result, MotionTransform[] Pose) Settle(string hand, ContactSurface surface, Vector3 near, string where, ContactFit fit = ContactFit.Natural, bool whole = false,
+        Func<int, bool>? locked = null, Vector3 offset = default)
+    {
+        var (contact, drag) = Contact(hand, surface, whole, locked);
+        (contact.Fit, contact.Offset) = (fit, offset);
+        var palm = contact.Palm;
+        var aim = AimFor(drag, palm, near);
+        var settled = contact.Apply(Whole.Pose, drag.MoveTo(Whole.Pose, aim, 0), aim, 0, true);
+        var result = contact.Last!;
+        var shift = contact.Shift(settled);
+        var centre = palm.CentreOf(settled[palm.Hand]) + shift;
+        float gap = surface.Signed(centre, .1f);
+        Check($"{hand} on {where}, {fit}: at the gap within 2 mm, the wrist in its range", result is { Snapped: true, OutOfReach: false, Full: true, WristExcess: < .5f } && drag.ArmCap == ArmStage.Back &&
+            MathF.Abs(gap - ContactFits.Gap(fit) / surface.Scale) <= .002f && MathF.Abs(result.Gap!.Value - gap * surface.Scale) < 1e-4f && Vector3.Distance(settled[palm.Hand].Position, result.Aim!.Value) <= HandContactDrag.ReachTolerance + 1e-4f,
+            Describe(result));
+        float facing = surface.Closest(centre, .1f) is { } spot ? Vector3.Dot(palm.NormalOf(settled[palm.Hand].Rotation), spot.Normal) : 1;
+        if (result.Tilt == 0) Check($"{hand} on {where}, {fit}: the palm faces it", facing < -MathF.Cos(15 * MathF.PI / 180), $"{facing:F3}");
+        if (locked == null)
+        {
+            var depths = palm.Fingers.Chains.Select(c => (c.Finger, Depth: PalmRig.Points(c, settled).Max(p => HandContactDrag.FingerRadius - surface.Signed(p + shift, .05f)) - ContactFits.Press(fit))).ToArray();
+            var touching = depths.Where(d => d.Finger != HandFinger.Thumb && MathF.Abs(d.Depth) <= HandContactDrag.FingerTolerance + 1e-4f).ToArray();
+            Check($"{hand} on {where}, {fit}: no finger sinks in and three touch within 2 mm", depths.All(d => d.Depth <= HandContactDrag.FingerTolerance + 5e-4f) && touching.Length >= 3 &&
+                touching.All(d => result.Touching.Contains(d.Finger.ToString().ToLowerInvariant())), string.Join(", ", depths.Select(d => $"{d.Finger} {Mm(d.Depth)}")));
+        }
+        return (result, settled);
+    }
+
+    static void Settles()
+    {
+        var chest = Here(new Shell(Torso));
+        Check("the spot is the posed actor's", Settle("j_te_l", chest, OnChest, "the chest").Result.Actor == Own);
+        Settle("j_te_r", chest, OnChest with { X = -.06f }, "the chest");
+        Settle("j_te_l", chest, OnChest, "the chest with the whole arm", whole: true);
+        // Seated thighs, level and forward from the hips.
+        var seated = Here(new Shell(Torso), new Shell(Capsule(new(.1f, .95f, 0), new(.1f, .95f, .43f), .07f)), new Shell(Capsule(new(-.1f, .95f, 0), new(-.1f, .95f, .43f), .07f)));
+        Settle("j_te_l", seated, new(.12f, 1.05f, .17f), "the thigh");
+        Settle("j_te_r", seated, new(-.12f, 1.05f, .17f), "the thigh");
+        var partner = Settle("j_te_l", Here(new Shell(Torso), new Shell(Ball(new(.12f, 1.32f, .4f), .065f), 1)), new(.12f, 1.3f, .31f), "a partner's shoulder");
+        Check("the spot is the partner's", partner.Result.Actor == Partner);
+    }
+
+    static void FitSetsTheGap()
+    {
+        var gaps = Enum.GetValues<ContactFit>().Select(fit => Settle("j_te_l", Here(new Shell(Torso)), OnChest, "the chest", fit).Result.Gap!.Value).ToArray();
+        Check("Loose rests farthest, Pressed presses in", gaps.Zip(gaps.Skip(1)).All(p => p.First > p.Second) && gaps[^1] < 0);
+        Check("a fit by its name", ContactFits.Parse("snug") == ContactFit.Snug && ContactFits.Parse("tight") == null);
+    }
+
+    static (HandContactResult? Result, MotionTransform[] Plain, MotionTransform[] Pose) Drop(ContactSurface? surface, Vector3 aim, bool whole = false)
+    {
+        var (contact, drag) = Contact("j_te_l", surface, whole);
+        var plain = drag.MoveTo(Whole.Pose, aim, 0);
+        var pose = contact.Apply(Whole.Pose, plain, aim, 0, true);
+        return (contact.Last, plain, pose);
+    }
+
+    static void SlidesIntoReach()
+    {
+        // A wall whose nearest spot to the stretched hand lies just past reach.
+        var result = Drop(Here(new Shell(Wall(.45f))), new(.42f, 1.2f, .5f)).Result;
+        Check("a spot just past reach slides toward the shoulder", result is { Snapped: true, OutOfReach: false, Slides: >= 1 } && MathF.Abs(result.Gap!.Value - ContactFits.Gap(ContactFit.Natural)) <= .002f, Describe(result));
+    }
+
+    static void OutOfReachStaysAsDragged()
+    {
+        // A ball past full stretch, 4 cm beyond where the stretched palm stops: no slide brings it nearer.
+        var palm = PalmRig.For(Whole.Rig, "j_te_l")!;
+        var aim = new Vector3(.3f, 1.35f, .8f);
+        var stretched = palm.CentreOf(ContactArm.Limb(Whole.Rig, "j_te_l")!.MoveTo(Whole.Pose, aim, 0)[palm.Hand]);
+        var (result, plain, settled) = Drop(Here(new Shell(Ball(stretched + Vector3.Normalize(stretched - Whole.Place("j_ude_a_l")) * .07f, .03f))), aim);
+        Check("out of reach the hand stays where the drag left it, to the bit", result is { Snapped: true, OutOfReach: true } && ReferenceEquals(settled, plain) && settled[palm.Hand] != Whole.Pose[palm.Hand], Describe(result));
+    }
+
+    static void NothingNearLeavesTheDrag()
+    {
+        var aim = new Vector3(.4f, 1.15f, .2f);
+        var far = Drop(Here(new Shell(Ball(new(2), .1f))), aim);
+        var none = Drop(null, aim);
+        Check("nothing near, or no surface yet, leaves the drag's own pose", ReferenceEquals(far.Pose, far.Plain) && far.Result is { Snapped: false } && ReferenceEquals(none.Pose, none.Plain) && none.Result == null);
+    }
+
+    static void LockedFingersKeepTheirPose()
+    {
+        int[] held = [Whole.At("j_hito_b_l"), Whole.At("j_oya_a_l"), Whole.At("n_hte_l")];
+        var pose = Settle("j_te_l", Here(new Shell(Torso)), OnChest, "the chest with bones locked", locked: held.Contains).Pose;
+        var (start, now) = (MotionMath.LocalSpace(Whole.Rig, Whole.Pose), MotionMath.LocalSpace(Whole.Rig, pose));
+        Check("locked bones keep their turn, the others still curl", held.All(b => Degrees(start[b].Rotation, now[b].Rotation) < .01f) &&
+            new[] { "j_naka_b_l", "j_kusu_b_l", "j_ko_b_l" }.Any(b => Degrees(start[Whole.At(b)].Rotation, now[Whole.At(b)].Rotation) > 1));
+    }
+
+    static void SettlesThroughAGaze()
+    {
+        // A gaze leans the chest 15 degrees: the own torso is drawn leaned with it, the solve's pose has no gaze.
+        var built = Whole.Pose[Whole.At("j_sebo_c")];
+        var gaze = HandContactDrag.Gazed(built, built with { Rotation = Quaternion.CreateFromAxisAngle(Vector3.UnitX, 15 * MathF.PI / 180) * built.Rotation });
+        Check("a gaze turns about the chest", Near(Vector3.Transform(built.Position, gaze), built.Position));
+        var surface = Surface(new Shell(Torso.Moved(gaze)), new Shell(Ball(new(.12f, 1.32f, .45f), .065f), 1));
+        var (own, pose) = Settle("j_te_l", new(surface, gaze), OnChest, "the chest under a gaze");
+        var palm = PalmRig.For(Whole.Rig, "j_te_l")!;
+        float unturned = new ContactSurface(surface, Matrix4x4.Identity).Signed(palm.CentreOf(pose[palm.Hand]), .1f);
+        Check("it is the own chest, and without the gaze's turn it would be off", own.Actor == Own && MathF.Abs(unturned - ContactFits.Gap(ContactFit.Natural)) > .004f, Mm(unturned));
+        Matrix4x4.Invert(gaze, out var back);
+        Check("a partner in front too", Settle("j_te_l", new(surface, gaze), Vector3.Transform(new(.12f, 1.3f, .36f), back), "a partner under a gaze").Result.Actor == Partner);
+    }
+
+    static void DrawnOffsetIsTakenOff()
+    {
+        var palm = PalmRig.For(Whole.Rig, "j_te_l")!;
+        MotionTransform[] Moved(Vector3 by) => [.. Whole.Pose.Select((t, b) => b == palm.Hand || PinChains.IsBelow(Whole.Rig, b, palm.Hand) ? t with { Position = t.Position + by } : t)];
+        var by = new Vector3(0, .015f, .02f);
+        Check("a hand drawn aside is measured in the forearm's frame, a bad read left out",
+            Near(Vector3.Transform(HandContactDrag.DrawnOffset(palm, Moved(by), Whole.Pose, Matrix4x4.Identity), Whole.Pose[palm.Forearm].Rotation), by) &&
+            HandContactDrag.DrawnOffset(palm, Moved(new(0, .2f, 0)), Whole.Pose, Matrix4x4.Identity) == Vector3.Zero);
+        // The hand drawn 1.5 cm into the chest and 1 cm along it still lands at the gap, where the first solve's would sink in.
+        var chest = Here(new Shell(Torso));
+        var first = Settle("j_te_l", chest, OnChest, "the chest").Pose;
+        var spot = chest.Closest(palm.CentreOf(first[palm.Hand]), .1f)!.Value;
+        var into = Vector3.Transform(-spot.Normal * .015f + Vector3.Normalize(Vector3.Cross(spot.Normal, Vector3.UnitY)) * .01f, Quaternion.Inverse(first[palm.Forearm].Rotation));
+        Settle("j_te_l", chest, OnChest, "the chest with the hand drawn 1.5 cm in", offset: into);
+        float unmoved = chest.Signed(palm.CentreOf(first[palm.Hand]) + Vector3.Transform(into, first[palm.Forearm].Rotation), .1f);
+        Check("without taking it off the drawn palm would sink", unmoved < ContactFits.Gap(ContactFit.Natural) - .01f, Mm(unmoved));
+    }
+
+    static void WholeArmLeansOnlyForAPartner()
+    {
+        foreach (int actor in new[] { 1, 0 })
+        {
+            var (result, _, settled) = Drop(Here(new Shell(Wall(.5f), actor)), new(.4f, 1.22f, .47f), true);
+            float lean = Lean(settled);
+            Check(actor == 1 ? "past the limb's reach the back leans to a partner" : "but never onto its own body, which would lean with it",
+                result is { Snapped: true, OutOfReach: false } && (actor == 1 ? lean > .5f : lean < .01f), $"{lean:F2} degrees; {Describe(result)}");
+        }
+    }
+
+    static void BudgetCutsTheSearch()
+    {
+        var (contact, drag) = Contact("j_te_l", Here(new Shell(Torso)));
+        contact.FullBudget = 0;
+        var aim = AimFor(drag, contact.Palm, OnChest);
+        contact.Apply(Whole.Pose, drag.MoveTo(Whole.Pose, aim, 0), aim, 0, true);
+        Check("a spent budget leaves the tilts out and still settles", contact.Last is { CutShort: true, OutOfReach: false, Snapped: true, Candidates: 12 }, Describe(contact.Last));
+    }
+
+    static void DeepInsideReadsInside()
+    {
+        var surface = Here(new Shell(Torso));
+        Check("deeper than a search reaches, a ray tells inside from outside", surface.Signed(new(0, 1.2f, .09f), .03f) < 0 && surface.Signed(new(0, 1.2f, 0), .03f) < 0 && surface.Signed(new(0, 1.2f, .17f), .03f) == .03f &&
+            surface.Depth(0, new(0, 1.2f, .09f), HandContactDrag.FingerRadius, default) > HandContactDrag.FingerRadius);
+        Check("2 cm outside reads 2 cm", MathF.Abs(surface.Signed(new(0, 1.2f, .15f), .03f) - .02f) < .001f);
+    }
+
+    // --- limbs swung out of a body ---
+
+    /// <summary>Seated: both thighs level and forward, the shins down.</summary>
+    static readonly Doll Seated = Sit();
+
+    static Doll Sit()
+    {
+        var (local, model) = (MotionMath.LocalSpace(Bare.Rig, Bare.Pose), (MotionTransform[])Bare.Pose.Clone());
+        foreach (string side in new[] { "_l", "_r" })
+        {
+            var (chain, rest) = PinSolver.Limb(Bare.Rig, "j_asi_d" + side);
+            PinSolver.Reach(Bare.Rig, local, model, chain, Bare.Place("j_asi_a" + side) + new Vector3(0, -.36f, .40f), rest);
+        }
+        return new(Bare.Rig, model);
+    }
+
+    /// <summary>A drag of one of the doll's limbs on a pose, and a body it keeps out of.</summary>
+    sealed class Kick
+    {
+        readonly Doll doll;
+        readonly PinChain chain;
+        readonly LimbRest rest;
+        readonly IArmObstacle body;
+        public LimbClear Clear { get; private set; }
+        public PinChain Chain => chain;
+
+        public Kick(Doll doll, string end, ContactSurface surface)
+        {
+            this.doll = doll;
+            (chain, rest) = PinSolver.Limb(doll.Rig, end);
+            body = new PosedSurface(surface, doll.Rig, doll.Pose, chain.Bones, Own, triangles: true, limb: LimbBones.Of(doll.Rig, end));
+            Clear = LimbClear.For(doll.Rig, end, doll.Pose, body)!;
+        }
+
+        /// <summary>Forgets the side, as a new drag does.</summary>
+        public Kick Fresh()
+        {
+            Clear = LimbClear.For(doll.Rig, doll.Rig.Bones[chain.End].Name, doll.Pose, body)!;
+            return this;
+        }
+
+        public MotionTransform[] Solve(Vector3 move, float bend)
+        {
+            var (local, model) = (MotionMath.LocalSpace(doll.Rig, doll.Pose), (MotionTransform[])doll.Pose.Clone());
+            PinSolver.Reach(doll.Rig, local, model, chain, doll.Pose[chain.End].Position + move, rest, 1, bend);
+            return model;
+        }
+
+        public (MotionTransform[] Plain, MotionTransform[] Pose, LimbClearing Did) Drag(Vector3 move, float bend)
+        {
+            var plain = Solve(move, bend);
+            var pose = Clear.Apply(plain);
+            return (plain, pose, Clear.Last);
+        }
+
+        /// <summary>The smallest swing either way, in steps of a tenth of a degree, that leaves the limb out of the body; NaN for none.</summary>
+        public float Smallest(MotionTransform[] plain)
+        {
+            Vector3 root = plain[chain.Root].Position, axis = Vector3.Normalize(plain[chain.End].Position - root);
+            for (float angle = 0; angle <= 90; angle += .1f)
+                foreach (float a in new[] { angle, -angle })
+                {
+                    var (local, model) = (MotionMath.LocalSpace(doll.Rig, plain), (MotionTransform[])plain.Clone());
+                    PinSolver.HoldTurn(doll.Rig, local, model, chain.Root, Quaternion.CreateFromAxisAngle(axis, a * MathF.PI / 180) * plain[chain.Root].Rotation);
+                    if (Clear.Sinking(model) <= LimbClear.Sinks) return a;
+                }
+            return float.NaN;
+        }
+
+        /// <summary>What has to be as the plain solve had it: the end's place and turn and the middle joint's bend, every other bone, and the ranges.</summary>
+        public string Broken(MotionTransform[] plain, MotionTransform[] pose)
+        {
+            var rig = doll.Rig;
+            var (was, now, begun) = (MotionMath.LocalSpace(rig, plain), MotionMath.LocalSpace(rig, pose), MotionMath.LocalSpace(rig, doll.Pose));
+            var wrong = new List<string>();
+            float moved = Vector3.Distance(plain[chain.End].Position, pose[chain.End].Position), turned = Degrees(plain[chain.End].Rotation, pose[chain.End].Rotation);
+            if (moved > 1e-5f || turned > .05f) wrong.Add($"the end moved {Mm(moved)} and turned {turned:F3}");
+            if (Degrees(was[chain.Mid].Rotation, now[chain.Mid].Rotation) > .05f) wrong.Add("the middle joint bent");
+            for (int b = 0; b < pose.Length; b++)
+                if (b != chain.Root && !PinChains.IsBelow(rig, b, chain.Root) && pose[b] != plain[b]) wrong.Add($"{rig.Bones[b].Name} changed");
+            foreach (int b in new[] { chain.Root, chain.End })
+                if (JointLimits.For(rig, b) is { } limit && rig.Bones[b].Reference.Rotation is var rest && JointLimits.Angles(rest, now[b].Rotation) is var angles &&
+                    MathF.Min(JointLimits.Excess(limit, angles, JointLimits.Angles(rest, begun[b].Rotation)), JointLimits.Excess(limit, angles, JointLimits.Angles(rest, was[b].Rotation))) is var past && past > .05f)
+                    wrong.Add($"{rig.Bones[b].Name} {past:F2} past its range");
+            return string.Join(", ", wrong);
+        }
+    }
+
+    static Shell[] SeatedBody => [OwnTorso, .. Limbs(Seated.Pose, Seated)];
+
+    // A partner's thigh, level, beside the left knee and across the way it is pushed.
+    static Shell[] PartnersThigh => [On(Capsule(new(.26f, .55f, .5f), new(.26f, .95f, .15f), .07f), "j_asi_a_l", 1)];
+
+    static void KneeOutOfTheOtherThigh()
+    {
+        foreach (var (where, shells, bend) in new[] { ("the other thigh", SeatedBody, 1), ("a partner's thigh", [.. SeatedBody, .. PartnersThigh], -1) })
+            foreach (bool scaled in new[] { false, true })
+            {
+                var kick = new Kick(Seated, "j_asi_d_l", scaled ? Out(shells) : Here(shells));
+                float deepest = 0, left = 0, off = 0;
+                int pushed = 0;
+                var broken = new List<string>();
+                for (int i = 1; i <= 12; i++)
+                    foreach (var move in new Vector3[] { default, new(0, .05f, .02f), new(-.02f * bend, 0, 0) })
+                    {
+                        var (plain, pose, did) = kick.Fresh().Drag(move, bend * 5 * i);
+                        if (did.Before <= LimbClear.Sinks) continue;
+                        pushed++;
+                        (deepest, left) = (MathF.Max(deepest, did.Before), MathF.Max(left, did.After));
+                        if (kick.Broken(plain, pose) is { Length: > 0 } wrong) broken.Add(wrong);
+                        off = MathF.Max(off, MathF.Abs(MathF.Abs(did.Angle) - MathF.Abs(kick.Smallest(plain))));
+                    }
+                string name = $"a knee pushed into {where}{(scaled ? ", both at 0.85, turned and far out" : "")}";
+                Check(name + " comes out", pushed > 15 && deepest > .02f && left <= LimbClear.Sinks + .0003f, $"{pushed} pushed in, up to {Mm(deepest)}, left {Mm(left)}");
+                Check(name + ": the foot, the knee's bend and the ranges kept", broken.Count == 0, string.Join("; ", broken.Take(3)));
+                Check(name + ": by the smallest swing that does", off < .75f, $"{off:F2} degrees off brute force");
+            }
+    }
+
+    static void SwingKeepsItsSide()
+    {
+        // A post the knee is pushed onto head on: past its middle the other side is the shorter way out.
+        Vector3 hip = Seated.Place("j_asi_a_l"), knee = Seated.Place("j_asi_b_l"), foot = Seated.Place("j_asi_d_l");
+        var line = Vector3.Normalize(foot - hip);
+        var out_ = Vector3.Normalize(knee - hip - Vector3.Dot(knee - hip, line) * line);
+        var post = Here(On(Capsule(knee + out_ * .06f - line * .3f, knee + out_ * .06f + line * .3f, .05f), "j_kosi", 1));
+        var kick = new Kick(Seated with { Pose = kickedAside(40) }, "j_asi_d_l", post);
+        MotionTransform[] kickedAside(float bend)
+        {
+            var (chain, rest) = PinSolver.Limb(Seated.Rig, "j_asi_d_l");
+            var (local, model) = (MotionMath.LocalSpace(Seated.Rig, Seated.Pose), (MotionTransform[])Seated.Pose.Clone());
+            PinSolver.Reach(Seated.Rig, local, model, chain, Seated.Place("j_asi_d_l"), rest, 1, bend);
+            return model;
+        }
+        var angles = Enumerable.Range(0, 80).Select(i => kick.Drag(default, -i).Did.Angle).ToArray();
+        int first = Array.FindIndex(angles, a => MathF.Abs(a) > 1), last = Array.FindLastIndex(angles, a => MathF.Abs(a) > 1);
+        int side = first < 0 ? 0 : MathF.Sign(angles[first]);
+        Check("a knee pushed on through stays on the side it was swung to", side != 0 && last > first + 10 && angles.All(a => MathF.Abs(a) <= 1 || MathF.Sign(a) == side), string.Join(" ", angles.Select(a => a.ToString("F0"))));
+        var other = kick.Fresh().Drag(default, -last).Did.Angle;
+        Check("a drag that comes there at once takes the shorter way", MathF.Sign(other) == -side && MathF.Abs(other) < MathF.Abs(angles[last]), $"{other:F1} against {angles[last]:F1}");
+    }
+
+    static void ClearInSmallSteps()
+    {
+        foreach (var (where, shells, bend, move) in new[]
+        {
+            ("the other thigh", SeatedBody, 60f, new Vector3(-.03f, .05f, .02f)),
+            ("a partner's thigh", [.. SeatedBody, .. PartnersThigh], -60f, new Vector3(.03f, .05f, .02f)),
+        })
+            foreach (bool scaled in new[] { false, true })
+            {
+                var kick = new Kick(Seated, "j_asi_d_l", scaled ? Out(shells) : Here(shells));
+                const int steps = 2000;
+                MotionTransform[]? last = null, lastPlain = null;
+                float jump = 0, plainJump = 0, left = 0, most = 0;
+                int flips = 0, side = 0, pushed = 0;
+                for (int i = 0; i <= steps; i++)
+                {
+                    // In and out again.
+                    float t = (1 - MathF.Cos(MathF.Tau * i / steps)) / 2;
+                    var (plain, pose, did) = kick.Drag(move * t, bend * t);
+                    if (last != null)
+                    {
+                        jump = MathF.Max(jump, Vector3.Distance(last[kick.Chain.Mid].Position, pose[kick.Chain.Mid].Position));
+                        plainJump = MathF.Max(plainJump, Vector3.Distance(lastPlain![kick.Chain.Mid].Position, plain[kick.Chain.Mid].Position));
+                    }
+                    if (did.Angle != 0) pushed++;
+                    if (MathF.Abs(did.Angle) > 1)
+                    {
+                        if (side != 0 && MathF.Sign(did.Angle) != side) flips++;
+                        side = MathF.Sign(did.Angle);
+                    }
+                    (left, most) = (MathF.Max(left, did.After), MathF.Max(most, MathF.Abs(did.Angle)));
+                    (last, lastPlain) = (pose, plain);
+                }
+                Check($"a knee into {where} and back in 2,000 steps{(scaled ? " at 0.85" : "")}: no jump, no flip, never deep", pushed > 800 && jump < .001f && flips == 0 && left <= LimbClear.Sinks + .0003f,
+                    $"{pushed} swung, up to {most:F1} degrees; the knee {Mm(jump)} a step at most, {Mm(plainJump)} without; left {Mm(left)}");
+            }
+    }
+
+    static void ClearLimbStays()
+    {
+        var kick = new Kick(Seated, "j_asi_d_l", Here(SeatedBody));
+        var (plain, pose, did) = kick.Drag(new(.05f, .05f, .05f), -10);
+        Check("a leg clear of everything is left as solved, the very pose", ReferenceEquals(plain, pose) && did.Angle == 0 && did.Before <= LimbClear.Sinks, $"{did}");
+        Check("only a hand or a foot ends a limb", LimbClear.For(Seated.Rig, "j_kao", Seated.Pose, new Still()) == null);
+    }
+
+    sealed class Still : IArmObstacle
+    {
+        public int Parts => 0;
+        public float Depth(int part, Vector3 point, float radius, ReadOnlySpan<MotionTransform> model) => 0;
+    }
+
+    static void NoDeeperThanItBegan()
+    {
+        // The drag begins with the knee 2 cm in the other thigh: it isn't pushed out, and let no deeper.
+        var kick = new Kick(Seated, "j_asi_d_l", Here(SeatedBody));
+        var begun = Enumerable.Range(0, 61).Select(b => kick.Solve(default, b)).First(p => kick.Clear.Sinking(p) > .02f);
+        var from = new Kick(Seated with { Pose = begun }, "j_asi_d_l", new(Surface([OwnTorso, .. Limbs(Seated.Pose, Seated)]), Matrix4x4.Identity));
+        var (plain, pose, did) = from.Drag(new(0, .002f, 0), 0);
+        Check("a leg already in the other isn't pushed out by the next drag", ReferenceEquals(plain, pose), $"{did}");
+        var deeper = from.Drag(default, 25);
+        Check("and is let no deeper than it began", deeper.Did.Before > .01f && deeper.Did.After <= LimbClear.Sinks + .0003f, $"{deeper.Did}");
+    }
+
+    static void LeastBadWhenNothingClears()
+    {
+        // A partner's bulk all round the knee: no way out, only less deep ones.
+        var knee = Seated.Place("j_asi_b_l");
+        var wide = new Kick(Seated with { Pose = Bare.Pose }, "j_asi_d_l", Here(On(Ball(knee + new Vector3(.05f, 0, 0), .28f), "j_kosi", 1)));
+        var move = Seated.Place("j_asi_d_l") - Bare.Place("j_asi_d_l");
+        var (plain, pose, did) = wide.Drag(move, 0);
+        Check("where nothing clears it the limb sinks no deeper than unswung, the foot in its place", did.Before > .05f && did.After > LimbClear.Sinks && did.After <= did.Before + 1e-5f && wide.Broken(plain, pose) == "", $"{did} {wide.Broken(plain, pose)}");
+    }
+
+    static void ElbowOutOfTheTorso()
+    {
+        // The hand in front of the belly, the elbow turned in through the side.
+        var kick = new Kick(Whole, "j_te_l", Here([.. BodyShells, .. Limbs(Whole.Pose, Whole)]));
+        var move = new Vector3(.12f, 1.12f, .22f) - Whole.Place("j_te_l");
+        int pushed = 0;
+        float deepest = 0, left = 0;
+        var broken = new List<string>();
+        for (int bend = -80; bend <= 80; bend += 5)
+        {
+            var (plain, pose, did) = kick.Fresh().Drag(move, bend);
+            // Turned right through the body no swing in its range brings it out.
+            if (did.Before <= LimbClear.Sinks || float.IsNaN(kick.Smallest(plain))) continue;
+            pushed++;
+            (deepest, left) = (MathF.Max(deepest, did.Before), MathF.Max(left, did.After));
+            if (kick.Broken(plain, pose) is { Length: > 0 } wrong) broken.Add($"{bend}: {wrong}");
+        }
+        Check("an elbow turned into the side comes out, the hand kept", pushed >= 3 && deepest > .01f && left <= LimbClear.Sinks + .0003f && broken.Count == 0, $"{pushed} pushed in, up to {Mm(deepest)}, left {Mm(left)}; {string.Join("; ", broken.Take(3))}");
+    }
+}

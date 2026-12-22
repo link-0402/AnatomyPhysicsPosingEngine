@@ -53,7 +53,7 @@ static class PosingTests
     // --- a skeleton, a pose on it, and drags ---
 
     /// <summary>A skeleton and the pose (model space) drags start from.</summary>
-    class Figure(PoseRig rig, MotionTransform[] pose)
+    internal class Figure(PoseRig rig, MotionTransform[] pose)
     {
         readonly Dictionary<string, int> index = MotionMath.Index(rig);
         public PoseRig Rig => rig;
@@ -95,12 +95,12 @@ static class PosingTests
             return new(Taken(start, local, model), Vector3.Distance(model[end].Position, aim), default);
         }
 
-        /// <summary>A hand dragged to the aim with the whole arm.</summary>
-        public Dragged Whole(Vector3 aim, string hand = "j_te_l", bool holdHead = true)
+        /// <summary>A hand dragged to the aim with the whole arm, kept out of the rig's capsules or another body.</summary>
+        public Dragged Whole(Vector3 aim, string hand = "j_te_l", bool holdHead = true, IArmObstacle? obstacle = null)
         {
             var (start, local, model) = Begin();
             var arm = Arm(hand);
-            var (stage, _) = ArmReachSolver.Solve(rig, local, model, arm, aim, 0, holdHead, start, arm.Body);
+            var (stage, _) = ArmReachSolver.Solve(rig, local, model, arm, aim, 0, holdHead, start, obstacle ?? arm.Body);
             return new(Taken(start, local, model), Vector3.Distance(model[arm.Hand].Position, aim), stage);
         }
 
@@ -157,7 +157,7 @@ static class PosingTests
         }
     }
 
-    sealed record Dragged(MotionTransform[] Pose, float Miss, ArmStage Stage);
+    internal sealed record Dragged(MotionTransform[] Pose, float Miss, ArmStage Stage);
 
     /// <summary>
     /// A body after the game's in its rest pose: x left, y up, z forward; each bone's X along it. With game frames the left side's are turned
@@ -654,7 +654,7 @@ static class PosingTests
     // --- the whole arm on a real rig ---
 
     /// <summary>A Miqo'te F's skeleton read in game: the frozen GPose idle, and one frame of an emote with the places the game had.</summary>
-    static readonly Lazy<(Figure Idle, MotionTransform[] Frame, Vector3[] Places)> Read = new(() =>
+    internal static readonly Lazy<(Figure Idle, MotionTransform[] Frame, Vector3[] Places)> Read = new(() =>
     {
         using var stream = typeof(PosingTests).Assembly.GetManifestResourceStream("miqote-f-rig.json")!;
         using var document = JsonDocument.Parse(stream);
@@ -672,7 +672,7 @@ static class PosingTests
     /// The idle with both arms hanging at the sides as in a GPose start: each hand dragged to where the right one hung in game, the left to its
     /// mirror, as far out as an elbow bent 25 degrees puts it.
     /// </summary>
-    static readonly Lazy<Figure> Hanging = new(() =>
+    internal static readonly Lazy<Figure> Hanging = new(() =>
     {
         var idle = Read.Value.Idle;
         var toward = new Vector3(-.213f, .902f, -.020f) - idle.Place("j_ude_a_r");
@@ -722,12 +722,12 @@ static class PosingTests
     }
 
     // The right arm: the back, the clavicle and the elbow are held to the rules in big steps, the upper arm in fine ones only.
-    static readonly string[] Joints = ["j_sebo_a", "j_sebo_b", "j_sebo_c", "j_sako_r", "j_ude_a_r", "j_ude_b_r"];
-    static readonly int[] Held = [0, 1, 2, 3, 5];
+    internal static readonly string[] Joints = ["j_sebo_a", "j_sebo_b", "j_sebo_c", "j_sako_r", "j_ude_a_r", "j_ude_b_r"];
+    internal static readonly int[] Held = [0, 1, 2, 3, 5];
     const int Clavicle = 3, Elbow = 5;
 
     /// <summary>A drag of the right hand: each joint's turn per step and from the start, the misses, and the worst one within reach.</summary>
-    sealed record Line(float[][] Steps, float[][] Totals, float[] Misses, float WorstWithin)
+    internal sealed record Line(float[][] Steps, float[][] Totals, float[] Misses, float WorstWithin)
     {
         public float MostOf(IEnumerable<int> joints) => joints.Max(j => Steps[j].Max());
 
@@ -752,13 +752,13 @@ static class PosingTests
         }
     }
 
-    static Line Along(Figure body, Vector3 direction, float step, int count, float from = 0)
+    internal static Line Along(Figure body, Vector3 direction, float step, int count, float from = 0, IArmObstacle? obstacle = null)
     {
         var limb = body.Arm("j_te_r").Limb;
         Vector3 hand = body.Place("j_te_r"), shoulder = body.Place("j_ude_a_r"), elbow = body.Place("j_ude_b_r");
         float folded = PinSolver.Folded(Vector3.Distance(shoulder, elbow), Vector3.Distance(elbow, hand)), soft = PinSolver.SoftReach(body.Pose, limb);
         var aims = Enumerable.Range(0, count + 1).Select(i => hand + direction * (from + step * i)).ToArray();
-        var drags = aims.Select(aim => body.Whole(aim, "j_te_r")).ToArray();
+        var drags = aims.Select(aim => body.Whole(aim, "j_te_r", obstacle: obstacle)).ToArray();
         var local = drags.Select(d => MotionMath.LocalSpace(body.Rig, d.Pose)).ToArray();
         var start = MotionMath.LocalSpace(body.Rig, body.Pose);
         return new([.. Joints.Select(j => Enumerable.Range(1, count).Select(i => Figure.Turned(local[i - 1], local[i], body.At(j))).ToArray())],

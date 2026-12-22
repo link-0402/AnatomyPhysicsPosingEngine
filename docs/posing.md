@@ -22,6 +22,12 @@ same bits. **Until a plugin references this library it keeps its own copy**, so 
 | `TurnSolver` | Turns a bone within its joints' ranges, the next joints taking what is left. | both |
 | `ArmReachSolver` | A hand to an aim with the whole arm: the limb, then the clavicle and the back, kept out of an `IArmObstacle`. | Instant Pose |
 | `ReachCapsules` | The body as three capsules sized by the skeleton, for when its surface isn't read. | Instant Pose |
+| `ContactSkin`, `ContactBody`, `SurfaceBuilder` | A body's mesh, posed and placed; any number of them made into one surface. | Instant Pose |
+| `BodySurface`, `ContactSurface`, `PosedSurface` | The posed triangles in a grid; the same asked in the character's space; the same following a drag's back. | Instant Pose |
+| `HandContactDrag`, `PalmRig`, `ContactFit` | A dragged palm that settles on a body near it, fingers curled to it. | Instant Pose |
+| `HandDepth` | How deep a hand lies in a body, and whose. | Instant Pose |
+| `LimbBones` | The bones of an arm, a leg, or the head with the neck. | new |
+| `LimbClear` | Swings an elbow or knee out of a body, the hand or foot kept. | new |
 | `HandRig`, `HandShapes` | A hand's finger bones; the built-in shapes, and saved ones (`FingerPose.Turns`). | both, saved ones Instant Edit |
 | `MotionMirror` | A bone's twin, and turns and places mirrored. | both |
 | `PosingText` | What a refusal says. A plugin sets its own words once, when it starts. | both |
@@ -62,7 +68,77 @@ if (ArmReachSolver.Chain(rig, "j_te_l") is { } arm)
     ArmReachSolver.Solve(rig, local, model, arm, aim, bend: 0, holdHead: true, start, arm.Body);
 ```
 
+## Contact with bodies
+
+```csharp
+// Once per character, from its model files; keep it.
+var skin = ContactSkin.From(characterBody);
+
+// When a drag begins: everybody in reach, each with its own pose, place and scale. The dragged arm stays out.
+var surface = new ContactSurface(SurfaceBuilder.Build(
+    [new(self, skin, skin.Pose(bones), world, LimbBones.Names(rig, "j_te_l")), new(other, otherSkin, otherPose, otherWorld)],
+    centre, radius, outerLayer: false, out _), world);
+
+var drag = ContactArm.Whole(rig, "j_te_l")!;
+drag.Obstacle = new PosedSurface(surface, rig, start, ArmReachSolver.Chain(rig, "j_te_l")!.Touched(true), self);
+var contact = HandContactDrag.For(rig, "j_te_l", drag, ContactArm.Limb(rig, "j_te_l"))!;
+(contact.Surface, contact.OwnActor) = (surface, self);
+
+// Each frame; full once the mouse rests.
+var pose = contact.Apply(start, drag.MoveTo(start, aim, 0), aim, 0, full);
+```
+
+- `ContactSkin` takes every triangle, not the reader's thinned surface. Race, size and hidden parts are already in it.
+- A bone is found by name. One the pose lacks takes the triangles mostly on it out.
+- `ContactSurface.World` is the dragged character's. Its queries take and give that character's space, scale included;
+  sizes like the gap and a finger's thickness stay world metres.
+- A surface that has all of a character can still be asked without a limb: `PosedSurface(..., limb: LimbBones.Of(rig, "j_asi_d_l"))`.
+- Hair covers nothing and an arm passes through it. A palm may rest on it.
+- `HandContactDrag` never blocks for long: `FullBudget` and `LiftBudget` (ms) cut its search. `IContactArm` is what it
+  drags with; `ContactArm` is the plain one, a plugin's own drag can stand in.
+
+### Knees and elbows out of a body
+
+```csharp
+// When the drag begins. shape (CharacterBody.Shape) says how thick the limb is.
+var body = new PosedSurface(surface, rig, start, chain.Bones, self, triangles: true, limb: LimbBones.Of(rig, "j_asi_d_l"));
+var clear = LimbClear.For(rig, "j_asi_d_l", start, body, shape)!;
+// Each frame, after the solve. The same array when nothing touches.
+model = clear.Apply(model);
+```
+
+A limb deeper in a body than where the drag began (by more than 1 mm) turns about the line from its root to its end, as
+little as brings it out. The hand or foot keeps its place and turn, the elbow or knee its bend, and the joints stay in
+range. The side it goes to is kept until the limb is clear by itself. When nothing clears it, it takes the turn it sinks
+least with, so a straight leg, or one at the end of its hip's range, may stay inside: look at `Last.After`.
+
+Ask it with `triangles: true`. Without, `PosedSurface` measures against thinned points, good to a few millimetres and quick
+enough for the thousand depths a whole arm asks a frame, but the depth goes in steps: knees jumped by up to 48 mm.
+
+A limb pushed right through a body comes out on the far side in one step, as nothing touches it there any more.
+
 ## Tests
 
 `dotnet run --project LinkIk.Tests/LinkIk.Tests.csproj -c Debug -- posingtests` runs only these. They cover drags on a made
-body and on a real Miqo'te rig. Whole-arm drags against a body's mesh surface aren't covered here yet.
+body and on a real Miqo'te rig.
+
+`-- contacttests` runs the contact tests, on made shapes: the surface against brute force, trimming and skinning, a body
+that follows its pose, whole-arm drags against a surface, palms settling, limbs swung clear.
+
+`-- contact <folder> [name]` measures contact on the characters of the reader's folder ([reader.md](reader.md)). On 37
+characters, 2026-12-22, each with itself at 0.9 in front:
+
+- A surface of both bodies takes 3 to 5 ms for a vanilla pair and 52 ms for a modded one (494,518 triangles).
+- 179 of 185 palms settled, 167 within 2 mm of their gap. The others rest over a hollow or an edge.
+- A fingertip stays more than 15 mm inside on 3, and the result names it. A thumb's knuckle, which nothing looks at, lies
+  deeper than that on 30 more, up to 44 mm.
+- Ankles crossed while seated: the leg sinks 64 mm at worst on average, 32 with `LimbClear`. Standing, or with the ankle
+  on the other knee, the worst stays as it was (51 and 41 mm): a straight leg has no knee to swing, and the hip is at the
+  end of its range. The foot has to go elsewhere then, which is the caller's to decide.
+- In 1,000 steps the knee moves at most 8 mm in one, against 2 without `LimbClear`. A step that touches takes about
+  0.5 ms on a vanilla body and 4 on the modded one.
+
+Against Instant Pose e6d4c77 on the same model files: the same vertices and triangles on all 37, at rest within 0.01 mm,
+posed within 0.8 mm for 99% of the vertices (up to 3.8 mm), as weights are bytes here. Given one and the same surface,
+3,700 whole-arm drags and 185 settled palms come out the same. A whole-arm drag is touchy, though: a
+surface that differs by a thousandth of a millimetre can bring another pose.

@@ -1,0 +1,163 @@
+using System.Numerics;
+
+namespace LinkIk.Posing;
+
+/// <summary>What <see cref="LimbClear.Apply"/> did: the swing in degrees (0 for none), and how much deeper than at the drag's start the limb sank before and after it, in metres.</summary>
+public readonly record struct LimbClearing(float Angle, float Before, float After);
+
+/// <summary>
+/// Keeps a dragged arm or leg out of a body, its own without that limb or another's: a limb the drag's solve sinks deeper than it was where the
+/// drag began is swung whole about the line from its root to its end (<see cref="SwingOut"/>), by the smallest angle that brings it out. The end
+/// keeps its place and its turn, the middle joint its bend, and the root and the end stay inside their ranges, taking in where the drag began and
+/// where the solve has them. When no swing brings it out, the one it sinks least with is taken.
+/// <para>
+/// One object per drag: it remembers the side a limb was swung to, so a limb pushed on into a body never flips to the other side; a pose that is
+/// clear again without a swing forgets it. Every pose given is a solve from the drag's start, never one of this class's own answers. For a pose
+/// solved past what it touches the answer returns to no swing at once, as that pose needs none. One thread at a time.
+/// </para>
+/// </summary>
+public sealed class LimbClear
+{
+    /// <summary>How much deeper than at the drag's start the limb may sink before it is swung, in metres.</summary>
+    public const float Sinks = ArmReachSolver.Sinks;
+
+    // From this many degrees on a swing's side is kept.
+    private const float SideFrom = 1;
+    // The widest swing in degrees, and how far off the line from root to end, as a share of the limb's length, the middle joint has to lie for
+    // it: the straighter the limb, the less a swing moves it, until it only twists it.
+    private const float Most = 90, Bent = .1f;
+    // Float noise in degrees.
+    private const float Inside = 1e-3f;
+    private const float Rad = MathF.PI / 180;
+
+    // Where the balls along the limb sit: the share along the upper bone, then along the lower. None near the root, which lies in the body it
+    // hangs from.
+    private static readonly float[] Upper = [.5f, .75f, 1], Lower = [.2f, .4f, .6f, .8f];
+    // How thick a limb is without a body's shape to say so, as shares of its bone's length: at the root's end, the middle joint and the end.
+    private const float ThickRoot = .2f, ThickMiddle = .14f, ThickEnd = .1f;
+    // Over how much of the lower bone the body starts to count next to the end, which may well rest on it.
+    private const float Near = .35f;
+
+    private readonly PoseRig skeleton;
+    private readonly PinChain limb;
+    private readonly int helper;
+    private readonly IArmObstacle body;
+    private readonly MotionTransform[] start;
+    private readonly (int From, int To, float T, float Radius)[] samples;
+    private readonly float[] allowed;
+    private int side;
+
+    private LimbClear(PoseRig skeleton, PinChain limb, MotionTransform[] start, IArmObstacle body, BodyShape? shape)
+    {
+        (this.skeleton, this.limb, this.body, this.start) = (skeleton, limb, body, MotionMath.LocalSpace(skeleton, start));
+        var name = skeleton.Bones[limb.End].Name;
+        helper = limb.End is var hand && name.StartsWith("j_te_", StringComparison.Ordinal) && MotionMath.Index(skeleton).TryGetValue("n_hte" + name[^2..], out var found) &&
+                 skeleton.Bones[found].Parent == skeleton.Bones[hand].Parent ? found : -1;
+        var rest = skeleton.RestModel();
+        var arm = name.StartsWith("j_te_", StringComparison.Ordinal);
+        var left = name.EndsWith("_l", StringComparison.Ordinal);
+        (int, int, float, float) Sample(int from, int to, float t, float thickFrom, float thickTo, BodyArea area)
+        {
+            var cuts = shape?.Limbs.FirstOrDefault(part => part.Area == area && part.Side == (left ? BodySide.Left : BodySide.Right))?.Cuts;
+            var at = Vector3.Lerp(rest[from].Position, rest[to].Position, t);
+            var radius = cuts?.MinBy(cut => Vector3.DistanceSquared(cut.Middle, at)) is { } cut ? (cut.Width + cut.Depth) / 4
+                : float.Lerp(thickFrom, thickTo, t) * Vector3.Distance(rest[from].Position, rest[to].Position);
+            return (from, to, t, radius);
+        }
+        samples =
+        [
+            .. Upper.Select(t => Sample(limb.Root, limb.Mid, t, ThickRoot, ThickMiddle, arm ? BodyArea.UpperArm : BodyArea.Thigh)),
+            .. Lower.Select(t => Sample(limb.Mid, limb.End, t, ThickMiddle, ThickEnd, arm ? BodyArea.Forearm : BodyArea.Shin)),
+        ];
+        allowed = new float[samples.Length * body.Parts];
+        for (var s = 0; s < samples.Length; s++)
+            for (var p = 0; p < body.Parts; p++)
+                allowed[s * body.Parts + p] = MathF.Max(0, body.Depth(p, Point(samples[s], start), samples[s].Radius, start));
+    }
+
+    /// <summary>
+    /// For a drag of the limb that <paramref name="end"/> (a hand or a foot) ends, begun from <paramref name="start"/> (model space); null for any
+    /// other bone. <paramref name="body"/> is what the limb keeps out of, that limb not in it (<see cref="PosedSurface"/> with
+    /// <see cref="LimbBones.Of(PoseRig, string)"/>), and on its own triangles: a stand-in's depth goes in steps, which the limb would jump by.
+    ///  <paramref name="shape"/>, of the same character, says how thick the limb is; without it a share
+    /// of its length does.
+    /// </summary>
+    public static LimbClear? For(PoseRig skeleton, string end, MotionTransform[] start, IArmObstacle body, BodyShape? shape = null) =>
+        PinSolver.Limb(skeleton, end).Chain is { Shape: PinChainShape.Limb } limb ? new LimbClear(skeleton, limb, start, body, shape) : null;
+
+    /// <summary>What the last <see cref="Apply"/> did.</summary>
+    public LimbClearing Last { get; private set; }
+
+    /// <summary>
+    /// <paramref name="solved"/>, the drag's solve from its start (model space, never written to), with the limb brought out of the body: itself when
+    /// the limb sinks no deeper than at the start or no swing is better than none.
+    /// </summary>
+    public MotionTransform[] Apply(MotionTransform[] solved)
+    {
+        var before = Sinking(solved);
+        Last = new LimbClearing(0, before, before);
+        var line = solved[limb.End].Position - solved[limb.Root].Position;
+        if (!(before > Sinks) || line.Length() < 1e-6f)
+        {
+            side = 0;
+            return solved;
+        }
+        var (upper, lower) = (solved[limb.Mid].Position - solved[limb.Root].Position, solved[limb.End].Position - solved[limb.Mid].Position);
+        var off = Vector3.Cross(upper, line).Length() / line.Length();
+        var most = Most * Rad * MotionMath.SmoothStep(MathF.Min(1, off / (Bent * (upper.Length() + lower.Length()))));
+        var local = MotionMath.LocalSpace(skeleton, solved);
+        var model = (MotionTransform[])solved.Clone();
+        var (holds, above) = (Quaternion.Normalize(solved[limb.End].Rotation), skeleton.Bones[limb.End].Parent);
+        var rest = skeleton.Bones[limb.End].Reference.Rotation;
+        var range = JointLimits.For(skeleton, limb.End);
+        var (from, now) = (JointLimits.Angles(rest, start[limb.End].Rotation), JointLimits.Angles(rest, local[limb.End].Rotation));
+        var angle = new SwingOut(skeleton, local, model, limb.Root, line, start[limb.Root].Rotation).Least(cost =>
+        {
+            // The end keeps its turn, so what the swing turns above it its own joint takes up.
+            if (range is { } limit && JointLimits.Angles(rest, Quaternion.Inverse(Quaternion.Normalize(model[above].Rotation)) * holds) is var angles &&
+                JointLimits.Excess(limit, angles, from) > Inside && JointLimits.Excess(limit, angles, now) > Inside)
+                return float.PositiveInfinity;
+            for (var s = 0; s < samples.Length; s++)
+                for (var p = 0; p < body.Parts; p++)
+                    cost += MathF.Max(0, Deeper(s, p, model) - Sinks) is var sunk ? sunk * sunk : 0;
+            return cost;
+        }, side, steady: true, most);
+        if (angle == 0)
+            return solved;
+        if (MathF.Abs(angle) >= SideFrom * Rad)
+            side = MathF.Sign(angle);
+        PinSolver.HoldTurn(skeleton, local, model, limb.End, holds);
+        if (helper >= 0)
+        {
+            local[helper] = local[helper] with
+            {
+                Rotation = MotionMath.HelperTurn(skeleton, limb.End, start[limb.End].Rotation, local[limb.End].Rotation, start[helper].Rotation),
+            };
+            PinSolver.Refresh(skeleton, local, model, helper);
+        }
+        Last = new LimbClearing(angle / Rad, before, Sinking(model));
+        return model;
+    }
+
+    /// <summary>How much deeper than at the drag's start the limb sinks into the body in <paramref name="model"/>, at worst, in metres.</summary>
+    public float Sinking(MotionTransform[] model)
+    {
+        var worst = 0f;
+        for (var s = 0; s < samples.Length; s++)
+            for (var p = 0; p < body.Parts; p++)
+                worst = MathF.Max(worst, Deeper(s, p, model));
+        return worst;
+    }
+
+    // How much deeper than at the start a ball sinks into a part, counted less the nearer it is to the limb's end.
+    private float Deeper(int sample, int part, MotionTransform[] model)
+    {
+        var point = Point(samples[sample], model);
+        var clear = Near * Vector3.Distance(model[limb.Mid].Position, model[limb.End].Position);
+        var counts = MotionMath.SmoothStep(Math.Clamp(Vector3.Distance(point, model[limb.End].Position) / clear, 0, 1));
+        return counts * (body.Depth(part, point, samples[sample].Radius, model) - allowed[sample * body.Parts + part]);
+    }
+
+    private static Vector3 Point((int From, int To, float T, float Radius) sample, MotionTransform[] model) =>
+        Vector3.Lerp(model[sample.From].Position, model[sample.To].Position, sample.T);
+}

@@ -15,6 +15,7 @@ public sealed class PoseRig(string name, ImmutableArray<RigBone> bones)
     // Made when first asked for: some solves build a small rig of their own that never needs them.
     private ConcurrentDictionary<string, float>? elbowBends;
     private ConcurrentDictionary<string, ArmChain?>? armChains;
+    private ConcurrentDictionary<string, PalmRig?>? palms;
 
     public string Name { get; } = name;
 
@@ -28,4 +29,7 @@ public sealed class PoseRig(string name, ImmutableArray<RigBone> bones)
 
     /// <summary>The whole-arm chains by hand (<see cref="ArmReachSolver.Chain"/>); null for a hand without one.</summary>
     internal ConcurrentDictionary<string, ArmChain?> ArmChains => LazyInitializer.EnsureInitialized(ref armChains, static () => new(StringComparer.Ordinal));
+
+    /// <summary>The palms by hand (<see cref="PalmRig.For"/>); null for a hand without one.</summary>
+    internal ConcurrentDictionary<string, PalmRig?> Palms => LazyInitializer.EnsureInitialized(ref palms, static () => new(StringComparer.Ordinal));
 }
