@@ -65,6 +65,7 @@ static class ContactTests
         LastSolveIsThePoseKept();
         PalmElsewhereForAFinger();
         ContactLeavesTheDragsOwnWay();
+        LettingGoKeepsTheTurn();
         PalmKeepsItsTurn();
         KneeOutOfTheOtherThigh();
         SwingKeepsItsSide();
@@ -1489,6 +1490,43 @@ static class ContactTests
         }
         int without = at == null ? 0 : Changes(false), with = at == null ? 0 : Changes(true);
         Check("a palm dragged where two turns score the same keeps to one", without > 30 && with <= 1, $"{without} changes alone, {with} kept, at {at}");
+    }
+
+    static void LettingGoKeepsTheTurn()
+    {
+        var surface = Here(new Shell(Torso));
+        foreach (bool whole in new[] { false, true })
+        {
+            int releases = 0, turned = 0, inside = 0;
+            float most = 0;
+            foreach (var way in new Vector3[] { new(1, 0, 0), new(0, 1, 0), new(1, 1, 0), new(1, -1, 0) })
+                foreach (int sign in new[] { 1, -1 })
+                {
+                    var (contact, drag) = Contact("j_te_l", surface, whole);
+                    contact.FullBudget = contact.LiftBudget = contact.OtherBudget = 1e6;
+                    for (int i = -150; i <= 150; i++)
+                    {
+                        var aim = OnChest + way * sign * i * .001f;
+                        MotionTransform[] Solve(bool full) => contact.Apply(Whole.Pose, drag.MoveTo(Whole.Pose, aim, 0), aim, 0, full);
+                        var shown = Solve(false);
+                        if (i % 5 == 0 && contact.Last is { Snapped: true, OutOfReach: false })
+                        {
+                            var left = Solve(true);
+                            if (contact.Last is { OutOfReach: false, Tilt: 0 } result)
+                            {
+                                releases++;
+                                float by = 2 * MathF.Acos(Math.Clamp(MathF.Abs(Quaternion.Dot(shown[contact.Palm.Hand].Rotation, left[contact.Palm.Hand].Rotation)), 0, 1)) * 180 / MathF.PI;
+                                most = MathF.Max(most, by);
+                                if (by > HandContactDrag.FineTurns[^1] + 5) turned++;
+                                if (result.InsideFinger != null) inside++;
+                            }
+                            Solve(false);
+                        }
+                        drag.Keep();
+                    }
+                }
+            Check($"a palm let go stays turned as it was shown{(whole ? ", a whole arm's too" : "")}", releases > 200 && turned == 0 && inside == 0, $"{turned} of {releases} turned away, {most:F0} degrees at most, {inside} with a finger inside");
+        }
     }
 
     // --- limbs swung out of a body ---

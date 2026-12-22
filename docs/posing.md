@@ -110,7 +110,8 @@ drag.Keep();   // pose is the one shown
 - `IContactArm` is what it drags with; `ContactArm` is the plain one, a plugin's own drag can stand in. It hands over the drag's `ReachWay` as `Way`: the
   hand settles on a way of its own in there, so that the drag's own solve and the settling one never swap theirs. One `Keep` a frame keeps both,
   whether a hand settled or not.
-- While dragged the palm keeps the last frame's turn until another scores clearly better (under 70% of it, and a point less).
+- While dragged the palm keeps the last frame's turn until another scores clearly better (under 70% of it, and a point less). The full solve on release
+  goes by the same rule and turns the hand no more than 30° from there (`FineTurns`), so letting go doesn't turn it away from what was shown.
 - A settled palm leaves no part of a finger more than 15 mm (`TipInside`) in a body: the finger is bent, lifted or, the
   thumb, swung aside. If that isn't enough the palm goes up from its gap, by at most 2 cm and only as far as needed
   (`Lifted`), unless a finger would then no longer touch. If that doesn't help either it goes to a spot up to 3 cm aside, still within 6 cm of the dragged

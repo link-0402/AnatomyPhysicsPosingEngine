@@ -739,30 +739,34 @@ public sealed class HandContactDrag
             void Try(float turn, float tilt) => tried.Add(Place(ranker, spot, (turn % 360 + 360) % 360, tilt, cap));
             for (var k = 0; k < CoarseTurns; k++)
                 Try(360f * k / CoarseTurns, 0);
+            var best = tried.MinBy(candidate => candidate.Score)!;
+            // The palm keeps the last frame's turn until another is clearly better, on release too: letting go mustn't turn the hand away.
+            var way = owner.drag.Way;
+            var same = tried.Find(candidate => candidate.Turn == way.Turn);
+            var keeps = same != null && (same.Reached || !best.Reached) && best.Score > KeptTurn * same.Score - 1;
+            if (keeps)
+                best = same!;
+            var coarse = best.Turn;
+            IEnumerable<Candidate> Open() => tried.Where(candidate => !keeps || MathF.Abs(MathF.IEEERemainder(candidate.Turn - coarse, 360)) <= FineTurns[^1] + .1f)
+                .OrderBy(candidate => candidate.Score);
             if (full)
             {
-                // Finer turns about the best coarse one, then tilts at the best two turns while the budget lasts.
-                var coarse = tried.MinBy(candidate => candidate.Score)!.Turn;
+                // Finer turns about that coarse one, then tilts at the best two turns while the budget lasts.
                 foreach (var step in FineTurns)
                     Try(coarse + step, 0);
-                var turns = tried.OrderBy(candidate => candidate.Score).Select(candidate => candidate.Turn).Distinct().Take(2).ToArray();
+                var turns = Open().Select(candidate => candidate.Turn).Distinct().Take(2).ToArray();
                 foreach (var turn in turns)
                     foreach (var tilt in FullTilts)
                         if (!Spent())
                             Try(turn, tilt);
+                best = Open().First();
             }
-            var best = tried.MinBy(candidate => candidate.Score)!;
-            // While the hand is dragged the palm keeps the last frame's turn until another is clearly better.
-            var way = owner.drag.Way;
-            if (!full && way.Turn is { } last && tried.Find(candidate => candidate.Turn == last) is { } same && (same.Reached || !best.Reached) &&
-                best.Score > KeptTurn * same.Score - 1)
-                best = same;
-            way.TurnTried = best.Turn;
+            way.TurnTried = coarse;
             if (!ReferenceEquals(ranker, owner.drag))
             {
                 // The whole arm solves the limb's best few; one reached past the limb's reach can win.
                 Candidate? kept = null;
-                foreach (var ranked in full ? tried.OrderBy(candidate => candidate.Score).Take(3) : [best])
+                foreach (var ranked in full ? Open().Take(3) : [best])
                 {
                     if (kept != null && Spent())
                         break;
