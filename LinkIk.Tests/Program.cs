@@ -143,6 +143,9 @@ if (args.Length >= 2 && args[0] == "parts")
 // "contact <folder> [name]" settles palms on real characters and crosses their legs.
 if (args.Length >= 2 && args[0] == "contact")
     return ContactBench.Table(args[1], args.Length > 2 ? args[2] : "") ? 0 : 1;
+// "palms <folder> [name] [timed]" lets hands go on a partner standing in front.
+if (args.Length >= 2 && args[0] == "palms")
+    return ContactBench.Palms(args[1], args.Length > 2 && args[2] != "timed" ? args[2] : "", args.Contains("timed")) ? 0 : 1;
 // "limbs <folder> [name]" checks sides, foot and hip drags and palms on a face against the exact winding number.
 if (args.Length >= 2 && args[0] == "limbs")
     return LimbBench.Table(args[1], args.Length > 2 ? args[2] : "") ? 0 : 1;
