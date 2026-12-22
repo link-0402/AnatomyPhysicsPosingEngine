@@ -9,7 +9,7 @@ git submodule with a `ProjectReference`, the way LinkUi is.
 
 - **The solver core.** Exact two-bone arm maths with the collarbone, the hand's turn on the skin and the elbow
   solved together. Joint limits and the body are hard limits; a preference only chooses among poses that pass.
-  The pose that is checked is the pose that is returned, and it is applied once.
+  The pose that is checked is the pose that is returned, and it is applied once. See [docs/arm.md](docs/arm.md).
 - **The limit model.** One definition of a valid arm pose, used by solver, tests and callers alike.
 - **Two interfaces to the caller's skin system.** *Body clearance* (is this part of the arm clear of the body,
   by how much, how sure) and *contact* (where is the spot now, which way does the skin face, what is next to

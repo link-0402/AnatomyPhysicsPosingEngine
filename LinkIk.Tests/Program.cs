@@ -43,6 +43,12 @@ if (args.Contains("pointtests")) {
     return failed;
 }
 
+if (args.Contains("armtests")) {
+    ArmTests.Run(Check);
+    Console.WriteLine(failed == 0 ? "all passed" : $"{failed} failed");
+    return failed;
+}
+
 // "fixture <folder>" describes a recording and checks its checksum; "fixtures" runs only the loader's tests.
 if (args.Length >= 2 && args[0] == "fixture")
     return FixtureTests.Describe(args[1]);
@@ -56,6 +62,16 @@ if (args.Length >= 2 && args[0] == "points") {
 // "outfits <folder> [name]" measures the live points on vanilla outfits, each as one joined body.
 if (args.Length >= 2 && args[0] == "outfits")
     return Outfits.Table(args[1], args.Length > 2 ? args[2] : "") ? 0 : 1;
+
+// "arm <recording> [frame] [right|left|cost]" and "armoutfits <folder> [names]" measure the arm solver, "armclips <file> <recording>" its limits.
+if (args.Length >= 2 && args[0] == "arm")
+    return ArmBench.Table(args[1], args.Length > 2 ? int.Parse(args[2]) : 199, args.Length > 3 ? args[3] : "") ? 0 : 1;
+if (args.Length >= 2 && args[0] == "armoutfits")
+    return ArmBench.OutfitTable(args[1], args.Length > 2 ? args[2] : "") ? 0 : 1;
+if (args.Length >= 3 && args[0] == "armclips") {
+    using var recording = LinkIk.Fixtures.Fixture.Load(args[2]);
+    return ArmBench.Clips(args[1], recording.Bodies.First(b => b.Skin != null).ToBodyData()) ? 0 : 1;
+}
 
 // "fixture-write <new folder>" writes the loader tests' recording, to try "fixture" on.
 if (args.Length >= 2 && args[0] == "fixture-write") {
@@ -242,6 +258,7 @@ RoundThree.Run(Check);
 RoundFour.Run(Check);
 OpenSurface.Run(Check);
 PointTests.Run(Check);
+ArmTests.Run(Check);
 FixtureTests.Run(Check);
 HumanBench.Run(Check);
 

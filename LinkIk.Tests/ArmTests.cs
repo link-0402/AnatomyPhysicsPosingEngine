@@ -1,0 +1,704 @@
+using LinkIk;
+using System.Numerics;
+
+// The arm on a made-up body with the game's bone names. The recorded bodies and outfits are in ArmBench.
+static class ArmTests
+{
+    static readonly (Vector3 At, Vector3 Size) Torso = (new(0, 1.1f, 0), new(.135f, .36f, .095f)), Hips = (new(0, .9f, 0), new(.16f, .17f, .11f)),
+        Head = (new(0, 1.58f, 0), new(.08f, .12f, .1f));
+
+    public static void Run(Action<string, bool, string> check)
+    {
+        var body = Body();
+        foreach (bool left in new[] { false, true })
+        {
+            var s = new Scene(body, left, Matrix4x4.CreateRotationY(1) * Matrix4x4.CreateTranslation(3, 0, -2));
+            Pose(check, s);
+            Writing(check, s);
+            Holding(check, s);
+            Helper(check, s);
+            Resized(check, body, left);
+            Changing(check, s);
+            Easing(check, s);
+        }
+        Mirror(check, body);
+        Limits(check, body);
+        Refusing(check, body);
+        Placement(check, body);
+    }
+
+    // ---- one pose
+
+    static void Pose(Action<string, bool, string> check, Scene s)
+    {
+        var random = new Random(3);
+        float Any(float most) => (random.NextSingle() * 2 - 1) * most;
+        int built = 0;
+        float place = 0, face = 0, turn = 0, length = 0, bend = 0, aside = 0, way = 0;
+        for (int i = 0; i < 3000; i++)
+        {
+            var ask = s.On(i % 2 == 0 ? Torso : Hips, new(Any(1), Any(.8f), Any(1)));
+            var seat = s.Seat(ask);
+            var setting = new ArmSetting(Any(180), Any(120), Any(10), Any(10), random.NextSingle() * .02f, 0);
+            var p = ArmPose.Build(s.Rig, s.Frame, seat, setting);
+            if (!p.Reaches) continue;
+            built++;
+            var (shoulder, elbow, wrist) = (p.ShoulderAt, p.ElbowAt, p.WristAt);
+            length = MathF.Max(length, MathF.Abs(Vector3.Distance(shoulder, elbow) - s.Frame.Upper) + MathF.Abs(Vector3.Distance(elbow, wrist) - s.Frame.Fore));
+            // The palm lies on the spot, faces the skin, and the fingers are turned by what was asked.
+            var palm = wrist + Vector3.Transform(s.Rig.PalmPoint, p.Hand);
+            place = MathF.Max(place, Vector3.Distance(palm, seat.Spot + seat.Outward * setting.Lift));
+            face = MathF.Max(face, Angle(Vector3.Transform(s.Rig.PalmSide, p.Hand), -seat.Outward));
+            var fingers = Vector3.Transform(Vector3.UnitX, p.Hand);
+            fingers = Vector3.Normalize(fingers - seat.Outward * Vector3.Dot(fingers, seat.Outward));
+            turn = MathF.Max(turn, MathF.Abs(Angle(fingers, seat.Fingers) - MathF.Abs(setting.Turn)));
+            // The joints by plain geometry, without the bones' turns.
+            var u = Vector3.Normalize(elbow - shoulder);
+            bend = MathF.Max(bend, MathF.Abs(Angle(u, wrist - elbow) - p.Angles.Bend));
+            aside = MathF.Max(aside, p.Angles.Aside);
+            float height = MathF.Asin(u.Y) * 57.29578f;
+            way = MathF.Max(way, MathF.Abs(height - p.Angles.Height));
+        }
+        check($"{s} pose: the palm lies on the spot and faces it, whatever the arm does", built > 1000 && place < 1e-4f && face < .1f && turn < 1.5f,
+            $"{built} poses, off by {place * 1000:F3} mm, {face:F2} and {turn:F2} degrees");
+        check($"{s} pose: bones keep their length, the elbow only bends", length < 1e-5f && bend < .1f && aside < .1f && way < .1f,
+            $"{length * 1000:F4} mm, bend {bend:F3}, aside {aside:F3}, height {way:F3} degrees");
+    }
+
+    static void Writing(Action<string, bool, string> check, Scene s)
+    {
+        var (solver, state) = s.Find(s.On(Torso, new(s.Rig.Out * .5f, -.3f, .8f)));
+        check($"{s} finds an arm for the belly", state == ArmState.Held, $"{state}, {solver.Pose.Setting}");
+        if (state != ArmState.Held) return;
+        var p = solver.Pose;
+        var model = s.Model.ToArray();
+        // An animated pose with sizes of its own, to be left alone.
+        for (int b = 0; b < model.Length; b++) if (s.Rig.Carrier[b] >= 0) model[b] = Matrix4x4.CreateScale(1.1f, 1.2f, .9f) * model[b];
+        var before = model.ToArray();
+        p.Write(s.Rig, s.Frame, model, s.World);
+        var (shoulder, elbow, wrist) = p.Joints(s.Frame);
+        Vector3 At(int bone) => Vector3.Transform(model[bone].Translation, s.World);
+        float off = Vector3.Distance(At(s.Rig.Upper), shoulder) + Vector3.Distance(At(s.Rig.Fore), elbow) + Vector3.Distance(At(s.Rig.Hand), wrist);
+        var back = Quaternion.Conjugate(s.Frame.Turn) * ArmRig.Turn(s.World);
+        var read = ArmPose.Read(s.Rig, back * ArmRig.Turn(model[s.Rig.Upper]), back * ArmRig.Turn(model[s.Rig.Fore]), back * ArmRig.Turn(model[s.Rig.Hand]));
+        check($"{s} writes the arm it tested", off < 1e-4f && Same(read, p.Angles, .05f), $"off by {off * 1000:F3} mm, {read} for {p.Angles}");
+
+        // Each finger where its tested limb lies.
+        float finger = 0;
+        for (int i = 0; i < ArmRig.Fingers; i++)
+        {
+            var limb = ArmPose.HandSweep(s.Rig, s.Frame, ArmRig.PalmLimbs + i, p.WristAt, p.Hand, p.Setting.Lay);
+            var along = Vector3.TransformNormal(Vector3.Normalize(new(model[s.Rig.FingerBones[i]].M11, model[s.Rig.FingerBones[i]].M12, model[s.Rig.FingerBones[i]].M13)), s.World);
+            finger = MathF.Max(finger, Angle(along, limb.B - limb.A));
+            var root = At(s.Rig.FingerBones[i]);
+            var line = Vector3.Normalize(limb.B - limb.A);
+            finger = MathF.Max(finger, (root + line * Vector3.Dot(limb.A - root, line) - limb.A).Length() * 1000);
+        }
+        check($"{s} writes the flat hand it tested", finger < .1f, $"off by {finger:F3} mm or degrees");
+
+        float others = 0, sizes = 0, link = 0;
+        for (int b = 0; b < model.Length; b++)
+        {
+            if (s.Rig.Carrier[b] < 0) others = MathF.Max(others, Apart(model[b], before[b]));
+            for (int row = 0; row < 3; row++) sizes = MathF.Max(sizes, MathF.Abs(Row(model[b], row).Length() - Row(before[b], row).Length()));
+            int parent = s.Body.Bones[b].Parent;
+            if (s.Rig.Carrier[b] >= 0 && parent >= 0)
+                link = MathF.Max(link, MathF.Abs(Vector3.Distance(model[b].Translation, model[parent].Translation) - Vector3.Distance(before[b].Translation, before[parent].Translation)));
+        }
+        check($"{s} writes nothing but the arm, keeps sizes and lengths", others == 0 && sizes < 1e-5f && link < 1e-5f, $"{others}, {sizes}, {link * 1000:F4} mm");
+    }
+
+    /// <summary>The shoulder's helper turns with the arm: never far in one small step.</summary>
+    static void Helper(Action<string, bool, string> check, Scene s)
+    {
+        var random = new Random(11);
+        float Any(float most) => (random.NextSingle() * 2 - 1) * most;
+        float worst = 0;
+        int pairs = 0;
+        string at = "";
+        Quaternion Helped(in ArmPose p)
+        {
+            var model = s.Model.ToArray();
+            p.Write(s.Rig, s.Frame, model, s.World);
+            return ArmRig.Turn(model[s.Rig.ShoulderHelp]);
+        }
+        for (int i = 0; i < 400_000; i++)
+        {
+            var seat = new Seat(new(s.Rig.Out * (.1f + Any(.45f)), Any(.5f), Any(.5f)), Vector3.Normalize(new(Any(1), Any(1), Any(1))), default);
+            seat = seat with { Fingers = ArmBench.Square(seat.Outward) };
+            var setting = new ArmSetting(Any(180), Any(120), Any(10), Any(10), 0, 0);
+            var a = ArmPose.Build(s.Rig, s.Frame, seat, setting);
+            // Straight up, any roll is an arm somebody makes, and one of them has to be the seam.
+            if (!a.Reaches || !(ArmLimits.Take(a.Angles).Most <= 1) || a.Angles.Height > 75) continue;
+            var b = ArmPose.Build(s.Rig, s.Frame, seat, setting with { Swing = setting.Swing + 1 });
+            if (!b.Reaches || !(ArmLimits.Take(b.Angles).Most <= 1)) continue;
+            pairs++;
+            float turned = 2 * MathF.Acos(MathF.Min(1, MathF.Abs(Quaternion.Dot(Helped(a), Helped(b))))) * 57.29578f;
+            if (turned > worst) (worst, at) = (turned, a.Angles.ToString());
+        }
+        check($"{s} shoulder helper: a degree of the elbow never flips it", pairs > 3000 && worst < 15, $"{pairs} pairs, at most {worst:F1} degrees, {at}");
+    }
+
+    /// <summary>Bones scaled with all that hangs on them, as Customize+ does: the limbs reach as far as the bones.</summary>
+    static void Resized(Action<string, bool, string> check, BodyData body, bool left)
+    {
+        foreach (string bone in new[] { "j_ude_a", "j_ude_b", "j_te", "fingers" })
+            foreach (float by in new[] { .75f, 1.3f })
+            {
+                var s = new Scene(body, left, Matrix4x4.CreateRotationY(1) * Matrix4x4.CreateTranslation(3, 0, -2), 1, (rig, model) =>
+                {
+                    foreach (int top in bone == "fingers" ? rig.FingerBones : [bone == "j_ude_a" ? rig.Upper : bone == "j_ude_b" ? rig.Fore : rig.Hand])
+                    {
+                        var scale = Matrix4x4.CreateScale(by, model[top].Translation);
+                        for (int b = 0; b < model.Length; b++)
+                            for (int a = b; a >= 0; a = body.Bones[a].Parent) if (a == top) model[b] *= scale;
+                    }
+                });
+                // Near enough for the shortest arm.
+                var seat = s.Seat(s.On(Torso, new(s.Rig.Out, .1f, .4f)));
+                var p = ArmPose.Build(s.Rig, s.Frame, seat, new(0, 0, 0, 0, 0, 0));
+                if (!p.Reaches)
+                {
+                    seat = s.Seat(s.On(Torso, new(s.Rig.Out * .5f, -.3f, .8f)));
+                    p = ArmPose.Build(s.Rig, s.Frame, seat, default);
+                }
+                if (!p.Reaches) check($"{s} {bone} x{by}: reaches", false, "");
+                var (shoulder, elbow, wrist) = p.Joints(s.Frame);
+                var (upper, fore) = (Vector3.Normalize(elbow - shoulder), Vector3.Normalize(wrist - elbow));
+                var (u, f, w) = (p.UpperSweep(s.Rig, s.Frame), p.ForeSweep(s.Rig, s.Frame), p.WristSweep(s.Rig, s.Frame));
+                float ends = MathF.Max(MathF.Abs(Vector3.Dot(u.B - elbow, upper)), MathF.Abs(Vector3.Dot(w.B - wrist, fore)));
+                ends = MathF.Max(ends, MathF.Abs(Vector3.Dot(u.A - shoulder, upper) - .42f * s.Frame.Upper));
+                ends = MathF.Max(ends, MathF.Abs(Vector3.Dot(f.B - elbow, fore) - .85f * s.Frame.Fore));
+
+                var model = s.Model.ToArray();
+                p.Write(s.Rig, s.Frame, model, s.World);
+                float link = 0, knuckle = 0;
+                Vector3 middle = default;
+                for (int b = 0; b < model.Length; b++)
+                    if (s.Rig.Carrier[b] >= 0 && body.Bones[b].Parent is >= 0 and var parent)
+                        link = MathF.Max(link, MathF.Abs(Vector3.Distance(model[b].Translation, model[parent].Translation) - Vector3.Distance(s.Model[b].Translation, s.Model[parent].Translation)));
+                for (int i = 0; i < 4; i++)
+                {
+                    var at = Vector3.Transform(model[s.Rig.FingerBones[i]].Translation, s.World);
+                    middle += (at - wrist) / 4;
+                    knuckle = MathF.Max(knuckle, Vector3.Distance(at, ArmPose.HandSweep(s.Rig, s.Frame, ArmRig.PalmLimbs + i, p.WristAt, p.Hand, 0).A));
+                }
+                // A finger's limb is as long and as thick as the finger is now.
+                var limb = ArmPose.HandSweep(s.Rig, s.Frame, ArmRig.PalmLimbs, p.WristAt, p.Hand, 0);
+                knuckle = MathF.Max(knuckle, MathF.Abs(limb.RadiusA - s.Rig.HandLimbs[ArmRig.PalmLimbs].RadiusA * by) +
+                    MathF.Abs(Vector3.Distance(limb.A, limb.B) - Vector3.Distance(s.Rig.HandLimbs[ArmRig.PalmLimbs].A, s.Rig.HandLimbs[ArmRig.PalmLimbs].B) * by));
+                // The palm's point is six tenths of the way to the knuckles that were written.
+                var side = -Vector3.Transform(seat.Outward, s.Frame.Turn);
+                float palm = Vector3.Distance(wrist + middle * .6f + side * Vector3.Dot(s.Rig.PalmPoint, s.Rig.PalmSide) * s.Frame.ThickHand, s.Frame.ToWorld(seat.Spot));
+                check($"{s} {bone} x{by}: the limbs end where the bones do, the hand keeps its size", ends < 1e-4f && link < 1e-5f && knuckle < 1e-4f && palm < 1e-3f,
+                    $"ends {ends * 1000:F1}, links {link * 1000:F2}, knuckles {knuckle * 1000:F1}, palm {palm * 1000:F1} mm");
+            }
+    }
+
+    // ---- the solver over time
+
+    /// <summary>What is asked for changes in the middle of a search or a hold.</summary>
+    static void Changing(Action<string, bool, string> check, Scene s)
+    {
+        ArmState Step(ArmSolver solver, in ArmAsk ask, int queries = 60) => solver.Update(s.Frame, ask, s.Points, s.Own, 1 / 60f, queries);
+        ArmSolver Until(ArmSolver solver, in ArmAsk ask, int queries = 60)
+        {
+            for (int i = 0; i < 1000 && Step(solver, ask, queries) == ArmState.Searching; i++) { }
+            return solver;
+        }
+        ArmAsk[] good = [s.On(Torso, new(s.Rig.Out * .5f, -.3f, .8f)), s.On(Hips, new(s.Rig.Out, .1f, .1f)), s.On(Torso, new(s.Rig.Out * .35f, .3f, .9f)), s.On(Hips, new(s.Rig.Out, .1f, .6f))];
+        good = [.. good.Where(a => Until(new(s.Rig), a).State == ArmState.Held)];
+        var away = new ArmAsk(s.World.Translation + new Vector3(0, 1, 5), Vector3.UnitX);
+
+        int late = 0, tries = 0;
+        foreach (var ask in good)
+            for (int calls = 1; calls < 8; calls++)
+                foreach (var first in good.Append(away).Where(a => a != ask))
+                {
+                    var solver = new ArmSolver(s.Rig);
+                    for (int i = 0; i < calls && Step(solver, first) == ArmState.Searching; i++) { }
+                    if (solver.State != ArmState.Searching) continue;
+                    tries++;
+                    if (Until(solver, ask).State != ArmState.Held) late++;
+                }
+        check($"{s} finds the arm for a spot that changed during the search", tries >= 8 && late == 0, $"{late} of {tries} refused");
+
+        int refused = 0;
+        foreach (var ask in good)
+            for (int k = 0; k < 8; k++)
+            {
+                var solver = new ArmSolver(s.Rig);
+                var way = Vector3.Transform(ArmBench.Square(ask.Outward), Quaternion.CreateFromAxisAngle(ask.Outward, k * MathF.PI / 4));
+                // From off the skin, where no turn of the hand can lie.
+                for (int i = 14; i > 0 && solver.State != ArmState.Held; i--) Step(solver, ask with { Spot = ask.Spot + (way - ask.Outward) * i * .005f });
+                if (solver.State != ArmState.Held && Until(solver, ask).State == ArmState.Refused) refused++;
+            }
+        check($"{s} does not refuse a spot that drifted while it searched", refused == 0, $"{refused} of {good.Length * 8} refused");
+
+        // First any way for the fingers, then a given one.
+        int wide = 0, dropped = 0, moved = 0, holds = 0;
+        foreach (var ask in good)
+            for (int k = 0; k < 8; k++)
+            {
+                var given = ask with { Fingers = Vector3.Transform(ArmBench.Square(ask.Outward), Quaternion.CreateFromAxisAngle(ask.Outward, k * MathF.PI / 4)), TurnMost = 40 };
+                var solver = new ArmSolver(s.Rig);
+                for (int i = 0; i < 3; i++) Step(solver, ask, 20);
+                if (solver.State == ArmState.Searching && Until(solver, given, 20).State == ArmState.Held && MathF.Abs(solver.Pose.Setting.Turn) > 40.01f) wide++;
+
+                // A held hand stays where it is when its way is no longer given, or is given as it lies.
+                solver = Until(new ArmSolver(s.Rig), given);
+                if (solver.State != ArmState.Held) continue;
+                holds++;
+                var before = solver.Pose;
+                if (Step(solver, ask) != ArmState.Held) dropped++;
+                else if (Vector3.Distance(before.WristAt, solver.Pose.WristAt) > .01f) moved++;
+                for (int i = 0; i < 60; i++) Step(solver, ask);
+                if (solver.State != ArmState.Held) continue;
+                before = solver.Pose;
+                var lies = Vector3.Transform(Vector3.Transform(Vector3.Normalize(s.Rig.PalmPoint - s.Rig.PalmSide * Vector3.Dot(s.Rig.PalmPoint, s.Rig.PalmSide)), before.Hand), s.Frame.Turn);
+                if (Step(solver, ask with { Fingers = lies, TurnMost = 40 }) != ArmState.Held) dropped++;
+                else if (Vector3.Distance(before.WristAt, solver.Pose.WristAt) > .01f) moved++;
+            }
+        check($"{s} keeps to a way given during the search", wide == 0, $"{wide} held outside it");
+        check($"{s} keeps a held hand when its way is given or no longer given", holds > 4 && dropped == 0 && moved == 0, $"{holds} holds, {dropped} let go, {moved} jumped");
+
+        // One unusable frame in the middle.
+        int gone = 0;
+        foreach (var ask in good)
+        {
+            var solver = Until(new ArmSolver(s.Rig), ask);
+            for (int i = 0; i < 300; i++) Step(solver, ask);
+            var before = solver.Pose;
+            bool none = solver.Update(default, ask, s.Points, s.Own, 1 / 60f) == ArmState.None && Step(solver, ask with { Outward = default }) == ArmState.None;
+            if (!none || Step(solver, ask) != ArmState.Held || Vector3.Distance(before.ElbowAt, solver.Pose.ElbowAt) > .002f) gone++;
+        }
+        check($"{s} holds on over an unusable frame", good.Length > 2 && gone == 0, $"{gone} of {good.Length} let go or moved");
+    }
+
+    /// <summary>What a hold comes back to, on a body that answers as it is told.</summary>
+    static void Easing(Action<string, bool, string> check, Scene s)
+    {
+        var ask = s.On(Torso, new(s.Rig.Out * .5f, -.3f, .8f));
+        static bool Finger(in Sweep l) => l.RadiusA is > .007f and < .0095f;
+        static bool Hand(in Sweep l) => l.RadiusA < .017f;
+        var natural = s.Find(ask, null, new Says(s.Points, (_, _) => new(.05f, 0, default, Quality.ProvenClear))).Solver.Pose.Joints(s.Frame).Elbow;
+        float started = 0;
+        ArmSetting Rest(float hand)
+        {
+            var solver = new ArmSolver(s.Rig);
+            // The elbow has to start away from where it wants to be.
+            var says = new Says(s.Points, (l, _) => new(Hand(l) ? hand : Vector3.Distance(l.A, natural) < .05f ? -.05f : .05f, 0, default, Quality.ProvenClear));
+            s.Find(ask, solver, says);
+            started = MathF.Max(started, MathF.Abs(solver.Pose.Setting.Swing));
+            var free = new Says(s.Points, (l, _) => new(Hand(l) ? hand : .05f, 0, default, Quality.ProvenClear));
+            for (int i = 0; i < 600; i++) solver.Update(s.Frame, ask, free, s.Own, 1 / 60f);
+            return solver.Pose.Setting;
+        }
+        var (open, tight) = (Rest(.05f), Rest(-ArmSolver.HandPress + .001f));
+        check($"{s} the elbow comes to rest in the same place however close the hand lies", started > 9 && MathF.Abs(open.Swing - tight.Swing) < 2, $"from {started}: {open} / {tight}");
+
+        bool bump = true;
+        var body = new Says(s.Points, (l, _) => new(bump && Finger(l) && Vector3.Dot(Vector3.Normalize(l.B - l.A), ask.Outward) is < .15f ? -.02f : .05f, 0, default, Quality.ProvenClear));
+        var (held, state) = s.Find(ask, null, body);
+        float bent = held.Pose.Setting.Lay;
+        bump = false;
+        for (int i = 0; i < 180; i++) held.Update(s.Frame, ask, body, s.Own, 1 / 60f);
+        check($"{s} fingers bent back lie down again", state == ArmState.Held && bent > 0 && held.State == ArmState.Held && held.Pose.Setting.Lay == 0, $"{state}, {bent} then {held.Pose.Setting.Lay} degrees");
+    }
+
+    static void Holding(Action<string, bool, string> check, Scene s)
+    {
+        foreach (var (name, at, unit) in new[] { ("belly", Torso, new Vector3(.5f, -.3f, .8f)), ("own hip", Hips, new(1, .1f, .1f)), ("chest", Torso, new(.35f, .3f, .9f)) })
+        {
+            var ask = s.On(at, unit with { X = unit.X * s.Rig.Out });
+            var (solver, state) = s.Find(ask);
+            if (state != ArmState.Held)
+            {
+                check($"{s} {name} is held", false, state.ToString());
+                continue;
+            }
+            float jump = 0, last = 0;
+            var before = solver.Pose;
+            bool held = true;
+            for (int i = 0; i < 400; i++)
+            {
+                held &= solver.Update(s.Frame, ask, s.Points, s.Own, 1 / 60f) == ArmState.Held;
+                float step = MathF.Max(Vector3.Distance(before.ElbowAt, solver.Pose.ElbowAt), Vector3.Distance(before.WristAt, solver.Pose.WristAt));
+                jump = MathF.Max(jump, step);
+                if (i >= 340) last = MathF.Max(last, step);
+                before = solver.Pose;
+            }
+            check($"{s} {name}: comes to rest and stays", held && jump <= .0251f && last < 1e-5f, $"moves at most {jump * 1000:F1} mm a frame, in the last second {last * 1000:F3}");
+            // The mesh itself as the judge, not the points the solver asked.
+            float worst = s.Limbs(solver.Pose).Min(l => s.Mesh.Query(l.Sweep, s.Own, l.Press) is var c && c.Quality == Quality.ProvenClear ? c.Gap + l.Press : -1);
+            check($"{s} {name}: every limb clear of the mesh and every joint in its range", worst >= 0 && ArmLimits.Keep(solver.Pose.Angles).Most <= 1, $"{worst * 1000:F1} mm, {solver.Pose.Angles}");
+        }
+
+        // A body that breathes: the arm goes along and does not go back and forth.
+        int flickers = 0, gone = 0;
+        foreach (var (at, unit) in new[] { (Torso, new Vector3(.5f, -.3f, .8f)), (Hips, new(1, .1f, .1f)), (Torso, new(.35f, .3f, .9f)), (Hips, new(1, .1f, .6f)) })
+        {
+            var ask = s.On(at, unit with { X = unit.X * s.Rig.Out });
+            var solver = s.Find(ask).Solver;
+            for (int i = 0; i < 300; i++) solver.Update(s.Frame, ask, s.Points, s.Own, 1 / 60f);
+            List<Vector3> elbow = [], wrist = [];
+            for (int i = 0; i < 720; i++)
+            {
+                var sway = (ArmBench.Square(ask.Outward) - ask.Outward) * .003f * MathF.Sin(i * MathF.Tau / 240);
+                if (solver.Update(s.Frame, ask with { Spot = ask.Spot + sway }, s.Points, s.Own, 1 / 60f) != ArmState.Held) gone++;
+                elbow.Add(solver.Pose.ElbowAt);
+                wrist.Add(solver.Pose.WristAt);
+            }
+            flickers += ArmBench.Flickers(elbow) + ArmBench.Flickers(wrist);
+        }
+        check($"{s} holds still on a body that breathes", flickers == 0 && gone == 0, $"{flickers} moves there and back, let go in {gone} frames");
+
+        // From the belly round to the side and back, 5 mm a frame.
+        var (slide, start) = s.Find(s.On(Torso, new(.3f * s.Rig.Out, -.3f, 1)));
+        var old = slide.Pose;
+        float most = 0;
+        int lost = 0;
+        for (int i = 0; i < 60 && start == ArmState.Held; i++)
+        {
+            float t = .3f + (i < 30 ? i : 60 - i) * .04f;
+            if (slide.Update(s.Frame, s.On(Torso, new(MathF.Sin(t) * s.Rig.Out, -.3f, MathF.Cos(t))), s.Points, s.Own, 1 / 60f) != ArmState.Held) lost++;
+            most = MathF.Max(most, Vector3.Distance(old.ElbowAt, slide.Pose.ElbowAt));
+            old = slide.Pose;
+        }
+        check($"{s} slides from the belly to the side and back without letting go", start == ArmState.Held && lost == 0 && most <= .0251f, $"{start}, lost {lost}, elbow at most {most * 1000:F1} mm a frame");
+
+        // The same arm however the search is cut up, and nothing allocated on the way.
+        var spot = s.On(Hips, new(s.Rig.Out, .1f, .3f));
+        var whole = new ArmSolver(s.Rig);
+        whole.Update(s.Frame, spot, s.Points, s.Own, 1 / 60f, 1_000_000);
+        var parts = new ArmSolver(s.Rig);
+        int calls = 1;
+        s.Find(spot, parts);
+        parts.Release();
+        // What the solver allocates it allocates every time. The runtime now and then adds some of its own.
+        long bytes = long.MaxValue;
+        for (int round = 0; round < 4; round++)
+        {
+            parts.Release();
+            long before = GC.GetAllocatedBytesForCurrentThread();
+            while (parts.Update(s.Frame, spot, s.Points, s.Own, 1 / 60f, 20) == ArmState.Searching) calls++;
+            // Back and forth over the hip, so that it has to give way too.
+            for (int i = 0; i < 60; i++) parts.Update(s.Frame, spot with { Spot = spot.Spot + spot.Outward * -.012f * MathF.Sin(i * .3f) }, s.Points, s.Own, 1 / 60f);
+            bytes = Math.Min(bytes, GC.GetAllocatedBytesForCurrentThread() - before);
+        }
+        var again = new ArmSolver(s.Rig);
+        while (again.Update(s.Frame, spot, s.Points, s.Own, 1 / 60f, 20) == ArmState.Searching) { }
+        check($"{s} finds the same arm in one call or in many", calls > 1 && whole.State == ArmState.Held && again.Pose.Setting == whole.Pose.Setting, $"{calls} calls, {whole.Pose.Setting} / {again.Pose.Setting}");
+        check($"{s} searches and holds without allocating", bytes == 0, $"{bytes} B");
+
+        // A given way for the fingers is kept to within its limit.
+        var up = s.On(Torso, new(s.Rig.Out * .5f, -.2f, .8f));
+        var along = Vector3.Normalize(Vector3.UnitY - up.Outward * up.Outward.Y);
+        float turned = 0;
+        int found = 0;
+        for (int i = 0; i < 12; i++)
+        {
+            var given = Vector3.Transform(along, Quaternion.CreateFromAxisAngle(up.Outward, i * MathF.PI / 6));
+            var (solver, state) = s.Find(up with { Fingers = given, TurnMost = 40 });
+            if (state != ArmState.Held) continue;
+            found++;
+            for (int k = 0; k < 120; k++)
+            {
+                if (solver.Update(s.Frame, up with { Fingers = given, TurnMost = 40 }, s.Points, s.Own, 1 / 60f) != ArmState.Held) break;
+                turned = MathF.Max(turned, MathF.Abs(solver.Pose.Setting.Turn));
+            }
+        }
+        check($"{s} keeps the hand to the given way", found is > 0 and < 12 && turned <= 40.001f, $"{found} of 12 ways held, turned at most {turned:F1} degrees");
+    }
+
+    static void Mirror(Action<string, bool, string> check, BodyData body)
+    {
+        var right = new Scene(body, false, Matrix4x4.Identity);
+        var left = new Scene(body, true, Matrix4x4.Identity);
+        var random = new Random(5);
+        float worst = 0, angles = 0;
+        for (int i = 0; i < 500; i++)
+        {
+            var unit = new Vector3(random.NextSingle() - .5f, random.NextSingle() - .5f, random.NextSingle());
+            var (a, b) = (right.On(Torso, unit), left.On(Torso, unit with { X = -unit.X }));
+            var setting = new ArmSetting(random.Next(-90, 90), random.Next(-90, 90), random.Next(-9, 9), random.Next(-9, 9), 0, 0);
+            var (p, q) = (ArmPose.Build(right.Rig, right.Frame, right.Seat(a), setting), ArmPose.Build(left.Rig, left.Frame, left.Seat(b), setting));
+            if (p.Reaches != q.Reaches) worst = 1;
+            if (!p.Reaches || !q.Reaches) continue;
+            var flip = new Vector3(-1, 1, 1);
+            worst = MathF.Max(worst, Vector3.Distance(p.ElbowAt, q.ElbowAt * flip) + Vector3.Distance(p.WristAt, q.WristAt * flip));
+            if (!Same(p.Angles, q.Angles, .1f)) angles++;
+        }
+        check("arm: the left arm mirrors the right", worst < 1e-5f && angles == 0, $"{worst * 1000:F4} mm, {angles} with other joints");
+    }
+
+    static void Limits(Action<string, bool, string> check, BodyData body)
+    {
+        var easy = new ArmAngles(-40, 30, 0, 60, 0, 0, 0, 0);
+        bool kept = ArmLimits.Take(easy).Most < 1 && ArmLimits.Keep(easy).Most < 1;
+        ArmAngles[] broken = [easy with { Aside = 5 }, easy with { Bend = -5 }, easy with { Bend = 165 }, easy with { Flex = 95 }, easy with { Flex = -95 },
+            easy with { Side = 50 }, easy with { Side = -45 }, easy with { HandRoll = 120 }, easy with { HandRoll = -120 }, easy with { Roll = 120 },
+            easy with { Around = -140 }, easy with { Flex = 70, Side = 38 }, easy with { Flex = float.NaN }, easy with { Height = float.NaN }];
+        check("arm limits: an easy arm passes, a broken one never", kept && broken.All(a => !(ArmLimits.Keep(a).Most <= 1)), $"{kept}, passed: {string.Join("; ", broken.Where(a => ArmLimits.Keep(a).Most <= 1))}");
+        // Whatever may be taken may be kept, or a held arm would let go at once.
+        var random = new Random(9);
+        float Any(float low, float high) => low + random.NextSingle() * (high - low);
+        int taken = 0, dropped = 0;
+        for (int i = 0; i < 200_000; i++)
+        {
+            var a = new ArmAngles(Any(-90, 90), Any(-180, 180), Any(-180, 180), Any(0, 160), 0, Any(-100, 100), Any(-90, 90), Any(-45, 45));
+            if (ArmLimits.Take(a).Most > 1) continue;
+            taken++;
+            if (ArmLimits.Keep(a).Most > 1) dropped++;
+        }
+        check("arm limits: what may be taken may be kept", taken > 1000 && dropped == 0, $"{dropped} of {taken}");
+        // A full turn further is the same arm.
+        var high = easy with { Height = 84, Roll = -179.9f };
+        float one = ArmLimits.Keep(high).Most, other = ArmLimits.Keep(high with { Roll = 179.9f }).Most;
+        check("arm limits: the shoulder's roll has no seam", one <= 1 && MathF.Abs(one - other) < .01f, $"{one:F3} and {other:F3}");
+    }
+
+    static void Refusing(Action<string, bool, string> check, BodyData body)
+    {
+        var s = new Scene(body, false, Matrix4x4.Identity);
+        var belly = s.On(Torso, new(-.5f, -.3f, .8f));
+        foreach (var (name, at, unit) in new[] { ("the middle of the back", Torso, new Vector3(0, .3f, -1)), ("the far hip", Hips, new(1, 0, -.2f)) })
+        {
+            var (_, state) = s.Find(s.On(at, unit));
+            check($"arm: {name} is refused, not reached through the body", state == ArmState.Refused, state.ToString());
+        }
+        var (_, far) = s.Find(new ArmAsk(new(-1.5f, 1, 0), Vector3.UnitX));
+        check("arm: a spot out of reach is refused", far == ArmState.Refused, far.ToString());
+
+        // What cannot be used is no answer, and does no harm to the next.
+        var solver = new ArmSolver(s.Rig);
+        bool none = true;
+        foreach (var bad in new[] { belly with { Spot = new(float.NaN) }, belly with { Outward = default }, belly with { Fingers = new(0, float.PositiveInfinity, 0) } })
+            none &= solver.Update(s.Frame, bad, s.Points, s.Own, 1 / 60f) == ArmState.None;
+        none &= solver.Update(default, belly, s.Points, s.Own, 1 / 60f) == ArmState.None;
+        var flat = s.Model.ToArray();
+        flat[s.Rig.Fore] = flat[s.Rig.Upper];
+        none &= !s.Rig.Read(flat, s.World).IsValid;
+        // Neither is a body or a bone turned inside out: no turn describes it.
+        flat = s.Model.ToArray();
+        flat[s.Rig.Hand] = Matrix4x4.CreateScale(1, 1, -1) * flat[s.Rig.Hand];
+        none &= !s.Rig.Read(flat, s.World).IsValid && !s.Rig.Read(s.Model, Matrix4x4.CreateScale(-1, 1, 1)).IsValid;
+        flat = s.Model.ToArray();
+        flat[s.Rig.WristHelp] = Matrix4x4.CreateScale(-1, 1, 1) * flat[s.Rig.WristHelp];
+        none &= !s.Rig.Read(flat, s.World).IsValid;
+        // Hiding a helper by a size of nothing is common and harmless.
+        flat[s.Rig.WristHelp] = Matrix4x4.CreateScale(0) * s.Model[s.Rig.WristHelp];
+        none &= s.Rig.Read(flat, s.World).IsValid;
+        check("arm: a broken spot or frame gives no arm, the next good one does", none && s.Find(belly, solver).State == ArmState.Held, $"{none}, {solver.State}");
+
+        // Only a proven answer lets the arm pass.
+        foreach (var answer in new[] { Clearance.Unknown, Clearance.Unavailable, new(1, 0, default, Quality.Unknown), new(float.NaN, 0, default, Quality.ProvenClear) })
+        {
+            var (_, state) = s.Find(belly, null, new Says(s.Points, (_, _) => answer));
+            check($"arm: refused while the body answers {answer.Quality} {answer.Gap}", state == ArmState.Refused, state.ToString());
+        }
+
+        // Something in the way of the held arm: it lets go in that frame and says so.
+        var (held, _) = s.Find(belly);
+        var wall = held.Update(s.Frame, belly, new Says(s.Points, (_, c) => c with { Gap = -.05f, Quality = Quality.ProvenInside }), s.Own, 1 / 60f);
+        check("arm: lets go in the frame the body moves in", wall == ArmState.Lost, wall.ToString());
+        // A refusal is for one spot: it stays until another is asked for.
+        var other = new ArmSolver(s.Rig);
+        s.Find(s.On(Torso, new(0, .3f, -1)), other);
+        var stays = other.Update(s.Frame, s.On(Torso, new(0, .3f, -1)), s.Points, s.Own, 1 / 60f);
+        int asked = other.Queries;
+        check("arm: a refusal stays, and costs nothing, until another spot is asked for", stays == ArmState.Refused && asked == 0 && s.Find(belly, other).State == ArmState.Held, $"{stays}, {asked} queries, {other.State}");
+        // On a moving body it is looked at again now and then, and stays refused all the while.
+        var back = s.On(Torso, new(0, .3f, -1));
+        s.Find(back, other = new ArmSolver(s.Rig));
+        int searched = 0, flips = 0;
+        for (int i = 0; i < 600; i++)
+        {
+            if (other.Update(s.Frame, back with { Spot = back.Spot + new Vector3(0, .01f * MathF.Sin(i * .05f), 0) }, s.Points, s.Own, 1 / 60f) != ArmState.Refused) flips++;
+            if (other.Queries > 0) searched++;
+        }
+        check("arm: a refused spot on a moving body stays refused and is seldom searched", flips == 0 && searched is > 0 and < 200, $"{flips} other answers, {searched} of 600 frames searched");
+        // Searched again from where the body is clear, it holds.
+        held.Release();
+        check("arm: holds again after letting go", s.Find(belly, held).State == ArmState.Held, held.State.ToString());
+        // The spot leaves the arm's reach.
+        var gone = held.Update(s.Frame, belly with { Spot = belly.Spot + new Vector3(0, 0, 1) }, s.Points, s.Own, 1 / 60f);
+        check("arm: lets go of a spot that jumps away", gone == ArmState.Lost, gone.ToString());
+    }
+
+    static void Placement(Action<string, bool, string> check, BodyData body)
+    {
+        var a = new Scene(body, false, Matrix4x4.Identity);
+        var b = new Scene(body, false, Matrix4x4.CreateRotationY(2.2f) * Matrix4x4.CreateTranslation(40, 5, -60));
+        var small = new Scene(body, false, Matrix4x4.CreateRotationY(-.7f), .6f);
+        var unit = new Vector3(-.5f, -.2f, .8f);
+        float worst = 0;
+        bool reach = true;
+        for (int i = 0; i < 200; i++)
+        {
+            var setting = new ArmSetting(i * 7 % 180 - 90, i * 11 % 180 - 90, 0, 0, 0, 0);
+            var way = Vector3.UnitY;
+            ArmPose Built(Scene s) => ArmPose.Build(s.Rig, s.Frame, s.Seat(s.On(Torso, unit)), setting);
+            var (p, q, r) = (Built(a), Built(b), Built(small));
+            reach &= p.Reaches == q.Reaches && p.Reaches == r.Reaches;
+            if (!p.Reaches || !q.Reaches || !r.Reaches) continue;
+            worst = MathF.Max(worst, Vector3.Distance(p.ElbowAt, q.ElbowAt) + Vector3.Distance(p.ElbowAt, r.ElbowAt / .6f));
+            reach &= Same(p.Angles, q.Angles, .1f) && Same(p.Angles, r.Angles, .1f);
+        }
+        check("arm: the same arm wherever the body stands and whatever its size", reach && worst < 1e-4f, $"{reach}, {worst * 1000:F3} mm");
+    }
+
+    // ---- the body
+
+    /// <summary>Answers the way it is told to.</summary>
+    sealed class Says(IBodyClearance inner, Func<Sweep, Clearance, Clearance> say) : IBodyClearance
+    {
+        public BodySnapshot Snapshot => inner.Snapshot;
+        public Clearance Query(in Sweep sweep, ReadOnlySpan<Part> exclude = default, float compression = 0) => say(sweep, inner.Query(sweep, exclude, compression));
+    }
+
+    sealed class Scene
+    {
+        public readonly BodyData Body;
+        public readonly ArmRig Rig;
+        public readonly ArmFrame Frame;
+        public readonly Matrix4x4 World;
+        public readonly Matrix4x4[] Model;
+        public readonly PointSurface Points;
+        public readonly MeshReference Mesh;
+        public readonly Part[] Own;
+
+        public Scene(BodyData body, bool left, Matrix4x4 root, float size = 1, Action<ArmRig, Matrix4x4[]>? reshape = null)
+        {
+            Body = body;
+            Rig = new ArmRig(body, left);
+            Model = Array.ConvertAll(body.Bones.ToArray(), b => b.Reference);
+            reshape?.Invoke(Rig, Model);
+            var pose = new BodyPose(1, body, Model, new(size), root);
+            World = pose.ModelToWorld;
+            Frame = Rig.Read(Model, World);
+            Own = [.. Enumerable.Range(0, body.Pieces.Length).Where(p => body.Pieces[p].Label.EndsWith(left ? "_l" : "_r")).Select(p => new Part(1, p))];
+            var snap = new BodySnapshot(pose);
+            Points = new PointSurface(snap);
+            Points.Rebind(Own);
+            Mesh = new MeshReference(snap);
+        }
+
+        /// <summary>A spot on one of the body's globes, by its direction from the middle.</summary>
+        public ArmAsk On((Vector3 At, Vector3 Size) globe, Vector3 unit)
+        {
+            unit = Vector3.Normalize(unit);
+            return new(Vector3.Transform(globe.At + globe.Size * unit, World), Vector3.Normalize(Vector3.TransformNormal(unit / globe.Size, World)));
+        }
+
+        public Seat Seat(in ArmAsk ask)
+        {
+            var back = Quaternion.Conjugate(Frame.Turn);
+            var outward = Vector3.Transform(ask.Outward, back);
+            return new(Frame.ToBody(ask.Spot), outward, Vector3.Normalize(Vector3.UnitY - outward * outward.Y));
+        }
+
+        public (ArmSolver Solver, ArmState State) Find(in ArmAsk ask, ArmSolver? solver = null, IBodyClearance? body = null)
+        {
+            solver ??= new ArmSolver(Rig);
+            ArmState state;
+            int calls = 0;
+            do state = solver.Update(Frame, ask, body ?? Points, Own, 1 / 60f);
+            while (state == ArmState.Searching && ++calls < 1000);
+            return (solver, state);
+        }
+
+        public IEnumerable<(Sweep Sweep, float Press)> Limbs(ArmPose p)
+        {
+            yield return (p.UpperSweep(Rig, Frame), ArmSolver.UpperPress);
+            yield return (p.ForeSweep(Rig, Frame), ArmSolver.ForePress);
+            yield return (p.WristSweep(Rig, Frame), ArmSolver.HandPress);
+            for (int i = 0; i < Rig.HandLimbs.Length; i++)
+                yield return (ArmPose.HandSweep(Rig, Frame, i, p.WristAt, p.Hand, p.Setting.Lay), ArmSolver.HandPress);
+        }
+
+        public override string ToString() => Rig.Left ? "left arm" : "right arm";
+    }
+
+    // A trunk, hips and a head, arms hanging out at 45 degrees with the palms toward the body, as the game rests.
+    static BodyData Body()
+    {
+        const float upper = .26f, fore = .23f, hand = .08f;
+        List<Bone> bones = [new("n_root", -1, Matrix4x4.Identity)];
+        int Add(string name, int parent, Vector3 at, Vector3 x, Vector3 y)
+        {
+            x = Vector3.Normalize(x);
+            y = Vector3.Normalize(y - x * Vector3.Dot(x, y));
+            var z = Vector3.Cross(x, y);
+            bones.Add(new(name, parent, new(x.X, x.Y, x.Z, 0, y.X, y.Y, y.Z, 0, z.X, z.Y, z.Z, 0, at.X, at.Y, at.Z, 1)));
+            return bones.Count - 1;
+        }
+        int chest = Add("j_sebo_c", 0, new(0, 1.2f, 0), Vector3.UnitY, Vector3.UnitZ);
+        int head = Add("j_kao", chest, new(0, 1.5f, 0), Vector3.UnitY, Vector3.UnitZ);
+        List<(string Name, int Bone, Vector3 At, Vector3 Size, Quaternion Turn)> globes =
+            [("trunk", chest, Torso.At, Torso.Size, Quaternion.Identity), ("hips", 0, Hips.At, Hips.Size, Quaternion.Identity), ("head", head, Head.At, Head.Size, Quaternion.Identity)];
+        foreach (var (side, sign) in new[] { ("_r", -1f), ("_l", 1f) })
+        {
+            float slant = MathF.Sqrt(.5f);
+            var way = new Vector3(sign * slant, -slant, 0);
+            var palm = new Vector3(-sign * slant, -slant, 0);
+            var front = Vector3.UnitZ;
+            var shoulder = new Vector3(sign * .125f, 1.33f, -.01f);
+            int collar = Add("j_sako" + side, chest, new(sign * .02f, 1.33f, 0), new(sign, 0, -.1f), Vector3.UnitY);
+            int a = Add("j_ude_a" + side, collar, shoulder, way, -front);
+            var elbow = shoulder + way * upper;
+            // The forearm rests a little bent, forward.
+            var bent = Vector3.Normalize(way * MathF.Cos(.219f) + front * MathF.Sin(.219f));
+            int b = Add("j_ude_b" + side, a, elbow, bent, -front);
+            var wrist = elbow + bent * fore;
+            int te = Add("j_te" + side, b, wrist, bent, -front);
+            Add("n_hkata" + side, a, shoulder, way, -front);
+            Add("n_hhiji" + side, b, elbow, bent, -front);
+            Add("n_hte" + side, b, wrist, bent, -front);
+            Add("n_buki" + side, te, wrist + bent * .05f, bent, -front);
+            string[] names = ["hito", "naka", "kusu", "ko"];
+            var across = Vector3.Cross(palm, bent) * sign;
+            for (int f = 0; f < 4; f++)
+            {
+                var at = wrist + bent * (hand - MathF.Abs(f - 1) * .003f) + across * (.024f - f * .016f);
+                int first = Add($"j_{names[f]}_a{side}", te, at, bent, -palm);
+                Add($"j_{names[f]}_b{side}", first, at + bent * .035f, bent, -palm);
+            }
+            var thumb = Vector3.Normalize(bent * .6f + across * .5f + palm * .6f);
+            var ball = wrist + bent * .02f + across * .02f + palm * .008f;
+            int oya = Add("j_oya_a" + side, te, ball, thumb, -palm);
+            Add("j_oya_b" + side, oya, ball + thumb * .035f, thumb, -palm);
+            globes.Add(("upper" + side, a, shoulder + way * upper / 2, new(upper * .55f, .036f, .036f), ArmRig.Turn(bones[a].Reference)));
+            globes.Add(("fore" + side, b, elbow + bent * fore / 2, new(fore * .55f, .03f, .03f), ArmRig.Turn(bones[b].Reference)));
+            globes.Add(("hand" + side, te, wrist + bent * .05f, new(.06f, .035f, .013f), ArmRig.Basis(bent, across)));
+        }
+        var shape = Synthetic.Globes([.. globes.Select(g => (Vector3.Zero, g.Size))]);
+        var positions = shape.Positions.ToArray();
+        var weights = new Influence[positions.Length][];
+        for (int v = 0; v < positions.Length; v++)
+        {
+            var g = globes[shape.Weights(v)[0].Bone];
+            positions[v] = g.At + Vector3.Transform(positions[v], g.Turn);
+            weights[v] = [new(g.Bone, 1)];
+        }
+        return new([.. bones], positions, weights, [.. globes.Select(g => new Piece(g.Name))], [.. Enumerable.Range(0, globes.Count).Select(p => shape.Faces(p).ToArray())]);
+    }
+
+    static float Angle(Vector3 a, Vector3 b) => MathF.Atan2(Vector3.Cross(a, b).Length(), Vector3.Dot(a, b)) * 57.29578f;
+
+    static bool Same(in ArmAngles a, in ArmAngles b, float by)
+    {
+        ReadOnlySpan<float> d = [a.Height - b.Height, a.Around - b.Around, a.Roll - b.Roll, a.Bend - b.Bend, a.Aside - b.Aside, a.HandRoll - b.HandRoll, a.Flex - b.Flex, a.Side - b.Side];
+        foreach (float v in d) if (!(MathF.Abs(MathF.IEEERemainder(v, 360)) < by)) return false;
+        return true;
+    }
+
+    static Vector3 Row(in Matrix4x4 m, int row) => new(m[row, 0], m[row, 1], m[row, 2]);
+
+    static float Apart(in Matrix4x4 a, in Matrix4x4 b)
+    {
+        float most = 0;
+        for (int i = 0; i < 4; i++) for (int j = 0; j < 4; j++) most = MathF.Max(most, MathF.Abs(a[i, j] - b[i, j]));
+        return most;
+    }
+}

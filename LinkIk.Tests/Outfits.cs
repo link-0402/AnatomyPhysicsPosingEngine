@@ -52,10 +52,10 @@ static class Outfits
         return ok;
     }
 
-    static BodySnapshot Rest(BodyData body) =>
+    internal static BodySnapshot Rest(BodyData body) =>
         new(new BodyPose(0, body, Array.ConvertAll(body.Bones.ToArray(), b => b.Reference), Vector3.One, Matrix4x4.Identity));
 
-    static BodyData Load(string file)
+    internal static BodyData Load(string file)
     {
         using var r = new BinaryReader(File.OpenRead(file));
         if (Encoding.ASCII.GetString(r.ReadBytes(8)) != "GEAR1\0\0\0") throw new InvalidDataException(file + ": not a gear file");
