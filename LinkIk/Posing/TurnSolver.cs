@@ -113,9 +113,10 @@ public static class TurnSolver
 
         var end = reach.End;
         var aim = startModel[end].Position;
-        // The limb alone has no frame bone: its turn is read from the whole skeleton's pose, before the search.
+        // The limb alone has no frame bone: its turn is read from the whole skeleton's pose, before the search. The knee or elbow swings from
+        // where the pose has it, a backward one too.
         var rest = PinSolver.Rest(skeleton, chain);
-        rest = rest with { FixedTurn = rest.FrameTurn(model) };
+        rest = rest with { FixedTurn = rest.FrameTurn(model), Drag = true };
         // A hand's leftover roll goes to the forearm right above it; the shin has no roll of its own.
         var forearm = skeleton.Bones[chain.End].Name.StartsWith("j_te_", StringComparison.Ordinal) && skeleton.Bones[chain.End].Parent == chain.Mid ? reach.Mid : -1;
         var endLimit = JointLimits.For(skeleton, chain.End);

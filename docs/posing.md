@@ -5,7 +5,8 @@ answer: an aim out of reach is come as near to as the arm or leg goes. For a liv
 for whether an arm is really clear of it, use `ArmSolver` ([arm.md](arm.md)), which may refuse.
 
 They came from Instant Edit and Instant Pose on 2026-12-22, the maths unchanged: both plugins' old code and this give the
-same bits, but for a whole arm that touches a body, which goes round it another way since ([below](#a-whole-arm-round-a-body)). **Until a plugin references this library it keeps its own copy**, so a fix in one goes into the other.
+same bits, but for a whole arm that touches a body, which goes round it another way since ([below](#a-whole-arm-round-a-body)), and a limb dragged from
+straight or a backward knee ([below](#where-a-drag-begins)). **Until a plugin references this library it keeps its own copy**, so a fix in one goes into the other.
 
 ## What is in it
 
@@ -62,12 +63,62 @@ var (chain, rest) = PinSolver.Limb(rig, "j_te_l");           // once per drag
 // Each frame of the drag:
 var local = (MotionTransform[])start.Clone();
 var model = MotionMath.ModelSpace(rig, local);
-PinSolver.Reach(rig, local, model, chain, aim, rest);
+PinSolver.Reach(rig, local, model, chain, PinSolver.DragAim(start, chain, aim), rest);
 
 // Or with the clavicle and the back; null where the skeleton has no whole arm:
 if (ArmReachSolver.Chain(rig, "j_te_l") is { } arm)
     ArmReachSolver.Solve(rig, local, model, arm, aim, bend: 0, holdHead: true, start, arm.Body);
 ```
+
+### Where a drag begins
+
+A drag that hasn't moved is its start pose, to the bit, and from there the knee or elbow goes along with the aim. Two things see to it, both for drags only:
+
+- **`LimbRest.Drag`, for the side.** `PinSolver.Limb` gives a rest with it, and `TurnSolver` sets it. `PinSolver.Rest` gives one without, for a pin over a moving clip: there
+  a backward knee is bent forward at once, whatever the aim, as before. **A program that builds its rest with `Rest`, or holds feet with `HipSolver.Anchors`, sets it itself
+  for a drag**: `anchor with { Rest = anchor.Rest with { Drag = true } }`.
+- **`PinSolver.DragAim`, for a leg that is nearly straight.** A foot a millimetre nearer the hip forces a straight leg's knee 20 mm out. So the dragged foot comes in a little
+  behind the mouse at first: just enough that the knee goes 5 mm for each of the mouse's (`DragPace`). At most 6 mm behind on the longest legs, and on the mouse again
+  once it is a twenty-fifth of the leg nearer the hip (3 to 4 cm). Nothing of it for a limb bent 11 degrees or more, nor for an aim no nearer than the start.
+  For the dragged end only: a foot that is held stays where it is, a palm goes exactly to its spot (`ContactArm`, and `IkDrag` as an `IContactArm`).
+
+What they do:
+
+- A knee bent backward, by even a degree as in many emotes, comes forward over the outside, turning with the bending: until it is about five times as far off the line from
+  hip to foot as it began. It hardly goes further back first: 10 mm behind the line to 13 from 3 degrees, 33 to 46 from 10. A knee bent less than 5 degrees to a side
+  goes the same way to where the thigh's own hinge points.
+- The way off the line is what the bending forces; turning adds to it, at most 1.2 times as much again (`DragTurn`).
+- From half the limb's length on, a drag and a pin bend the same for the same place of the foot. So do they everywhere for a limb bent forward by 5 degrees or more.
+- **One direction for each limb has no natural side**: a leg straight up, an arm pointing back and across the body. A knee or elbow turns fast near it, by up to
+  180 degrees in one step for an aim that goes right through. It was so before.
+
+Not solved, as the foot may not give way there:
+
+- **The hips dragged with the feet held, on nearly straight legs**: a knee 1 degree backward goes 24 mm for the first millimetre, one 3 degrees backward 25 (33 before, 21 of it
+  without moving). A whole arm (`ArmReachSolver`) that begins nearly straight: 12 to 19 mm.
+- A nearly straight leg pulled straighter: up to 9 mm for the first millimetre, from 4 degrees. It moves no more in all than the knee stood off the line.
+- A quick mouse, 6.4 mm a frame along the leg: 32 mm for a leg as the game's idle had it (48 before). `LimbEase` in Instant Pose eases the turning part of that over time,
+  not the bending.
+
+Measured on the reader's 37 rigs, both legs, start poses made on each, 27 ways, before any of this and after. The knee's move in mm:
+
+| Knee at the start | not moved | after .01 mm | after 1 mm | after 2 mm | the largest step of 1 mm on 50 cm |
+|---|---|---|---|---|---|
+| bent 40 forward, turned out by 50 or not | 0 -> 0 | .02 -> .02 | 1.6 -> 1.6 | 3.1 -> 3.1 | 2.5 -> 2.5 |
+| crossed, bent 60 | 0 -> 0 | .01 -> .01 | 1.1 -> 1.1 | 2.3 -> 2.3 | 3.9 -> 3.9 |
+| bent 5 forward | 0 -> 0 | .1 -> .1 | 9.4 -> 8.9 | 17 -> 14 | 9.4 -> 8.9 |
+| straight | .3 -> 0 | 2.2 -> .4 | 22 -> 5.0 | 32 -> 9.9 | 22 -> 5.0 |
+| as in the game: bent 1.4, the hinge 128 round | 3.5 -> 0 | 3.6 -> .4 | 19 -> 10 | 32 -> 19 | 20 -> 11 |
+| bent 1 to the side | 0 -> 0 | .6 -> .5 | 20 -> 9.7 | 32 -> 14 | 20 -> 9.7 |
+| 1 backward | 8.7 -> 0 | 9.3 -> .5 | 27 -> 10 | 36 -> 18 | 27 -> 11 |
+| 3 backward | 26 -> 0 | 26 -> .2 | 39 -> 11 | 47 -> 21 | 39 -> 11 |
+| 5 backward | 44 -> 0 | 44 -> .1 | 53 -> 11 | 60 -> 22 | 53 -> 11 |
+| 10 backward | 87 -> 0 | 87 -> .1 | 92 -> 11 | 97 -> 22 | 92 -> 11 |
+
+- The leg "as in the game" is fitted to 12 first steps measured there (to .12 mm). On that rig, along (-.35, .45, .05): 27 -> 15 mm for the first 2 mm, 48 -> 32 for 6.4.
+- Elbows the same, up to a quarter less. On 3,224 arms from the game's own clips the most an elbow moved without a drag was 2.95 mm, now 0; for 1 mm 17, now 8.
+- A foot turned in place past its ankle's range (`TurnSolver`) threw a knee 3 degrees backward by 21 mm in one degree of turn, one 10 backward by 70. Now .7 and 2.4.
+- 643,356 solves without `Drag` are the same to the bit as before.
 
 ## Contact with bodies
 
