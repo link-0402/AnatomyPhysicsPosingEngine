@@ -79,6 +79,12 @@ if (args.Contains("contacttests")) {
     return failed;
 }
 
+if (args.Contains("grasptests")) {
+    ArmTests.RunGrasp(Check);
+    Console.WriteLine(failed == 0 ? "all passed" : $"{failed} failed");
+    return failed;
+}
+
 if (args.Contains("armtests")) {
     ArmTests.Run(Check);
     Console.WriteLine(failed == 0 ? "all passed" : $"{failed} failed");
