@@ -17,6 +17,8 @@ public sealed class CharacterBody {
 
     readonly Dictionary<string, int> byName;
 
+    /// <summary>The skeleton's: 801 for a Miqo'te woman.</summary>
+    public ushort Race { get; internal init; }
     public Bone[] Bones { get; }
     public BodyMesh[] Meshes { get; }
     public Vector3[] Rest { get; }
@@ -57,6 +59,14 @@ public sealed class CharacterBody {
 
     /// <summary>The hand as its skin has it, or its glove. Measured once, some milliseconds. Null: a body without one.</summary>
     public HandShape? Hand(bool left) => hands[left ? 1 : 0] ??= HandShape.Measure(this, left);
+
+    readonly Lock measuring = new();
+    BodyShape? shape;
+
+    /// <summary>Limbs, torso, breasts and butt as the skin has them, or what is worn. Measured once, some tenths of a second at most.</summary>
+    public BodyShape Shape() {
+        lock (measuring) return shape ??= BodyShape.Measure(this);
+    }
 
     /// <summary>The bone's index, or -1.</summary>
     public int BoneNamed(string name) => byName.GetValueOrDefault(name, -1);

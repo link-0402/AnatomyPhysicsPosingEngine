@@ -88,7 +88,7 @@ public sealed class BodyReader(Func<string, byte[]?> gameFile) {
         if (lost > 0) problems.Add($"{lost} triangles follow no bone or lie over {Far} m away and are left out.");
         if (unknown.Count > 0) problems.Add($"The race file lacks race {string.Join(", ", unknown)}, so models aren't reshaped for it.");
 
-        var body = new CharacterBody(bones, byName, [.. meshes], vertices, corners, [.. problems]) { Whole = whole };
+        var body = new CharacterBody(bones, byName, [.. meshes], vertices, corners, [.. problems]) { Whole = whole, Race = input.Race };
         Parallel.For(0, plans.Count, i => Fill(body, body.Meshes[i], plans[i], labels));
         return body;
     }

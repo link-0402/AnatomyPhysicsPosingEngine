@@ -8,9 +8,11 @@ namespace LinkIk;
 /// </summary>
 public sealed class BodySpot {
     /// <summary>
-    /// One bone's hold on the spot, in the bone's own frame. Along and Across span the skin, Out leaves it.
+    /// One bone's hold on the spot, in the bone's own frame. At is the middle of what it holds of the triangle's corners, so
+    /// the spot goes where the skin there does even if the corners go with different bones. Place is the spot itself. Along
+    /// and Across span the skin, Out leaves it.
     /// </summary>
-    readonly record struct Hold(string Bone, int Index, float Weight, Vector3 At, Vector3 Along, Vector3 Across, Vector3 Out);
+    readonly record struct Hold(string Bone, int Index, float Weight, Vector3 At, Vector3 Place, Vector3 Along, Vector3 Across, Vector3 Out);
 
     readonly Hold[] holds;
 
@@ -32,22 +34,35 @@ public sealed class BodySpot {
         int a = body.Corners[triangle * 3], b = body.Corners[triangle * 3 + 1], c = body.Corners[triangle * 3 + 2];
         var rest = body.Rest[a] * bary.X + body.Rest[b] * bary.Y + body.Rest[c] * bary.Z;
         var facing = Facing(body, a, b, c, bary);
-        var along = Vector3.Normalize(Vector3.Cross(facing, MathF.Abs(facing.X) < .6f ? Vector3.UnitX : Vector3.UnitY));
-        var across = Vector3.Cross(facing, along);
-
-        var weights = new SortedDictionary<int, float>();
+        var held = new SortedDictionary<int, (float Weight, Vector3 Sum)>();
         foreach (var (vertex, share) in new[] { (a, bary.X), (b, bary.Y), (c, bary.Z) })
             for (int k = vertex * CharacterBody.Slots; k < (vertex + 1) * CharacterBody.Slots; k++)
-                if (body.SkinWeights[k] > 0 && share > 0)
-                    weights[body.SkinBones[k]] = weights.GetValueOrDefault(body.SkinBones[k]) + body.SkinWeights[k] * share / 255;
+                if (body.SkinWeights[k] > 0 && share > 0) {
+                    float weight = body.SkinWeights[k] * share / 255;
+                    var (before, sum) = held.GetValueOrDefault(body.SkinBones[k]);
+                    held[body.SkinBones[k]] = (before + weight, sum + body.Rest[vertex] * weight);
+                }
+        int near = bary.X >= bary.Y && bary.X >= bary.Z ? a : bary.Y >= bary.Z ? b : c;
+        return new(body.Areas[near], body.Sides[near], body.Meshes[body.MeshOf(near)].Cover, rest, facing, Holds(body, rest, facing, held.Select(h => (h.Key, h.Value.Weight, h.Value.Sum / h.Value.Weight))));
+    }
+
+    /// <summary>Not on the surface, so there is nothing to find again.</summary>
+    bool Inside { get; init; }
+
+    /// <summary>A place inside the body that goes with these bones by these weights.</summary>
+    internal static BodySpot In(CharacterBody body, BodyArea area, BodySide side, Cover cover, Vector3 rest, Vector3 facing, SortedDictionary<int, float> weights) =>
+        new(area, side, cover, rest, facing, Holds(body, rest, facing, weights.Select(w => (w.Key, w.Value, rest)))) { Inside = true };
+
+    static Hold[] Holds(CharacterBody body, Vector3 rest, Vector3 facing, IEnumerable<(int Bone, float Weight, Vector3 At)> held) {
+        var along = Vector3.Normalize(Vector3.Cross(facing, MathF.Abs(facing.X) < .6f ? Vector3.UnitX : Vector3.UnitY));
+        var across = Vector3.Cross(facing, along);
         var holds = new List<Hold>();
-        foreach (var (bone, weight) in weights) {
+        foreach (var (bone, weight, at) in held) {
             Matrix4x4.Invert(body.Bones[bone].Reference, out var local);
-            holds.Add(new(body.Bones[bone].Name, bone, weight, Vector3.Transform(rest, local),
+            holds.Add(new(body.Bones[bone].Name, bone, weight, Vector3.Transform(at, local), Vector3.Transform(rest, local),
                 Vector3.TransformNormal(along, local), Vector3.TransformNormal(across, local), Vector3.TransformNormal(facing, local)));
         }
-        int near = bary.X >= bary.Y && bary.X >= bary.Z ? a : bary.Y >= bary.Z ? b : c;
-        return new(body.Areas[near], body.Sides[near], body.Meshes[body.MeshOf(near)].Cover, rest, facing, [.. holds]);
+        return [.. holds];
     }
 
     /// <summary>
@@ -80,13 +95,28 @@ public sealed class BodySpot {
         return (at / total, facing.LengthSquared() > 0 ? Vector3.Normalize(facing) : RestFacing);
     }
 
+    /// <summary>How much bigger than at rest what is there has become: the cube root of its bones' growth in volume.</summary>
+    internal float Growth(ReadOnlySpan<Matrix4x4> model) {
+        float sum = 0, total = 0;
+        foreach (var hold in holds) {
+            if (hold.Index < 0) continue;
+            ref readonly var bone = ref model[hold.Index];
+            float volume = Vector3.Dot(Vector3.TransformNormal(hold.Out, bone),
+                Vector3.Cross(Vector3.TransformNormal(hold.Along, bone), Vector3.TransformNormal(hold.Across, bone)));
+            sum += MathF.Cbrt(MathF.Abs(volume)) * hold.Weight;
+            total += hold.Weight;
+        }
+        return sum / total;
+    }
+
     /// <summary>
     /// The same spot on another body: the bones carry it over, then it goes to the nearest place there facing the
-    /// same way, on the same cover if that is within reach (metres), else on any. Null if nothing is.
+    /// same way, on the same cover if that is within reach (metres), else on any. Null if nothing is, and for the middle of a
+    /// ball, which is measured anew.
     /// </summary>
     public BodySpot? Rebind(CharacterBody body, float reach = .03f) {
-        var moved = Array.ConvertAll(holds, h => h with { Index = body.BoneNamed(h.Bone) });
-        if (!moved.Any(h => h.Index >= 0)) return null;
+        var moved = Array.ConvertAll(holds, h => h with { Index = body.BoneNamed(h.Bone), At = h.Place });
+        if (Inside || !moved.Any(h => h.Index >= 0)) return null;
         var (at, facing) = new BodySpot(Area, Side, Cover, Rest, RestFacing, moved)
             .At(Array.ConvertAll(body.Bones, b => b.Reference));
         return Near(body, at, facing, Cover, reach);
@@ -114,7 +144,7 @@ public sealed class BodySpot {
     }
 
     // The skin's outward normal, from the triangle itself where the model has none.
-    static Vector3 Facing(CharacterBody body, int a, int b, int c, Vector3 bary) {
+    internal static Vector3 Facing(CharacterBody body, int a, int b, int c, Vector3 bary) {
         var facing = body.Normals[a] * bary.X + body.Normals[b] * bary.Y + body.Normals[c] * bary.Z;
         if (facing.LengthSquared() < 1e-8f) facing = Vector3.Cross(body.Rest[b] - body.Rest[a], body.Rest[c] - body.Rest[a]);
         return facing.LengthSquared() > 0 ? Vector3.Normalize(facing) : Vector3.UnitY;

@@ -107,6 +107,47 @@ which gives way, and its heel is never deeper than on the game's bare hands: mor
 
 A finger is one round limb a part, as thick as from front to back. Where a glove is thicker than wide, the limb stands 3 to
 8 mm out at the sides. The palm reads about 2 mm deep, on Roegadyn and Hrothgar men 4 to 7.
+
+## Shape
+
+`body.Shape()` measures the build once at rest and keeps it: call it on a background thread the first time (up to about
+0.15 s). What it gives are spots and balls that go with the live bones, so they follow the pose, Customize+, the bust slider
+and physics without measuring again. All of them together take about 0.02 ms a frame and make no garbage.
+
+```csharp
+var shape = body.Shape();
+var (middle, radius) = shape.Breast(left: true)!.At(model);   // each frame, bones in model space, in body.Bones' order
+var (side, facing) = shape.Waist!.Left.At(model);
+```
+
+- **Limbs**: upper arm, forearm, thigh and shin as cuts square to the bone, at 10, 25, 40, 55, 70 and 85 % of it. A cut the
+  skin doesn't go round, near the armpit or the crotch, is left out. With fewer than three the limb isn't there.
+- **Torso**: cuts square to the spine, from above the crotch up to the topmost spine bone. `Waist` is the narrowest between
+  hips and ribs, `Hips` the widest below it, which on most bodies is the lowest cut. Under a skirt or dress that hides one of
+  them it is null.
+- A **cut** has four spots, straight out from its middle. At the hips `Back` lies between the cheeks and at the chest `Front`
+  between the breasts, but `Width` and `Depth` are the whole cut's.
+- **Shoulder**: the skin straight over the joint.
+- **Breast** and **butt**: the ball that lies closest to the skin that is mostly the part's own (least squares, by area), and
+  the front of the part. A breast's front is the middle of the outer 3 %, or the skin of the nipple's own bone. A cheek is
+  nearly flat, so a free ball would be 10 to 13 cm in radius and reach past the body's middle: it is half the hips wide at
+  most, and its front is straight behind its middle. The ball's middle lies inside and can't be found again on another body
+  with `Rebind`: measure that one. Its size grows with the bones that carry it. A body without butt bones, as all vanilla
+  ones, has its cheeks found by their place: the back of the hips and the top of the thighs, each side.
+
+`On` says what a measure rests on. Skin counts where it goes all the way round, whatever is worn over it. Where it doesn't,
+`Cloth`: the innermost piece of cloth that goes round, with the skin beside it, so a belt, a cuff or a long top doesn't count
+as long as it is a piece of its own. A wide sleeve with no skin under it measures as wide as it is. Skirts, tails, hair, fur,
+nails, accessories and what follows a bone the reader doesn't know are never counted.
+
+`Missing` says what couldn't be measured and why. Breasts and butt are never measured on Lalafell and children (xx04). The
+game's men have no skin that goes with the breast bones, so they have no breasts here.
+
+Checked on 48 bodies against exact cuts and fits made another way: every spot on the skin within 3 mm, breasts within 1 to 3 mm
+in radius on most, a cheek's front within 5 mm of where a modded body goes furthest back. Instant Edit's physics fit gives the
+same breasts within 2 mm on modded bodies, larger ones on vanilla women (it counts vertices, and flat chest with them), and
+butts 15 to 20 mm smaller that stand out behind the cheek: the best place lies outside the range it searches.
+
 ## Tests
 
 `readertests` runs on made-up files, damaged ones included. `reader <folder>` reads real characters kept outside the
@@ -116,3 +157,8 @@ models meet (0.02 mm at most in vanilla) and how well the race file takes one ra
 
 The race file is wrong for a Hyur man's models on Roegadyn and Hrothgar men (30 mm) and Lalafell (15 mm). The file's own
 numbers are off, not the reading. The game has models of their own for these races and doesn't need them.
+
+`shapetests` measures made-up bodies of known build, `shape <folder>` the real ones: one line a body with the sizes. It fails
+when a limb, a woman's breast or a cheek is missing, the torso has a hole, the waist isn't narrower than the hips (Lalafell
+aside), a cheek's front lies near the body's middle, left and right differ by over 3 mm on the game's own bodies, or a spot is
+off the mesh or faces in. A second folder has 11 more: body mods of other sizes, men, a coat, a skirt.
