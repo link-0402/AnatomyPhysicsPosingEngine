@@ -23,6 +23,8 @@ touches the game.
   the surface and the clearance. See [docs/reader.md](docs/reader.md).
 - **The game side** (`LinkIk.Game`): copies a drawn character for the body reader, follows its changes and gives its live
   pose. See [docs/reader.md](docs/reader.md#in-the-game).
+- **The posing solvers**, for an editor: a hand, foot, hips, head or any bone dragged or turned by hand on a still pose.
+  See [docs/posing.md](docs/posing.md).
 - **Fixtures.** A recording format (rig, mesh, weights once; bones and hand records per frame), its loader, an
   offline reference measure against the skinned mesh, and a bench that replays recordings.
 

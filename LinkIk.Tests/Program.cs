@@ -57,6 +57,8 @@ if (args.Contains("shapetests")) {
 
 if (args.Contains("partstests")) {
     PartsTests.Run(Check);
+if (args.Contains("posingtests")) {
+    PosingTests.Run(Check);
     Console.WriteLine(failed == 0 ? "all passed" : $"{failed} failed");
     return failed;
 }
@@ -312,6 +314,7 @@ ArmTests.Run(Check);
 ReaderTests.Run(Check);
 ShapeTests.Run(Check);
 PartsTests.Run(Check);
+PosingTests.Run(Check);
 FixtureTests.Run(Check);
 HumanBench.Run(Check);
 

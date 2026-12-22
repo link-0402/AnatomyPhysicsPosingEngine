@@ -16,4 +16,8 @@
     <ProjectReference Include="..\LinkIk\LinkIk.csproj" />
   </ItemGroup>
 
+  <ItemGroup>
+    <EmbeddedResource Include="Data\miqote-f-rig.json" LogicalName="miqote-f-rig.json" />
+  </ItemGroup>
+
 </Project>
