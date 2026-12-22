@@ -46,8 +46,9 @@ three times, ten seconds apart.
 isn't a person. A model file overwritten in place under the same name isn't noticed, and neither is a mod that changes
 only the race file: call `ReadAgain` for those, on Penumbra's redraw event for example.
 
-The pose is what the game holds at that moment. At the framework update and the UI draw that is the drawn one, with physics
-and Customize+. In a hook on the bone update Customize+ hasn't run yet: put its change on yourself there.
+The pose is what the game holds at that moment. At the framework update and the UI draw it has physics and Customize+ in
+it. In a hook on the bone update Customize+ hasn't run yet: put its change on yourself there. The picture is a frame late:
+what is drawn over it from the UI draw needs the bones of the UI draw before, with the camera of now.
 
 `CharacterCapture` has the parts for doing it otherwise: `Copy`, `Signature` and `Pose`. A copy takes a third of a
 millisecond, and a few when there are files Penumbra has to be asked about.
