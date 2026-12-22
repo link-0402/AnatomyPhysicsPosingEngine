@@ -146,7 +146,7 @@ game's men have no skin that goes with the breast bones, so they have no breasts
 
 Checked on 48 bodies against exact cuts and fits made another way: every spot on the skin within 3 mm, breasts within 1 to 3 mm
 in radius on most, a cheek's front within 5 mm of where a modded body goes furthest back. Instant Edit's physics fit gives the
-same breasts within 2 mm on modded bodies, larger ones on vanilla women (it counts vertices, and flat chest with them), and
+same breasts within 2 mm on modded bodies, larger ones on vanilla women (flat chest counts with them there), and
 butts 15 to 20 mm smaller that stand out behind the cheek: the best place lies outside the range it searches.
 
 ## Parts
