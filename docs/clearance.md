@@ -269,6 +269,8 @@ estimate of the winding number (`RestWinding`) sorts the spots, and the exact on
 - Each sample keeps how far the body reaches behind it, up to ten spacings.
 - Guard balls together hold about every spot deeper than 1.5 spacings. A spot belongs to the region
   of its nearest skin, and a ball reaches at most 1.5 spacings past its own region.
+- Every 16 guard balls in a row share a box, made in `Rebind`. Without it two thirds of a limb's query went into
+  balls far from it.
 
 A sweep is one pass over the samples near it, without steps along the axis, so tapering costs
 nothing extra. The distance to a sample is taken along its normal while the sample is within its

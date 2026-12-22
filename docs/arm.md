@@ -20,8 +20,8 @@ body that are this arm, and a `PointSurface` must be bound to the same ones. Pas
 how far the hand may turn off it, or leave it out for any turn that suits the arm.
 
 `Update` allocates nothing. A hand at rest costs about 18 body queries a frame, 66 at most in 99 of 100 frames: 0.2 to
-0.6 ms. One that slides 5 mm a frame needs more where its arm has to give way: about 90 queries in one frame of ten,
-about 240 in one of a hundred, 2 to 4 ms at most. A search takes about 14 calls of 60 queries and 1 ms each, 53 calls
+0.3 ms. One that slides 5 mm a frame needs more where its arm has to give way: about 90 queries in one frame of ten,
+about 240 in one of a hundred, 2 to 3 ms. A search takes about 14 calls of 60 queries and 1 ms each, 53 calls
 at most so far.
 
 The arm is read as it is this frame: bones scaled with all that hangs on them are longer, and the limbs tested with
