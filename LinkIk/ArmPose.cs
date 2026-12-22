@@ -196,22 +196,21 @@ public readonly partial struct ArmPose {
         for (int b = 0; b < model.Length; b++) {
             int carrier = rig.Carrier[b];
             if (carrier < 0) continue;
-            int finger = Array.IndexOf(rig.FingerBones, carrier);
-            if (finger < 0) {
-                model[b] *= moved[bone.IndexOf(carrier)];
-                continue;
-            }
-            // From the rest, turned at both joints as they were tested.
-            var knuckle = rig.Knuckles[finger] * along;
-            var (first, second) = rig.Bent(finger, Grip[finger]);
-            var rest = rig.InHand(b);
-            float size = frame.Fingers[finger].X / frame.Size;
-            rest.Translation = (rest.Translation - rig.Knuckles[finger]) * size;
-            if (rig.PastMiddle(b, finger)) {
-                var middle = (rig.Middles[finger] - rig.Knuckles[finger]) * size;
-                rest = rest * Matrix4x4.CreateTranslation(-middle) * Matrix4x4.CreateFromQuaternion(second) * Matrix4x4.CreateTranslation(middle);
-            }
-            model[b] = Scale(model[b]) * rest * Matrix4x4.CreateFromQuaternion(first) * Matrix4x4.CreateTranslation(knuckle) * hand;
+            int by = bone.IndexOf(carrier);
+            if (by >= 0) model[b] *= moved[by];
+        }
+        // The fingers from their rest, turned at both joints as they were tested.
+        Span<Matrix4x4> turned = stackalloc Matrix4x4[ArmRig.Fingers * 2];
+        for (int f = 0; f < ArmRig.Fingers; f++) {
+            var (first, second) = rig.Bent(f, Grip[f]);
+            var middle = (rig.Middles[f] - rig.Knuckles[f]) * (frame.Fingers[f].X / frame.Size);
+            turned[f * 2] = Matrix4x4.CreateFromQuaternion(first) * Matrix4x4.CreateTranslation(rig.Knuckles[f] * along) * hand;
+            turned[f * 2 + 1] = Matrix4x4.CreateTranslation(-middle) * Matrix4x4.CreateFromQuaternion(second) * Matrix4x4.CreateTranslation(middle) * turned[f * 2];
+        }
+        foreach (var (b, finger, past, inHand) in rig.FingerParts) {
+            var rest = inHand;
+            rest.Translation = (rest.Translation - rig.Knuckles[finger]) * (frame.Fingers[finger].X / frame.Size);
+            model[b] = Scale(model[b]) * rest * turned[finger * 2 + (past ? 1 : 0)];
         }
 
         static Matrix4x4 Scale(in Matrix4x4 m) => Matrix4x4.CreateScale(new Vector3(m.M11, m.M12, m.M13).Length(),

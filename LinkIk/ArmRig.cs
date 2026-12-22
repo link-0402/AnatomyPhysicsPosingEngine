@@ -48,6 +48,8 @@ public sealed partial class ArmRig {
     /// <summary>Per finger: its next bone, or -1, and how far that is at rest.</summary>
     readonly int[] next = new int[Fingers];
     readonly float[] fingerLength = new float[Fingers];
+    /// <summary>The fingers' bones: whose each is, whether it moves with the second joint, and its rest in the hand's frame without scale.</summary>
+    internal readonly (int Bone, int Finger, bool Past, Matrix4x4 InHand)[] FingerParts;
 
     public BodyData Body { get; }
     public bool Left { get; }
@@ -152,6 +154,8 @@ public sealed partial class ArmRig {
             ThumbTurn = ArmPose.Shortest(Vector3.Normalize(tip.B - at), flat);
             curlFirst[i] = Vector3.Normalize(Vector3.Cross(flat, PalmSide));
         }
+        FingerParts = [.. from b in Enumerable.Range(0, Carrier.Length) let finger = Array.IndexOf(FingerBones, Carrier[b])
+            where finger >= 0 select (b, finger, PastMiddle(b, finger), InHand(b))];
 
         int Find(string name, bool must = true) {
             for (int b = 0; b < body.Bones.Length; b++)
