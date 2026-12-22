@@ -45,4 +45,9 @@ The suite prints one `ok` / `FAIL` line per test and ends with `all passed` or `
 
 ## Status
 
-Under construction (started 2026-12-21). Nothing here is used by a plugin yet.
+Started 2026-12-21, used by three plugins since 2026-12-22:
+
+- **Slappy**: the rebuilt arm, on yourself and on somebody else, and spots measured on the body. Both are settings, off by default.
+- **Instant Pose**: all posing solvers, hands that settle on bodies, limbs kept out of them, places on the body.
+- **Instant Edit**: the same solvers for the timeline's layers, Fix clipping on yourself and one partner, the hair fit's chest and butt.
+
