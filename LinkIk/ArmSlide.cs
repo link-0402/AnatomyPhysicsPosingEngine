@@ -33,6 +33,9 @@ public sealed class ArmSlide {
     const float Off = .02f, OffFor = .15f; // metres and seconds the hand is off the asked spot before another arm is looked for
     const float Closing = .1f;       // metres a second it has to go toward it for that time not to count
     const int ScoutQueries = 100;    // a frame for that other arm
+    // Metres a resting hand is off the asked spot, its lift and the way there together, for another arm to be looked for, metres
+    // that one has to gain, and seconds it has to rest.
+    const float Short = .008f, Gains = .004f, RestFor = .3f;
     const int Rings = 5, Ways = 12;  // the skin round a spot that can't be held: rings a centimetre apart, up to 5 cm
     const float Ring = .01f;
     const int NearQueries = 400, NearMost = 40000; // for all of that a frame, and in all
@@ -61,7 +64,8 @@ public sealed class ArmSlide {
     bool scouting;
     float off, went;   // seconds it has been off the asked spot without going toward it, and how far it went that way last time
     Vector3 goalWas;   // body space: the asked spot last time
-    Mark declined, refusedAt; // where the scout found no arm, and no search at all
+    float rest;        // seconds since its last step
+    Mark declined, refusedAt, settled; // where the scout found no arm, no search at all, and nothing better for a resting hand
     // The skin round a spot that can't be held.
     int near, spent;   // the next place, none when negative; the queries so far
     Vector3 nearOf;    // body space: the spot they are round
@@ -102,8 +106,8 @@ public sealed class ArmSlide {
         shyFor = Shy / 2;
         trail = null;
         scout.Release();
-        off = 0;
-        asked = declined = Nowhere;
+        off = rest = 0;
+        asked = declined = settled = Nowhere;
     }
 
     /// <summary>
@@ -210,13 +214,27 @@ public sealed class ArmSlide {
         if (jumped) off = float.PositiveInfinity;
         else if (away < Off) off = 0;
         else if (scouting || went < Closing * seconds) off += seconds;
+        rest += seconds;
+        bool here = false;
+        (Vector3 At, Vector3 Outward)? place = null;
         if (off < OffFor || Settled(skin, ref declined, ask, goal, seconds)) {
-            if (scouting) scout.Release();
-            scouting = false;
-            return false;
+            // Nothing to look for there. But where it rests, or on the asked spot when that is near, another arm may hold it that lets
+            // the palm down or gets there.
+            float lift = Solver.Pose.Setting.Lift;
+            if (rest > RestFor && lift + (away < Off ? away : 0) > Short) {
+                var at = (away < Off ? Laid(skin, ask.Spot, ask.Outward) : null) ?? (Spot, Outward);
+                here = lift + Vector3.Distance(at.At, Spot) > Short
+                    && !Settled(skin, ref settled, ask with { Spot = at.At, Outward = at.Outward }, frame.ToBody(at.At), seconds);
+                place = at;
+            }
+            if (!here) {
+                if (scouting) scout.Release();
+                scouting = false;
+                return false;
+            }
         }
         scouting = true;
-        if (Laid(skin, ask.Spot, ask.Outward) is not { } there) {
+        if ((here ? place : Laid(skin, ask.Spot, ask.Outward)) is not { } there) {
             scouting = false; // no skin to lie on
             off = 0;
             return false;
@@ -224,6 +242,12 @@ public sealed class ArmSlide {
         var state = scout.Update(frame, ask with { Spot = there.At, Outward = there.Outward }, skin, own, seconds, ScoutQueries);
         Queries += scout.Queries;
         if (state == ArmState.Searching) return false;
+        if (here && !(state == ArmState.Held && scout.Pose.Setting.Lift < Solver.Pose.Setting.Lift + Vector3.Distance(there.At, Spot) - Gains)) {
+            scout.Release();
+            scouting = false;
+            settled = Marked(skin, ask with { Spot = there.At, Outward = there.Outward }, frame.ToBody(there.At));
+            return false;
+        }
         if (state != ArmState.Held) {
             scouting = false;
             off = 0;
@@ -233,7 +257,9 @@ public sealed class ArmSlide {
         Left = Solver.Pose;
         Switched = true;
         (Solver, scout) = (scout, Solver);
+        var was = declined;
         Rest();
+        if (here) declined = was;
         Stay(skin, there.At, there.Outward);
         return true;
     }
@@ -315,6 +341,7 @@ public sealed class ArmSlide {
             angle = Math.Abs((int)off);
             if (angle > 0) (side, sided) = (Math.Sign(off), 0);
             next = 0;
+            rest = 0;
             stopped = false;
             onward = true;
             return true;

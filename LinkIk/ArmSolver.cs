@@ -34,7 +34,8 @@ public sealed partial class ArmSolver {
     // While held the arm gives way below the reserve and goes toward comfort only down to this. Between the two it
     // stays, or it would go back and forth on a body that breathes. Likewise the hand, which comes down from the
     // second to the first.
-    const float Ease = .006f, HandEase = .003f, HandLoose = .005f, FingerEase = .002f;
+    const float Ease = .006f, HandEase = .003f, HandLoose = .005f, FingerEase = .002f, FingerLow = .0005f;
+    const float Hover = .003f, Worth = .002f, DownSpeed = .04f; // metres of lift worth a look, metres it has to gain, metres a second
     internal const int RepairMost = 200;  // body queries spent on keeping a hold before it lets go
     // Metres a limb may press into the body, the way flesh gives. The game's own idle arms go 15 to 34 mm in.
     internal const float HandPress = .005f, WristPress = .006f, ForePress = .006f, UpperPress = .01f;
@@ -77,6 +78,11 @@ public sealed partial class ArmSolver {
     Grip handGrip;
     float closing; // degrees a finger may close in this call
     int handTight; // the limb with the least room last time goes first
+    // Where a palm that hovers would lie if it were seated anew, whether that is worth going to, and in how many calls to look again.
+    // Only a hint, tested all the way there: a Try that is taken back leaves it.
+    ArmSetting lie;
+    bool sinking;
+    int lieIn;
 
     public ArmState State { get; private set; }
     /// <summary>The last pose, in the body space of the frame it was made for.</summary>
@@ -303,6 +309,8 @@ public sealed partial class ArmSolver {
         if (HandRoom(frame, seat, pose.Setting, body, own) < 0) return false;
         reaching = looked = 0;
         level = new(pose.Setting.Pitch, pose.Setting.Rock);
+        sinking = false;
+        lieIn = 0;
         searching = false;
         held = true;
         variant = wait = 0;
@@ -352,6 +360,7 @@ public sealed partial class ArmSolver {
         closing = FingerSpeed * seconds;
         Look(frame, seat, body, own);
         var s = setting with { Turn = Math.Clamp(setting.Turn, -most, most) };
+        if (Down(frame, seat, s, body, own, before, seconds)) return ArmState.Held;
         // The next step toward comfort goes first: when it is allowed, the arm it would leave needs no test.
         if (wait > 0) wait--;
         else {
@@ -381,6 +390,32 @@ public sealed partial class ArmSolver {
         if (room < 0 && !Repair(frame, seat, most, body, own, before, ref s, ref pose, ref room)) return ArmState.Lost;
         Accept(pose, room);
         return ArmState.Held;
+    }
+
+    // A palm that hovers. On its way over the skin it is lifted where it has to be, the fingers close under it, and by itself it
+    // would not come down any more: one edge of it, a finger or a joint is always in the way of the next small step. So it goes to
+    // where it would lie if it were seated anew, lift and tips together, with the fingers opening as they have to. The arm need not
+    // become more comfortable by it, only stay well inside what it may be.
+    bool Down(in ArmFrame frame, in Seat seat, in ArmSetting s, IBodyClearance body, ReadOnlySpan<Part> own, in ArmPose before, float seconds) {
+        if (s.Lift < Hover) return sinking = false;
+        if (--lieIn <= 0) {
+            lieIn = LookEvery;
+            sinking = SeatHand(frame, seat, s with { Lift = 0, Pitch = level.X, Rock = level.Y }, body, own, out lie) && lie.Lift < s.Lift - Worth;
+        }
+        float left = s.Lift - lie.Lift, tip = MathF.Max(MathF.Abs(s.Pitch - lie.Pitch), MathF.Abs(s.Rock - lie.Rock));
+        if (!sinking || left < 1e-4f) return sinking = false;
+        float by = MathF.Min(1, MathF.Min(DownSpeed * seconds / left, TiltSpeed * seconds / MathF.Max(tip, 1e-3f)));
+        var step = s with { Lift = s.Lift - left * by, Pitch = s.Pitch + (lie.Pitch - s.Pitch) * by, Rock = s.Rock + (lie.Rock - s.Rock) * by };
+        var pose = ArmPose.Build(rig, frame, seat, step);
+        float need = MathF.Min(Reserve, armRoom + 2e-4f), share = ArmLimits.Keep(pose.Angles).Most;
+        if (Near(before, pose) && (share < .95f || share < ArmLimits.Keep(Pose.Angles).Most)) {
+            float room = Judge(frame, seat, pose, body, own, need, MathF.Min(HandEase, palmRoom));
+            if (room >= need && handFingers >= MathF.Min(FingerLow, fingerRoom)) {
+                Accept(pose, room);
+                return true;
+            }
+        }
+        return sinking = false;
     }
 
     // All choices together, the hand's turn alone, the elbow alone, and with little room left the elbow either way.

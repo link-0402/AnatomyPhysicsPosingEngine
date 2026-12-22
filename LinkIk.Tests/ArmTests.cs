@@ -404,21 +404,25 @@ static class ArmTests
         // Round the side to the middle of the back, where no arm gets, a while there, and back again.
         var slide = new ArmSlide(s.Rig);
         var start = Take(slide, Round(.3f));
+        for (int i = 0; i < 60; i++) slide.Update(s.Frame, Round(.3f), s.Points, s.Own, 1 / 60f);
+        float lift = slide.Solver.Pose.Setting.Lift;
         int lost = 0;
         float deep = 1, off = 0, stood = 0, moved = 0;
-        for (int i = 0; i < 420 && start == ArmState.Held; i++)
+        for (int i = 0; i < 480 && start == ArmState.Held; i++)
         {
-            float t = .3f + (i < 150 ? i : i < 210 ? 150 : Math.Max(0, 360 - i)) * .019f;
+            float t = .3f + (i < 150 ? i : i < 270 ? 150 : Math.Max(0, 420 - i)) * .019f;
             var before = slide.Spot;
             if (slide.Update(s.Frame, Round(t), s.Points, s.Own, 1 / 60f) != ArmState.Held) lost++;
             if (i % 5 == 0) deep = MathF.Min(deep, s.Limbs(slide.Solver.Pose).Min(l => s.Mesh.Query(l.Sweep, s.Own, l.Press) is var c && c.Quality == Quality.ProvenClear ? c.Gap + l.Press : -1));
-            if (i == 209) stood = Vector3.Distance(slide.Spot, Round(t).Spot);
-            if (i is >= 180 and < 210) moved += Vector3.Distance(before, slide.Spot);
+            if (i == 269) stood = Vector3.Distance(slide.Spot, Round(t).Spot);
+            if (i is >= 240 and < 270) moved += Vector3.Distance(before, slide.Spot);
             off = Vector3.Distance(slide.Spot, Round(t).Spot);
         }
-        check($"{s} dragged to the back: stays on the skin at the edge, clear of the body, and never lets go", start == ArmState.Held && lost == 0 && deep >= 0 && stood > .03f && moved < .001f,
+        check($"{s} dragged to the back: stays on the skin at the edge, clear of the body, and never lets go", start == ArmState.Held && lost == 0 && deep >= 0 && stood > .02f && moved < .001f,
             $"{start}, lost {lost}, {deep * 1000:F1} mm, stands {stood * 100:F1} cm off, moves {moved * 1000:F1} mm there");
         check($"{s} comes back with the mouse", off < .004f, $"off by {off * 1000:F1} mm");
+        float after = slide.Solver.Pose.Setting.Lift;
+        check($"{s} lies as low as before when it is back", after < lift + .003f, $"palm {after * 1000:F1} mm up, {lift * 1000:F1} before");
 
         // The first spot on that way that no arm can hold: the hand goes beside it. The middle of the back stays refused.
         float edge = .3f;

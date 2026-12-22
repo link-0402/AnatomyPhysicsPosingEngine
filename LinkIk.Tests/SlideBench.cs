@@ -34,7 +34,7 @@ static class SlideBench
     struct Line
     {
         public int Frames, Lost, Bad, Zigzag, Restless, Over;
-        public float Elbow, Wrist, End, EndBefore, Back, Rest;
+        public float Elbow, Wrist, End, EndBefore, Back, Rest, LiftBefore, LiftEnd, LiftFresh, LiftBack;
         public string Worst;
     }
 
@@ -97,9 +97,10 @@ static class SlideBench
             while (state == ArmState.Searching);
             for (int i = 0; i < 60; i++) slide.Update(s.Frame, start, s.Points, s.Own, Tick);
             var last = slide.Solver.Pose;
+            line.LiftBefore = last.Setting.Lift;
             List<Vector3> held = [];
             List<float> asks = [], moves = [];
-            int n = path.Length, rest = 60;
+            int n = path.Length, rest = 90;
             for (int i = 0; i < 2 * (n + rest); i++)
             {
                 var ask = i < n ? path[i] : i < n + rest ? path[^1] : i < 2 * n + rest ? path[2 * n + rest - 1 - i] : start;
@@ -146,7 +147,20 @@ static class SlideBench
                     }
                 }
                 held.Add(slide.Spot);
-                if (i == n + rest - 1) line.End = Beside(slide, ask);
+                if (i == n + rest - 1)
+                {
+                    line.End = Beside(slide, ask);
+                    line.LiftEnd = pose.Setting.Lift;
+                    // What a new arm at this very spot would do.
+                    var (fresh, there) = ArmBench.Find(s, ask with { Spot = slide.Spot, Outward = slide.Outward }) is var f && f.State == ArmState.Held ? (f.Solver, true) : (null!, false);
+                    if (there)
+                    {
+                        for (int j = 0; j < 60; j++) fresh.Update(s.Frame, ask with { Spot = slide.Spot, Outward = slide.Outward }, s.Points, s.Own, Tick);
+                        line.LiftFresh = fresh.Pose.Setting.Lift;
+                    }
+                    else line.LiftFresh = float.NaN;
+                }
+                line.LiftBack = pose.Setting.Lift;
                 line.Back = Beside(slide, ask);
             }
             line.Zigzag = Reversals(held);
@@ -161,12 +175,15 @@ static class SlideBench
         int back = lines.Count(l => l.Back < .02f), restless = lines.Count(l => l.Restless > 0), zigzag = lines.Count(l => l.Zigzag > 1);
         int whole = lines.Count(l => l.End < .002f), before = lines.Count(l => l.EndBefore < .002f);
         int nearer = lines.Count(l => l.End < l.EndBefore - .005f), further = lines.Count(l => l.End > l.EndBefore + .005f);
-        bool ok = lost == 0 && bad == 0 && back >= lines.Length * .9f && restless <= lines.Length * .05f && zigzag <= lines.Length * .05f && further <= nearer;
+        bool ok = lost == 0 && bad == 0 && back >= lines.Length * .9f && restless <= lines.Length * .05f && zigzag <= lines.Length * .05f && further <= nearer
+            && ArmBench.Pick(lines.Select(l => l.LiftBack), .75f) < ArmBench.Pick(lines.Select(l => l.LiftBefore), .75f) + .005f;
         Console.WriteLine($"  {(ok ? "ok  " : "FAIL")} {lines.Length} drags of up to {steps * .5f:F0} cm and back, {frames} frames: let go {lost}, limbs in the body {bad}; at the far end {whole} there (solver alone {before}), " +
             $"nearer than it alone {nearer}, further off {further}, off by p50 {ArmBench.Pick(lines.Select(l => l.End * 100), .5f):F1} p90 {ArmBench.Pick(lines.Select(l => l.End * 100), .9f):F1} cm (alone {ArmBench.Pick(lines.Select(l => l.EndBefore * 100), .5f):F1}, {ArmBench.Pick(lines.Select(l => l.EndBefore * 100), .9f):F1}); " +
             $"back at the start {back}; to and fro {zigzag}, restless {restless}; over to another arm {lines.Sum(l => l.Over)} times in {lines.Count(l => l.Over > 0)}");
         Console.WriteLine($"       elbow p50 {ArmBench.Pick(elbows, .5f):F1} p99 {ArmBench.Pick(elbows, .99f):F1} max {ArmBench.Pick(elbows, 1):F1} mm a frame, wrist at most {lines.Max(l => l.Wrist) * 1000:F1}; " +
             $"queries p50 {ArmBench.Pick(queries, .5f):F0} p90 {ArmBench.Pick(queries, .9f):F0} p99 {ArmBench.Pick(queries, .99f):F0} max {ArmBench.Pick(queries, 1):F0}; {lines.MaxBy(l => l.Elbow).Worst}");
+        string Lifts(Func<Line, float> of) => string.Join(" ", new[] { .5f, .75f, .9f, 1 }.Select(p => (ArmBench.Pick(lines.Select(of).Where(float.IsFinite), p) * 1000).ToString("F0")));
+        Console.WriteLine($"       palm above the skin, p50 p75 p90 max mm: before {Lifts(l => l.LiftBefore)}, far end {Lifts(l => l.LiftEnd)} (a new arm there {Lifts(l => l.LiftFresh)}), back {Lifts(l => l.LiftBack)}");
         foreach (var l in lines.Where(l => l.Restless > 0 || l.Zigzag > 3).Take(8)) Console.WriteLine($"       to and fro {l.Zigzag}, restless {l.Restless}, far end off by {l.End * 100:F1}, back off by {l.Back * 100:F1} cm");
         foreach (var l in lines.Where(l => l.Back >= .02f).Take(6)) Console.WriteLine($"       not back by {l.Back * 100:F1} cm, far end off by {l.End * 100:F1}");
         return ok;

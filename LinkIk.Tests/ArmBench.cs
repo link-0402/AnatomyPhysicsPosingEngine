@@ -35,20 +35,22 @@ static class ArmBench
 
         /// <summary>The least gap along a limb, every 5 mm. A distance changes no faster than the point moves, so what
         /// a gap above the press rules out is skipped: a result above it may miss a smaller one that is still above.</summary>
-        public float Gap(in Sweep s, float press)
+        /// <param name="sure">Only what is inside for certain: at an open edge, as in the mouth of a cuff, the winding number passes
+        /// through a half and tells no side.</param>
+        public float Gap(in Sweep s, float press, bool sure = false)
         {
             float length = Vector3.Distance(s.A, s.B), taper = 1 + MathF.Abs(s.RadiusA - s.RadiusB) / MathF.Max(length, 1e-4f), least = float.PositiveInfinity;
             for (float x = 0; ;)
             {
                 float t = length > 0 ? x / length : 0;
-                float gap = Signed(Vector3.Lerp(s.A, s.B, t)) - float.Lerp(s.RadiusA, s.RadiusB, t);
+                float gap = Signed(Vector3.Lerp(s.A, s.B, t), sure ? .6f : .5f) - float.Lerp(s.RadiusA, s.RadiusB, t);
                 least = MathF.Min(least, gap);
                 if (x >= length) return least;
                 x = MathF.Min(length, x + MathF.Max(.005f, (gap + press) / taper));
             }
         }
 
-        public float Signed(Vector3 p)
+        public float Signed(Vector3 p, float full = .5f)
         {
             double wind = 0;
             float near = float.PositiveInfinity;
@@ -60,7 +62,7 @@ static class ArmBench
                 float reach = MathF.Max(Vector3.Distance(fa, fb), Vector3.Distance(fa, fc));
                 if (la - reach < near) near = MathF.Min(near, Distance(a, b, c));
             }
-            return wind > Math.PI ? -near : near;
+            return wind > Math.Tau * full ? -near : near;
         }
 
         // From the origin to a triangle.
@@ -442,6 +444,11 @@ static class ArmBench
             {
                 float past = s.Truth.Gap(sweep, press) + press;
                 if (past >= 0) continue;
+                if (past < -.001f && s.Truth.Gap(sweep, press, true) + press is >= 0 and var other)
+                {
+                    Console.WriteLine($"       at an open edge a limb is {-past * 1000:F1} mm in or has {other * 1000:F1} mm of room, whichever side it is on");
+                    continue;
+                }
                 lock (poses)
                 {
                     inside++;

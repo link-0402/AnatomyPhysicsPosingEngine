@@ -19,9 +19,9 @@ the skin, `outward` the way the skin faces there, taken over about a palm's widt
 body that are this arm, and a `PointSurface` must be bound to the same ones. Pass a direction for the fingers and
 how far the hand may turn off it, or leave it out for any turn that suits the arm.
 
-`Update` allocates nothing. A hand at rest costs about 18 body queries a frame, 47 at most in 99 of 100 frames: 0.2 to
-0.4 ms. One that slides 5 mm a frame needs more where its arm has to give way: about 80 queries in one frame of ten,
-about 220 in one of a hundred, 2 to 4 ms at most. A search takes about 14 calls of 60 queries and 1 ms each, 53 calls
+`Update` allocates nothing. A hand at rest costs about 18 body queries a frame, 66 at most in 99 of 100 frames: 0.2 to
+0.6 ms. One that slides 5 mm a frame needs more where its arm has to give way: about 90 queries in one frame of ten,
+about 240 in one of a hundred, 2 to 4 ms at most. A search takes about 14 calls of 60 queries and 1 ms each, 53 calls
 at most so far.
 
 The arm is read as it is this frame: bones scaled with all that hangs on them are longer, and the limbs tested with
@@ -63,6 +63,9 @@ tested is what is written.
   beside it, for about 200 queries.
 - **Dead bands.** The arm gives way with less than 3 mm to spare and goes back toward comfort only down to 6 mm. The
   hand comes down from 5 mm to 3 mm. With one threshold for both ways the arm went back and forth on a breathing body.
+- **A palm lifted 3 mm or more** is seated anew every 8 frames, and when it would lie 2 mm lower that way, it goes there at 4 cm a
+  second, lift and tips together, while the fingers open. In small steps of one kind it stays up: an edge of it or a finger is always
+  in the way. Before, a hand that had slid over the body hovered up to 2 cm above it.
 
 Comfort only chooses among arms that pass. It is the distance from where the game's own clips have the elbow and
 the collarbone for that place of the wrist, a straight wrist, and the hand turned as meant.
@@ -132,6 +135,8 @@ smoothed over 8 mm for the place and 20 mm for the way it faces, clothes include
 - **To another arm.** When it is 2 cm off and gets no nearer, or the asked spot jumps by 12 cm, a second solver looks for an arm at
   the asked spot. Once there is one the hand has it: `Switched` is true for that call, and `Left` is the arm it had. The caller goes
   from one to the other with an `ArmWay` whose animated pose is the old arm, written.
+- **At rest** for 0.3 s with the palm lifted or the hand a little beside the asked spot, 8 mm or more together, it looks for an arm
+  that gains at least 4 mm, on the asked spot or where it is. That is a change to another arm like any other.
 - **A first spot no arm can hold** is given up for the nearest one round it that can be, up to 5 cm away over the skin. Those the
   joints rule out are skipped. It takes 25 to 60 frames at the median, 150 at most, and then it is Refused.
   A refused spot is looked at again when it moves over the skin, and after a second when the body has moved it by 2 cm. It stays
@@ -196,8 +201,9 @@ On the recording (both arms) and 16 bodies:
 - No limb of 2,989 arms goes into the mesh further than allowed.
 - A solver alone lets go at one step in 25 when its spot slides. In a fifth of those cases an arm was within a step and was not found.
 - An `ArmSlide` never let go: not in 800 drags, nor in 224 hands on the moving body. No limb was in the body in any frame. At
-  the far end 393 are nearer to the asked spot than a solver alone and 108 further off, most of those on plate, bodysuits and
-  other uneven clothes. 788 of 800 are back at the start.
+  the far end 428 are nearer to the asked spot than a solver alone and 96 further off, most of those on plate, bodysuits and
+  other uneven clothes. 793 of 800 are back at the start, the palm
+  lifted by 3 mm at the median before the drag and 5 mm after it, 13 mm at the worst tenth both times.
 - Of 2,222 clicks 800 are held, against 566 of the asked spots themselves.
 - Fingers in reach of the body lie 0 to 0.5 mm off the mesh at the median and 1 to 4 mm at the worst tenth. The deepest place of a
   hand is 5.7 mm in, 3 mm for most bodies. Three of 16 bodies miss the bench's bounds (4 mm at the worst tenth, 5 mm deep) by up to 0.5 mm.
