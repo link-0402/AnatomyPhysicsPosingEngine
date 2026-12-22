@@ -26,7 +26,9 @@ public sealed class ArmSlide {
     const float Angle = 15;          // degrees between two ways that are tried
     const int Angles = 5;            // so many of them to a side
     const int TryQueries = 60;       // body queries an arm may look for room with on a step to the side
-    const int FrameQueries = 260;    // and all tries of a frame
+    const int FrameQueries = 120;    // and all tries of a frame, one after the other: what is left of them goes on in the next
+    const int LeastQueries = 30;     // with fewer left a try isn't begun: it would only be cut off
+    const int LookQueries = 30;      // for a short look at a spot
     const int YieldQueries = 2000;   // for a hold that is about to be lost, which is rare
     const float Ledge = .008f;       // metres a step may go over the edge of a cuff or a plate
     const float Jump = .12f;         // metres the asked spot jumps in a frame to be a new one
@@ -287,8 +289,9 @@ public sealed class ArmSlide {
         if (Since(skin, asked, ask, goal) > Elsewhere) {
             asked = Marked(skin, ask, goal);
             nearest = float.PositiveInfinity;
+            // The round of ways it is in goes on: a mouse that moves on every frame would keep it at the first few.
+            if (stopped) next = 0;
             stopped = false;
-            next = 0;
             (shy, shyFor) = (0, Shy / 2);
         }
         if (stopped) {
@@ -325,7 +328,7 @@ public sealed class ArmSlide {
         to /= flat;
         length = MathF.Min(length, flat);
         for (; next < 2 * Angles + 1; next++) {
-            if (Queries >= FrameQueries) return false; // on with it next frame
+            if (Queries > FrameQueries - LeastQueries) return false; // on with it next frame
             float off = Angled(next);
             if (float.IsNaN(off)) continue;
             var along = Vector3.Transform(to, Quaternion.CreateFromAxisAngle(Outward, off * Angle * ArmRig.Degree));
@@ -335,7 +338,7 @@ public sealed class ArmSlide {
             float gone = Vector3.Distance(there.At, Spot);
             // Not over a wide gap or round a corner, and always nearer: it can't go round in circles.
             if (gone > reach + Ledge || Vector3.Dot(there.Outward, Outward) < .7f || !(Vector3.Distance(ask.Spot, there.At) < nearest - Gain * reach / StepMost)) continue;
-            if (!Try(frame, ask, skin, own, there.At, there.Outward, seconds, off == 0 ? ArmSolver.RepairMost : TryQueries)) continue;
+            if (!Try(frame, ask, skin, own, there.At, there.Outward, seconds, Math.Min(off == 0 ? ArmSolver.RepairMost : TryQueries, FrameQueries - Queries))) continue;
             if (trail is not { } last || skin.Where(last.Anchor) is not { } was || Vector3.Distance(was.At, there.At) > 2 * StepMost) trail = before;
             went += Vector3.Dot(there.At - Spot, to);
             Stay(skin, there.At, there.Outward);
@@ -377,16 +380,17 @@ public sealed class ArmSlide {
         from -= Outward * Vector3.Dot(from, Outward);
         if (from.LengthSquared() < 1e-8f) return false;
         from = Vector3.Normalize(from);
-        for (int ring = 1; ring <= 2; ring++)
-            for (int i = 0; i < 8; i++) {
-                if (Queries >= YieldQueries) return false;
-                var along = Vector3.Transform(from, Quaternion.CreateFromAxisAngle(Outward, (i + 1) / 2 * (i % 2 == 1 ? 45 : -45) * ArmRig.Degree));
-                if (Laid(skin, Spot + along * (ring * StepMost), Outward) is not { } there || Vector3.Distance(there.At, Spot) > ring * StepMost * 1.6f) continue;
-                if (!Try(frame, ask, skin, own, there.At, there.Outward, seconds, ArmSolver.RepairMost)) continue;
-                Stay(skin, there.At, there.Outward);
-                Shun(skin, ask, goal);
-                return true;
-            }
+        // A short look at each of them first: mostly one of them holds almost as it is.
+        for (int n = 0; n < 32; n++) {
+            if (Queries >= YieldQueries) return false;
+            int i = n % 8, ring = n / 8 % 2 + 1;
+            var along = Vector3.Transform(from, Quaternion.CreateFromAxisAngle(Outward, (i + 1) / 2 * (i % 2 == 1 ? 45 : -45) * ArmRig.Degree));
+            if (Laid(skin, Spot + along * (ring * StepMost), Outward) is not { } there || Vector3.Distance(there.At, Spot) > ring * StepMost * 1.6f) continue;
+            if (!Try(frame, ask, skin, own, there.At, there.Outward, seconds, n < 16 ? LookQueries : ArmSolver.RepairMost)) continue;
+            Stay(skin, there.At, there.Outward);
+            Shun(skin, ask, goal);
+            return true;
+        }
         return false;
     }
 

@@ -129,10 +129,13 @@ anywhere on the skin, and keeps the spot it really holds (`Spot`). It needs a `P
 smoothed over 8 mm for the place and 20 mm for the way it faces, clothes included.
 
 - **A step** is at most 5 mm, two a frame, 80 cm a second. One that no arm can make is taken back as if it had never been tried.
+  A frame spends 120 queries on steps, and the ways left over are tried in the next one. A drag to the edges and back costs about 35
+  queries at the median, 200 in one frame of a hundred, 360 at most.
 - **At an edge** it tries ways up to 75 degrees off, the more off the slower, always nearer to the asked spot, and keeps to the
   side it chose. With none it stands still (`AtEdge`) until the asked spot moves over the skin.
-- **When the body comes in**, it goes back to where it stood a little earlier, else to any spot within 1 cm, and keeps from that
-  edge for 2 seconds, twice as long each time the body pushes it off there again. Only when all of that fails is it Lost.
+- **When the body comes in**, it goes back to where it stood a little earlier, else to any spot within 1 cm, with a short look at each before a long one, and keeps from that
+  edge for 2 seconds, twice as long each time the body pushes it off there again. Only when all of that fails is it Lost. Most of
+  the time that takes 30 queries, one time in a hundred more than 500, and about 2,000 in the frame a hand is lost.
 - **To another arm.** When it is 2 cm off and gets no nearer, or the asked spot jumps by 12 cm, a second solver looks for an arm at
   the asked spot. Once there is one the hand has it: `Switched` is true for that call, and `Left` is the arm it had. The caller goes
   from one to the other with an `ArmWay` whose animated pose is the old arm, written.

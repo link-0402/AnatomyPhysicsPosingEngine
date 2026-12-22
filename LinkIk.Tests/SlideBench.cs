@@ -100,7 +100,7 @@ static class SlideBench
             line.LiftBefore = last.Setting.Lift;
             List<Vector3> held = [];
             List<float> asks = [], moves = [];
-            int n = path.Length, rest = 90;
+            int n = path.Length, rest = 180; // long enough to get there from where the mouse left it: up to 2 s round an edge
             for (int i = 0; i < 2 * (n + rest); i++)
             {
                 var ask = i < n ? path[i] : i < n + rest ? path[^1] : i < 2 * n + rest ? path[2 * n + rest - 1 - i] : start;

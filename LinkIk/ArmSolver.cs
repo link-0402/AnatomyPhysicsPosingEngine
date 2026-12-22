@@ -491,7 +491,7 @@ public sealed partial class ArmSolver {
     bool Repair(in ArmFrame frame, in Seat seat, float most, IBodyClearance body, ReadOnlySpan<Part> own, in ArmPose before,
         ref ArmSetting s, ref ArmPose pose, ref float room) {
         int stop = Queries + repairs, count = 0;
-        if (Lies(frame, seat, s, body, own, out var hand)) {
+        if (Lies(frame, seat, s, body, own, stop, out var hand)) {
             float at = Beside(frame, seat, hand, body, own, before, out var there);
             if (Climb(frame, seat, body, own, before, hand, there, at, stop, ref s, ref pose, ref room)) return true;
         }
@@ -506,7 +506,7 @@ public sealed partial class ArmSolver {
         }
         Array.Sort(seatRoom, seats, 0, count);
         for (int i = 0; i < count && Queries < stop; i++) {
-            if (!Lies(frame, seat, seats[i], body, own, out hand)) continue;
+            if (!Lies(frame, seat, seats[i], body, own, stop, out hand)) continue;
             float at = Beside(frame, seat, hand, body, own, before, out var there);
             if (Climb(frame, seat, body, own, before, hand, there, at, stop, ref s, ref pose, ref room)) return true;
         }
@@ -514,7 +514,7 @@ public sealed partial class ArmSolver {
     }
 
     // The hand does not depend on the arm. Where it does not lie on the skin it is seated anew.
-    bool Lies(in ArmFrame frame, in Seat seat, in ArmSetting s, IBodyClearance body, ReadOnlySpan<Part> own, out ArmSetting hand) {
+    bool Lies(in ArmFrame frame, in Seat seat, in ArmSetting s, IBodyClearance body, ReadOnlySpan<Part> own, int stop, out ArmSetting hand) {
         hand = s;
         if (HandRoom(frame, seat, s, body, own) >= 0) return true;
         // Under a chin or between the legs there is skin above it too: then it is down that it has to go.
@@ -523,7 +523,7 @@ public sealed partial class ArmSolver {
             hand = s with { Lift = MathF.Max(s.Lift - down, 0) };
             if (HandRoom(frame, seat, hand, body, own) >= 0) return true;
         }
-        return SeatHand(frame, seat, s, body, own, out hand, true);
+        return SeatHand(frame, seat, s, body, own, out hand, true, stop);
     }
 
     // The arm's room, in metres. Further than a step from the last pose or past a joint's limit: by how much, as less
@@ -592,11 +592,11 @@ public sealed partial class ArmSolver {
     }
 
     // Tip and lift the palm until it lies on the skin instead of in it, with fingers that can bend back far enough.
-    // While held only by what is missing, and as tipped as it is: the hand follows the skin and does not hop.
-    bool SeatHand(in ArmFrame frame, in Seat seat, ArmSetting s, IBodyClearance body, ReadOnlySpan<Part> own, out ArmSetting seated, bool gently = false) {
+    // While held only by what is missing, and as tipped as it is: the hand follows the skin and does not hop. Given up at so many queries.
+    bool SeatHand(in ArmFrame frame, in Seat seat, ArmSetting s, IBodyClearance body, ReadOnlySpan<Part> own, out ArmSetting seated, bool gently = false, int stop = int.MaxValue) {
         float least = gently ? .0005f : .002f, spare = gently ? .0005f : .001f, forFingers = gently ? .002f : .005f;
         seated = s;
-        for (int round = 0, tips = gently ? 0 : 2; round < 8; round++) {
+        for (int round = 0, tips = gently ? 0 : 2; round < 8 && Queries < stop; round++) {
             var hand = ArmPose.HandTurn(rig, seat, s);
             var wrist = ArmPose.WristOf(rig, frame, seat, s, hand);
             float room = float.PositiveInfinity;
