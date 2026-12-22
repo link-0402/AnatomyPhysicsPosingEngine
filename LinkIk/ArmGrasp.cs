@@ -134,8 +134,9 @@ public readonly record struct GraspSetting(float Around, float Knuckle, float Sw
 /// A grasp in the numbers another machine needs to make it again from its own measure of the tube or the opening, without a search
 /// and without a mesh. The place along the tube or the depth comes from the stroke there. Hold: the hand's point that lies on the
 /// tube's skin or at the depth, in the hand's frame, as the mesh puts it; Turn: how the hand lies in the frame of what it holds.
+/// Along: the place along the tube the grip was told for, so that the fingers can follow its girth elsewhere; NaN: they stay as told.
 /// </summary>
-public readonly record struct GraspTold(GraspSetting Setting, int Inserted, Grip Grip, Quaternion Turn, Vector3 Hold);
+public readonly record struct GraspTold(GraspSetting Setting, int Inserted, Grip Grip, Quaternion Turn, Vector3 Hold, float Along = float.NaN);
 
 /// <summary>
 /// A hand that holds by the shape of what it holds, not by lying on skin: round a tube (a shaft), or with fingers into an opening. The
@@ -253,7 +254,7 @@ public sealed class ArmGrasp {
     }
 
     /// <summary>The held grasp, for another machine.</summary>
-    public GraspTold Tell() => new(setting, kind == Kind.Finger ? inserted : 0, Pose.Grip, holdAt.Turn, holdAt.Point);
+    public GraspTold Tell() => new(setting, kind == Kind.Finger ? inserted : 0, Pose.Grip, holdAt.Turn, holdAt.Point, kind == Kind.Tube ? Along : float.NaN);
 
     void Leave(ReadOnlySpan<Part> own, ReadOnlySpan<Part> more) {
         if (leave.Length < own.Length + more.Length) leave = new Part[own.Length + more.Length];
@@ -768,12 +769,27 @@ public sealed class ArmGrasp {
 
     /// <summary>
     /// A grasp round a tube that was told, on this body and this tube, at the share the stroke has here: nothing but bones needed.
-    /// The palm touches where it was told to and the fingers bend as told, so a rig without the mesh makes the same hand.
+    /// The palm touches where it was told to, so a rig without the mesh makes the same hand. The fingers bend as told, and away from
+    /// where they were told for (<see cref="GraspTold.Along"/>) they close or open by as much as this rig wraps them differently
+    /// here than there: its own guess of how thick a finger is cancels out, the tube's girth does not.
     /// </summary>
     public static ArmPose Build(ArmRig rig, in ArmFrame frame, GraspTube tube, float share, in GraspTold told) {
         var grip = told.Grip;
+        var placed = new Placed(told.Turn, told.Hold);
         if (!frame.IsValid || tube.Count < 2 || !Finite(told) ||
-            !TubeHand(rig, frame, tube, share, false, told.Setting, new(told.Turn, told.Hold), out var wrist, out var hand, ref grip, out _, false)) return default;
+            !TubeHand(rig, frame, tube, share, false, told.Setting, placed, out var wrist, out var hand, ref grip, out _, false)) return default;
+        if (float.IsFinite(told.Along) && MathF.Abs(told.Along - share) > 1e-4f) {
+            Grip here = default, there = default;
+            Wrap(rig, frame, tube, wrist, hand, ref here);
+            if (TubeHand(rig, frame, tube, told.Along, false, told.Setting, placed, out var thenWrist, out var thenHand, ref there, out _, false)) {
+                Wrap(rig, frame, tube, thenWrist, thenHand, ref there);
+                for (int f = 0; f < ArmRig.Fingers; f++) {
+                    bool thumb = f == ArmRig.Fingers - 1;
+                    var moved = grip[f] + here[f] - there[f];
+                    grip[f] = new(Math.Clamp(moved.X, -OpenMost, thumb ? ThumbFirst : FirstMost), Math.Clamp(moved.Y, 0, thumb ? ThumbSecond : SecondMost));
+                }
+            }
+        }
         var s = told.Setting;
         return ArmPose.Build(rig, frame, wrist, hand, new(0, s.Swing, s.Raise, s.Forward)).With(grip);
     }

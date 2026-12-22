@@ -259,7 +259,9 @@ if (grasp.State == ArmState.Held) grasp.Pose.Write(rig, frame, model, modelToWor
 
 `grasp.Tell()` gives the choices, the fingers and how the hand lies on what it holds. `ArmGrasp.Build(rig, frame, tube, share, told)`
 (or with the opening and depth) makes the same hand on a rig of bones alone, to a thousandth of a millimetre, at whatever
-place the stroke has there.
+place the stroke has there. Round a tube the told fingers follow its girth from where they were told for (`Along`): they
+close or open by as much as that rig wraps them differently there, so its own guess of a finger's thickness cancels out.
+Along a stroke they stay within 0.03 degrees of the sender's own, where unchanged they were 2 to 5 off.
 
 On the made-up body a stroke of 11 cm twice a second holds every frame, at 0.18 ms a frame with the CPU fully busy, allocating
 nothing; so does a tube swaying 2 mm, held or waiting. A search takes 1 to 6 calls. A refused grasp is looked for again after a

@@ -161,6 +161,28 @@ static partial class ArmTests
         for (int f = 0; f < ArmRig.Fingers; f++) fingers = MathF.Max(fingers, Vector2.Distance(made.Grip[f], grasp.Pose.Grip[f]));
         check($"{s} {what}: told, the same from bones alone", wrist < 1e-4f && fingers < 1, $"wrist {wrist * 1000:F3} mm, fingers {fingers:F2} degrees");
 
+        // Told at one place, made where the stroke has gone since: the fingers follow the tube's girth there.
+        foreach (float to in new[] { .65f, .3f })
+        {
+            for (int i = 0; i < 30; i++) grasp.Tube(s.Frame, tube, to, toTip, s.Points, s.Own, default, 1 / 60f);
+            var mine = grasp.Pose;
+            var follows = ArmGrasp.Build(bare, frame, tube, grasp.Along, told);
+            var stays = ArmGrasp.Build(bare, frame, tube, grasp.Along, told with { Along = float.NaN });
+            float off = 0, offStaying = 0, deep = 0, far = 0;
+            for (int f = 0; f < ArmRig.Fingers; f++)
+            {
+                off = MathF.Max(off, Vector2.Distance(follows.Grip[f], mine.Grip[f]));
+                offStaying = MathF.Max(offStaying, Vector2.Distance(stays.Grip[f], mine.Grip[f]));
+                // On the mesh's own fingers, as the other screen draws them.
+                float gap = MathF.Min(tube.Gap(ArmPose.FingerSweep(s.Rig, s.Frame, f, 0, follows.Grip[f], follows.WristAt, follows.Hand)),
+                    tube.Gap(ArmPose.FingerSweep(s.Rig, s.Frame, f, 1, follows.Grip[f], follows.WristAt, follows.Hand)));
+                deep = MathF.Min(deep, gap);
+                if (f < ArmRig.Fingers - 1) far = MathF.Max(far, gap);
+            }
+            check($"{s} {what}: told at {told.Along:F2}, made at {grasp.Along:F2}, the fingers follow the girth", follows.Reaches && off < 2 && deep > -.002f && far < .002f,
+                $"{off:F2} degrees off the held hand ({offStaying:F2} as told), deepest {deep * 1000:F1} mm, furthest {far * 1000:F1} mm");
+        }
+
         // The tube sways 2 mm while held, and while the hand waits where it can go no further (asked for the root).
         foreach (float at in new[] { .5f, 0f })
         {
