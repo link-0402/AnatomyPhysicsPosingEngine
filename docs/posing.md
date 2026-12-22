@@ -96,6 +96,11 @@ var pose = contact.Apply(start, drag.MoveTo(start, aim, 0), aim, 0, full);
 - Hair covers nothing and an arm passes through it. A palm may rest on it.
 - `HandContactDrag` never blocks for long: `FullBudget` and `LiftBudget` (ms) cut its search. `IContactArm` is what it
   drags with; `ContactArm` is the plain one, a plugin's own drag can stand in.
+- A settled palm leaves no part of a finger more than 15 mm (`TipInside`) in a body: the finger is bent, lifted or, the
+  thumb, swung aside. If that isn't enough the palm goes up from its gap, by at most 2 cm and only as far as needed
+  (`Lifted`), unless a finger would then no longer touch. What stays in is named: `InsideFinger`, `InsideDepth`.
+- `HandDepth` looks at the palm and at whole fingers. Both leave out a finger's base joint: the thumb's lies 10 to 15 mm in
+  the skin under any palm that rests well.
 
 ### Knees and elbows out of a body
 
@@ -129,16 +134,34 @@ that follows its pose, whole-arm drags against a surface, palms settling, limbs 
 characters, 2026-12-22, each with itself at 0.9 in front:
 
 - A surface of both bodies takes 3 to 5 ms for a vanilla pair and 52 ms for a modded one (494,518 triangles).
-- 179 of 185 palms settled, 167 within 2 mm of their gap. The others rest over a hollow or an edge.
-- A fingertip stays more than 15 mm inside on 3, and the result names it. A thumb's knuckle, which nothing looks at, lies
-  deeper than that on 30 more, up to 44 mm.
+- 179 of 185 palms settled, 157 within 2 mm of their gap. 13 were lifted off it to bring a finger out, the others rest over
+  a hollow or an edge.
+- Whole fingers, before and after they were looked at whole:
+
+  | | only tips lifted out | whole fingers |
+  |---|---|---|
+  | Palms with a fingertip more than 15 mm inside | 3 | 0 |
+  | with any part more than 5 / 10 / 15 mm inside | 116 / 77 / 47 | 106 / 28 / 9 |
+  | the deepest part | 99 mm | 25 mm |
+  | more than 15 mm inside and not named | 44 | 1, by under 2 mm |
+  | Palms within 2 mm of their gap | 167 | 157 |
+  | Fingers that touch, of 895 | 704 | 711 |
+  | A palm, on average / at most | 3.7 / 18.4 ms | 3.9 / 17.9 ms |
+
 - Ankles crossed while seated: the leg sinks 64 mm at worst on average, 32 with `LimbClear`. Standing, or with the ankle
   on the other knee, the worst stays as it was (51 and 41 mm): a straight leg has no knee to swing, and the hip is at the
   end of its range. The foot has to go elsewhere then, which is the caller's to decide.
 - In 1,000 steps the knee moves at most 8 mm in one, against 2 without `LimbClear`. A step that touches takes about
   0.5 ms on a vanilla body and 4 on the modded one.
 
+`-- armdrags <folder> [name]` drags a hanging hand past the same bodies with the whole arm, in 0.05 mm steps. It still jumps:
+on 18 vanilla characters 18,500 of 504,000 steps turn a joint by more than 0.5 degrees, the worst by 133. Letting the arm's
+swing keep the best angle it tried, as `LimbClear` does (`steady` in `SwingOut`), was measured there and left off. It halves
+those steps (9,400) and the elbow travels a fifth less, but the largest step grew on 10 of the 108 drags (it shrank on 31),
+and where the poses differ more of them end over 1 mm deeper (60) than shallower (32). On the made body one step forward went
+from 3 to 20 degrees.
+
 Against Instant Pose e6d4c77 on the same model files: the same vertices and triangles on all 37, at rest within 0.01 mm,
 posed within 0.8 mm for 99% of the vertices (up to 3.8 mm), as weights are bytes here. Given one and the same surface,
-3,700 whole-arm drags and 185 settled palms come out the same. A whole-arm drag is touchy, though: a
-surface that differs by a thousandth of a millimetre can bring another pose.
+3,700 whole-arm drags came out the same, and 185 settled palms until whole fingers were lifted out. A whole-arm drag is
+touchy, though: a surface that differs by a thousandth of a millimetre can bring another pose.

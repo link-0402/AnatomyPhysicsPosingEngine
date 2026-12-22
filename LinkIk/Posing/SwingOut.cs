@@ -51,7 +51,8 @@ internal sealed class SwingOut
     /// <para>
     /// The narrowing ends at the body's surface, and its middle may lie a hair inside, where it costs more than the scan's best: that is then
     /// taken instead, up to a scan step wide of the surface, for one frame of a drag. With <paramref name="steady"/> the best of all it tried
-    /// is taken, which doesn't jump, and no swing goes past <paramref name="most"/> (radians). The arm's drags go without, as they always have.
+    /// is taken, which doesn't jump, and no swing goes past <paramref name="most"/> (radians). The arm's drags go without: with it they took half as
+    /// many steps over half a degree, but some jumped further (one 20° instead of 3°) and some arms ended deeper in the body (docs/posing.md).
     /// </para>
     /// </summary>
     public float Least(Func<float, float> sunk, int side = 0, bool steady = false, float most = Most * Rad)

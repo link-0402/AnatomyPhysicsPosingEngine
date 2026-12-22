@@ -143,6 +143,9 @@ if (args.Length >= 2 && args[0] == "parts")
 // "contact <folder> [name]" settles palms on real characters and crosses their legs.
 if (args.Length >= 2 && args[0] == "contact")
     return ContactBench.Table(args[1], args.Length > 2 ? args[2] : "") ? 0 : 1;
+// "armdrags <folder> [name]" drags a whole arm past real bodies in very small steps.
+if (args.Length >= 2 && args[0] == "armdrags")
+    return ContactBench.Drags(args[1], args.Length > 2 ? args[2] : "") ? 0 : 1;
 
 // "crowd <folder>..." measures what a crowd costs, "crowddigest <folder>..." prints a number for all that is read, to compare versions.
 if (args.Length >= 2 && args[0] == "crowd")

@@ -49,6 +49,9 @@ static class ContactTests
         WholeArmLeansOnlyForAPartner();
         BudgetCutsTheSearch();
         DeepInsideReadsInside();
+        ThumbOutOfABump();
+        ThumbOutOfAHill();
+        PalmLiftedForAThumb();
         KneeOutOfTheOtherThigh();
         SwingKeepsItsSide();
         ClearInSmallSteps();
@@ -757,6 +760,12 @@ static class ContactTests
                 MathF.Abs(depth - radius) < .001f && actor == Own && Near(at, centre), $"{Mm(HandDepth.Of(palm, Whole.Pose, Here(On(Ball(centre, radius), "j_sebo_c"))).Depth)}");
         var tip = PalmRig.Points(palm.Fingers.Chains.First(c => c.Finger == HandFinger.Index), Whole.Pose)[^1];
         Check("a fingertip counts as the palm does", MathF.Abs(HandDepth.Of(palm, Whole.Pose, Here(On(Ball(tip, .025f), "j_sebo_c"))).Depth - .025f) < .002f);
+        foreach (var (chain, part, what) in new[] { (0, 2, "a thumb's knuckle"), (0, 1, "a thumb between its joints"), (2, 2, "a finger's knuckle"), (2, 4, "a finger between its joints") })
+        {
+            var at = PalmRig.Parts(palm.Fingers.Chains[chain], Whole.Pose)[part];
+            foreach (var surface in new[] { Here(On(Ball(at, .025f), "j_sebo_c", 1)), Out(On(Ball(at, .025f), "j_sebo_c", 1)) })
+                Check($"{what} counts too, at {surface.Scale:F2}", HandDepth.Of(palm, Whole.Pose, surface) is { Actor: Partner } found && MathF.Abs(found.Depth - .025f * surface.Scale) < .002f, Mm(HandDepth.Of(palm, Whole.Pose, surface).Depth));
+        }
         Check("deep in a partner, the ray names them", HandDepth.Of(palm, Whole.Pose, Here(On(Ball(centre, .14f), "j_sebo_c", 1))) is { Actor: Partner, Depth: > .04f });
     }
 
@@ -874,8 +883,15 @@ static class ContactTests
         var palm = PalmRig.For(Whole.Rig, "j_te_l")!;
         var aim = new Vector3(.3f, 1.35f, .8f);
         var stretched = palm.CentreOf(ContactArm.Limb(Whole.Rig, "j_te_l")!.MoveTo(Whole.Pose, aim, 0)[palm.Hand]);
-        var (result, plain, settled) = Drop(Here(new Shell(Ball(stretched + Vector3.Normalize(stretched - Whole.Place("j_ude_a_l")) * .07f, .03f))), aim);
-        Check("out of reach the hand stays where the drag left it, to the bit", result is { Snapped: true, OutOfReach: true } && ReferenceEquals(settled, plain) && settled[palm.Hand] != Whole.Pose[palm.Hand], Describe(result));
+        var ball = Here(new Shell(Ball(stretched + Vector3.Normalize(stretched - Whole.Place("j_ude_a_l")) * .07f, .03f)));
+        var (result, plain, settled) = Drop(ball, aim);
+        var fingers = palm.Fingers.Chains.SelectMany(c => c.Bones).ToHashSet();
+        float deep = palm.Fingers.Chains.Max(c => PalmRig.Parts(c, settled).Max(p => -ball.Signed(p, .1f)));
+        Check("out of reach the hand stays where the drag left it, to the bit but for fingers in the body", result is { Snapped: true, OutOfReach: true } && settled[palm.Hand] != Whole.Pose[palm.Hand] &&
+            Enumerable.Range(0, plain.Length).All(b => fingers.Contains(b) || settled[b] == plain[b]) && deep <= HandContactDrag.TipInside, $"{Mm(deep)}; {Describe(result)}");
+        var away = Vector3.Normalize(stretched - Whole.Place("j_ude_a_l"));
+        var beside = Drop(Here(new Shell(Ball(stretched + away * .045f + Vector3.Normalize(Vector3.Cross(away, Vector3.UnitX)) * .05f, .01f))), aim);
+        Check("with no finger deep in it the very pose", beside.Result is { Snapped: true, OutOfReach: true } && ReferenceEquals(beside.Pose, beside.Plain), Describe(beside.Result));
     }
 
     static void NothingNearLeavesTheDrag()
@@ -956,6 +972,104 @@ static class ContactTests
         Check("2 cm outside reads 2 cm", MathF.Abs(surface.Signed(new(0, 1.2f, .15f), .03f) - .02f) < .001f);
     }
 
+    /// <summary>The left palm put on one spot of the chest with more in its way, and how deep each finger's deepest part ends, in the world's metres.</summary>
+    static (HandContactResult Result, MotionTransform[] Pose, float[] Deep) OnChestWith(ContactSurface surface, Func<int, bool>? locked = null, bool whole = false, double liftBudget = 1e6)
+    {
+        var (contact, drag) = Contact("j_te_l", surface, whole, locked);
+        contact.LiftBudget = liftBudget;
+        contact.Placed = Vector3.Transform(Here(new Shell(Torso)).Closest(OnChest, .1f)!.Value.Point, surface.World);
+        var aim = AimFor(drag, contact.Palm, OnChest);
+        var pose = contact.Apply(Whole.Pose, drag.MoveTo(Whole.Pose, aim, 0), aim, 0, true);
+        return (contact.Last!, pose, [.. contact.Palm.Fingers.Chains.Select(c => PalmRig.Parts(c, pose).Max(p => -surface.Signed(p, .1f, out _, true)) * surface.Scale)]);
+    }
+
+    /// <summary>The thumb's knuckle when the palm lies on the bare chest, the way out of the chest there, and the way along it from the palm.</summary>
+    static (Vector3 At, Vector3 Out, Vector3 Aside) Knuckle(Func<int, bool>? locked = null)
+    {
+        var chest = Here(new Shell(Torso));
+        var (palm, pose) = (PalmRig.For(Whole.Rig, "j_te_l")!, OnChestWith(chest, locked).Pose);
+        var at = PalmRig.Points(palm.Fingers.Chains[0], pose)[0];
+        Vector3 up = chest.Closest(at, .1f)!.Value.Normal, aside = at - palm.CentreOf(pose[palm.Hand]);
+        return (at, up, Vector3.Normalize(aside - Vector3.Dot(aside, up) * up));
+    }
+
+    /// <summary>The chest in small triangles with one hill raised out of it, its middle at a place, so high and about so wide: one skin, as a breast is.</summary>
+    static Mesh Hilly(Vector3 at, float height, float wide)
+    {
+        const int rings = 90;
+        var mesh = Rings(Vector3.UnitY, [.. Enumerable.Range(0, rings + 1).Select(i => (new Vector3(0, .98f + .4f * i / rings, 0), 0f, 1f))], .13f, 180);
+        Vector3[] raised = [.. mesh.Positions.Zip(mesh.Normals, (p, n) => p + n * height * MathF.Exp(-Vector3.DistanceSquared(p, at) / (wide * wide)))], normals = new Vector3[raised.Length];
+        for (int t = 0; t < mesh.Triangles.Length; t += 3)
+        {
+            int a = mesh.Triangles[t], b = mesh.Triangles[t + 1], c = mesh.Triangles[t + 2];
+            var face = Vector3.Cross(raised[b] - raised[a], raised[c] - raised[a]);
+            if (Vector3.Dot(face, mesh.Normals[a]) < 0) face = -face;
+            foreach (int k in new[] { a, b, c }) normals[k] += face;
+        }
+        return new(raised, [.. normals.Select(Vector3.Normalize)], mesh.Triangles);
+    }
+
+    static void ThumbOutOfABump()
+    {
+        var (at, up, _) = Knuckle();
+        foreach (float size in new[] { .02f, .025f, .03f })
+            foreach (int actor in new[] { 0, 1 })
+                foreach (bool scaled in new[] { false, true })
+                    foreach (bool whole in new[] { false, true })
+                    {
+                        Shell[] body = [new Shell(Torso), new Shell(Ball(at - up * .002f, size), actor)];
+                        var surface = scaled ? Out(body) : Here(body);
+                        var (result, _, deep) = OnChestWith(surface, whole: whole);
+                        Check($"a thumb with its knuckle in a bump of {size * 1000:F0} mm{(actor == 1 ? " of a partner" : "")}{(scaled ? " at 0.85" : "")}{(whole ? ", the whole arm" : "")} comes out, the palm at its gap",
+                            result is { OutOfReach: false, InsideFinger: null } && deep.Max() <= HandContactDrag.TipInside && MathF.Abs(result.Gap!.Value - result.TargetGap - result.Lifted) <= .002f &&
+                            result.Touching.Length >= 3, $"{Mm(deep.Max())} deep at most, lifted {Mm(result.Lifted)}, {Describe(result)}");
+                    }
+    }
+
+    static void ThumbOutOfAHill()
+    {
+        var (at, up, aside) = Knuckle();
+        foreach (var (actor, scaled) in new[] { (0, false), (1, false), (1, true) })
+        {
+            int settled = 0, named = 0, deepBefore = 0, wrong = 0;
+            float worst = 0;
+            foreach (float along in new[] { .02f, .03f, .04f })
+                foreach (float height in new[] { .03f, .05f, .08f })
+                    foreach (float wide in new[] { .03f, .04f, .05f })
+                    {
+                        var hill = new Shell(Hilly(at + aside * along - up * .012f, height, wide), actor);
+                        var surface = scaled ? Out(hill) : Here(hill);
+                        if (OnChestWith(surface, liftBudget: 0).Result is { InsideFinger: not null }) deepBefore++;
+                        var (result, _, deep) = OnChestWith(surface);
+                        if (result.OutOfReach || !result.Snapped) continue;
+                        settled++;
+                        if (result.InsideFinger != null) named++;
+                        else worst = MathF.Max(worst, deep.Max());
+                        if (result.Lifted > HandContactDrag.MaxPalmLift || MathF.Abs(result.Gap!.Value - result.TargetGap - result.Lifted) > .002f || result.Touching.Length < 3) wrong++;
+                    }
+            Check($"a thumb beside a hill of {(actor == 0 ? "its own chest" : "a partner's")}{(scaled ? " at 0.85" : "")}: out of it, the palm at its gap or as far off as it says", settled > 20 && named == 0 && deepBefore > 0 && wrong == 0 &&
+                worst <= HandContactDrag.TipInside, $"{settled} settled, {deepBefore} named with no time to lift, {named} with it, {Mm(worst)} deep at most, {wrong} off their gap or the body");
+        }
+    }
+
+    static void PalmLiftedForAThumb()
+    {
+        // The thumb locked, so that only the palm can bring it out.
+        var thumb = PalmRig.For(Whole.Rig, "j_te_l")!.Fingers.Chains[0].Bones;
+        var (at, up, aside) = Knuckle(thumb.Contains);
+        foreach (var (along, height, wide) in new[] { (.02f, .08f, .03f), (.03f, .08f, .03f), (.04f, .08f, .04f) })
+        {
+            var (result, pose, deep) = OnChestWith(Here(new Shell(Hilly(at + aside * along - up * .012f, height, wide))), thumb.Contains);
+            var (start, now) = (MotionMath.LocalSpace(Whole.Rig, Whole.Pose), MotionMath.LocalSpace(Whole.Rig, pose));
+            Check($"a palm goes up from its gap for a thumb that can't turn, {along * 100:F0} cm from a hill, as little as brings it out", result is { InsideFinger: null, Lifted: > .001f and <= HandContactDrag.MaxPalmLift } &&
+                deep[0] <= HandContactDrag.TipInside && deep[0] > HandContactDrag.TipInside - .002f && MathF.Abs(result.Gap!.Value - result.TargetGap - result.Lifted) <= .002f && result.Touching.Length >= 4 &&
+                thumb.All(b => Degrees(start[b].Rotation, now[b].Rotation) < .01f), $"{Mm(deep[0])} deep, lifted {Mm(result.Lifted)}, {Describe(result)}");
+        }
+        // Too deep for the most a palm goes up: it stays at its gap, and the result says so.
+        var (stuck, _, left) = OnChestWith(Here(new Shell(Hilly(at + aside * .03f - up * .012f, .12f, .03f))), thumb.Contains);
+        Check("a thumb nothing brings out is named with its depth, the palm at its gap", stuck is { InsideFinger: "thumb", Lifted: 0, OutOfReach: false } && MathF.Abs(stuck.InsideDepth - left[0]) < 1e-4f &&
+            left[0] > HandContactDrag.TipInside && MathF.Abs(stuck.Gap!.Value - stuck.TargetGap) <= .002f, $"{stuck.InsideFinger} {Mm(stuck.InsideDepth)}, {Mm(left[0])}, lifted {Mm(stuck.Lifted)}, {Describe(stuck)}");
+    }
     // --- limbs swung out of a body ---
 
     /// <summary>Seated: both thighs level and forward, the shins down.</summary>

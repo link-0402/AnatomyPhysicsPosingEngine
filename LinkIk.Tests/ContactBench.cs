@@ -35,7 +35,7 @@ static class ContactBench
     {
         var files = Directory.GetFiles(folder, "*.json").Order().Where(f => Path.GetFileName(f).Contains(only)).ToArray();
         bool good = files.Length > 0;
-        var settledAll = new List<(float Gap, float Tip, float Finger)>();
+        var settledAll = new List<(float Gap, float Tip, float Finger, bool Named, int Touching, double Took, bool Hidden, bool Lifted)>();
         Console.WriteLine("millimetres and milliseconds; ms is the middle of five drops with the default time budget, everything else without one");
         foreach (string file in files)
         {
@@ -87,12 +87,17 @@ static class ContactBench
                 for (int i = 0; i < 6; i++) aim += target - palm.CentreOf(held.MoveTo(rest, aim, 0)[palm.Hand]);
                 var settled = free.Apply(rest, held.MoveTo(rest, aim, 0), aim, 0, true);
                 var result = free.Last!;
+                bool hidden = false;
+                float Deepest(HandChain c, MotionTransform[] p) => Along(c, p).Max(at => -surface.Signed(at, .1f, out _, true));
                 var times = Enumerable.Range(0, 5).Select(_ =>
                 {
                     var timed = Contact(out var drag);
                     var plain = drag.MoveTo(rest, aim, 0);
-                    return Time(() => timed.Apply(rest, plain, aim, 0, true));
-                });
+                    MotionTransform[] cut = null!;
+                    double took = Time(() => cut = timed.Apply(rest, plain, aim, 0, true));
+                    hidden |= timed.Last is { OutOfReach: false, InsideFinger: null } && palm.Fingers.Chains.Any(c => Deepest(c, cut) > HandContactDrag.TipInside + .002f);
+                    return took;
+                }).ToArray();
                 if (!result.Snapped || result.OutOfReach)
                 {
                     // A back or a short arm's reach may be too far; the hand then stays with the drag, which is what it should do.
@@ -103,21 +108,106 @@ static class ContactBench
                 var centre = palm.CentreOf(settled[palm.Hand]);
                 float gap = MathF.Abs(surface.Signed(centre, .1f) - ContactFits.Gap(ContactFit.Natural));
                 // In the skin, as fingers may pass through hair.
-                var (finger, deepest) = palm.Fingers.Chains.Select(c => (c.Finger, PalmRig.Points(c, settled).Max(p => -surface.Signed(p, .05f, out _, true)))).MaxBy(f => f.Item2);
+                var (finger, deepest) = palm.Fingers.Chains.Select(c => (c.Finger, Deepest(c, settled))).MaxBy(f => f.Item2);
                 float slid = Vector3.Distance(centre, target);
                 float tip = palm.Fingers.Chains.Max(c => -surface.Signed(PalmRig.Points(c, settled)[^1], .1f, out _, true));
-                // What the solve promises: its wrist in range, the body aimed at, and no tip deep inside unless it says so. The gap and the knuckles
-                // it only does its best about.
-                bool sound = (tip <= HandContactDrag.TipInside + .0005f || result.InsideFinger != null) && result.WristExcess < .5f && result.Actor == actor;
-                settledAll.Add((gap, tip, deepest));
+                // What the solve promises: its wrist in range, the body aimed at, and no part of a finger deep inside unless it says so. The gap it
+                // only does its best about.
+                bool sound = (deepest <= HandContactDrag.TipInside + .002f || result.InsideFinger != null) && result.WristExcess < .5f && result.Actor == actor;
+                settledAll.Add((gap, tip, deepest, result.InsideFinger != null, result.Touching.Length, Middle(times), hidden, result.Lifted > 0));
                 good &= sound;
-                Console.WriteLine($"  {name,-14} gap {gap * 1000,4:F1} off, deepest finger {MathF.Max(0, deepest) * 1000,4:F1} in{(deepest > 0 ? $" ({finger.ToString().ToLowerInvariant()}{(result.InsideFinger is { } stuck ? $", {stuck} said to be stuck" : "")})" : "")}, {result.Touching.Length} fingers touch, wrist {result.WristExcess:F1} past, palm {slid * 1000:F0} from its aim, {Middle(times):F1} ms{(sound ? "" : $"  WRONG (on actor {result.Actor})")}");
+                Console.WriteLine($"  {name,-14} gap {gap * 1000,4:F1} off, deepest finger {MathF.Max(0, deepest) * 1000,4:F1} in{(deepest > 0 ? $" ({finger.ToString().ToLowerInvariant()}{(result.InsideFinger is { } stuck ? $", {stuck} said to be stuck" : "")}{(result.Lifted > 0 ? $", palm lifted {result.Lifted * 1000:F1}" : "")})" : "")}, {result.Touching.Length} fingers touch, wrist {result.WristExcess:F1} past, palm {slid * 1000:F0} from its aim, {Middle(times):F1} ms{(sound ? "" : $"  WRONG (on actor {result.Actor})")}");
             }
             foreach (var cross in Enum.GetValues<Cross>()) good &= Crossed(rig, skin, shape, rest, index, cross);
         }
-        Console.WriteLine($"\n{settledAll.Count} palms settled, {settledAll.Count(s => s.Gap <= .002f)} within 2 mm of the gap; a tip past {HandContactDrag.TipInside * 1000:F0} mm inside on {settledAll.Count(s => s.Tip > HandContactDrag.TipInside)}, a finger's knuckle or tip on {settledAll.Count(s => s.Finger > HandContactDrag.TipInside)}, up to {settledAll.Max(s => s.Finger) * 1000:F0}");
+        Console.WriteLine($"\n{settledAll.Count} palms settled, {settledAll.Count(s => s.Gap <= .002f)} within 2 mm of the gap, {settledAll.Count(s => s.Lifted)} lifted off it for a finger; a tip past {HandContactDrag.TipInside * 1000:F0} mm inside on {settledAll.Count(s => s.Tip > HandContactDrag.TipInside)}");
+        Console.WriteLine($"any part of a finger past 0, 5, 10 and 15 mm inside on {string.Join(", ", new[] { 0, .005f, .01f, .015f }.Select(d => settledAll.Count(s => s.Finger > d)))}, up to {settledAll.Max(s => s.Finger) * 1000:F0}; past 15 and not named {settledAll.Count(s => s.Finger > HandContactDrag.TipInside && !s.Named)}; within the time budgets on {settledAll.Count(s => s.Hidden)}; {settledAll.Sum(s => s.Touching)} fingers touch; {settledAll.Average(s => s.Took):F1} ms a palm, at most {settledAll.Max(s => s.Took):F1}");
         Console.WriteLine(good ? "\ncontact: all sound" : "\ncontact: FAILED");
         return good;
+    }
+
+    /// <summary>A finger from a third of the way to its first joint past the base on to its tip, in sixths of the way from joint to joint.</summary>
+    static IEnumerable<Vector3> Along(HandChain chain, MotionTransform[] pose)
+    {
+        Vector3[] joints = [pose[chain.Bones[0]].Position, .. PalmRig.Points(chain, pose)];
+        return Enumerable.Range(2, 6 * (joints.Length - 1) - 1).Select(i => i / 6 is var k && k + 1 < joints.Length ? Vector3.Lerp(joints[k], joints[k + 1], i % 6 / 6f) : joints[^1]);
+    }
+
+    /// <summary>
+    /// "armdrags &lt;folder&gt; [name]": the left hand dragged from hanging at the side past its own body and a partner's at 0.9, in 0.05 mm steps with the
+    /// whole arm: the largest turn of a joint and move of the elbow in one step, the elbow's whole way, how much deeper than at the start the arm is left, and how far the
+    /// hand ends from an aim the arm alone reaches.
+    /// </summary>
+    public static bool Drags(string folder, string only)
+    {
+        var files = Directory.GetFiles(folder, "*.json").Order().Where(f => Path.GetFileName(f).Contains(only)).ToArray();
+        var lines = new (string Name, Vector3 From, Vector3 Way)[]
+        {
+            ("forward", default, new(0, 0, .2f)), ("across the belly", new(0, .1f, .15f), new(-.3f, .05f, 0)), ("back", default, new(-.05f, 0, -.2f)),
+            ("in at the hip", default, new(-.12f, 0, .05f)), ("up", default, new(0, .2f, 0)), ("across the chest", new(0, .35f, .2f), new(-.3f, 0, 0)),
+        };
+        var all = new (float Turn, float Elbow, float Travel, float Left, float Mean, float Miss, int Over, int Steps, double Took)[files.Length * lines.Length];
+        Parallel.For(0, files.Length, new() { MaxDegreeOfParallelism = 4 }, f =>
+        {
+            var input = ReaderCases.Load(files[f]);
+            var (character, rig) = (ReaderCases.Reader(folder).Read(input), Rig(input));
+            var (skin, rest, index) = (ContactSkin.From(character), rig.RestModel(), MotionMath.Index(rig));
+            var arm = ArmReachSolver.Chain(rig, "j_te_l")!;
+            var (local, start) = (MotionMath.LocalSpace(rig, rest), (MotionTransform[])rest.Clone());
+            Vector3 shoulder = rest[arm.Upper].Position, elbow = rest[arm.Forearm].Position;
+            float reach = Vector3.Distance(shoulder, elbow) + Vector3.Distance(elbow, rest[arm.Hand].Position);
+            PinSolver.Reach(rig, local, start, arm.Limb, shoulder + Vector3.Normalize(new(.18f, -1, .03f)) * reach * .97f, arm.Rest);
+            var pose = skin.Pose(rig, start);
+            var away = Matrix4x4.CreateScale(.9f) * Matrix4x4.CreateRotationY(MathF.PI) * Matrix4x4.CreateTranslation(0, 0, reach * .8f);
+            var surface = new ContactSurface(SurfaceBuilder.Build(new ContactBody(1, skin, pose, Matrix4x4.Identity, LimbBones.Names(rig, "j_te_l")), new ContactBody(2, skin, pose, away)), Matrix4x4.Identity);
+            var body = new PosedSurface(surface, rig, start, arm.Touched(true), 1, limb: LimbBones.Of(rig, "j_te_l"));
+            var drag = ContactArm.Whole(rig, "j_te_l")!;
+            drag.Obstacle = body;
+            int[] joints = [.. arm.Spine, arm.Clavicle, arm.Upper, arm.Forearm];
+            // The hand's own end left out: near its aim the body doesn't count.
+            (int, int, float)[] balls = [(arm.Upper, arm.Forearm, .5f), (arm.Upper, arm.Forearm, 1), (arm.Forearm, arm.Hand, .25f), (arm.Forearm, arm.Hand, .5f)];
+            float[] Sunk(MotionTransform[] p) => [.. balls.SelectMany(b => Enumerable.Range(0, body.Parts).Select(part => MathF.Max(0, body.Depth(part, Vector3.Lerp(p[b.Item1].Position, p[b.Item2].Position, b.Item3), .03f, p))))];
+            var begun = Sunk(start);
+            for (int l = 0; l < lines.Length; l++)
+            {
+                var (from, way) = (start[arm.Hand].Position + lines[l].From * reach / .5f, lines[l].Way * reach / .5f);
+                int steps = (int)(way.Length() / .00005f), over = 0;
+                float turn = 0, moved = 0, travel = 0, left = 0, mean = 0, miss = 0;
+                MotionTransform[]? last = null, lastLocal = null;
+                double took = Time(() =>
+                {
+                    for (int i = 0; i <= steps; i++)
+                    {
+                        var aim = from + way * i / steps;
+                        var next = drag.MoveTo(start, aim, 0);
+                        var nextLocal = MotionMath.LocalSpace(rig, next);
+                        if (last != null)
+                        {
+                            float most = joints.Max(j => 2 * MathF.Acos(Math.Clamp(MathF.Abs(Quaternion.Dot(Quaternion.Normalize(lastLocal![j].Rotation), Quaternion.Normalize(nextLocal[j].Rotation))), 0, 1)) * 180 / MathF.PI);
+                            if (most > .5f) over++;
+                            float step = Vector3.Distance(last[arm.Forearm].Position, next[arm.Forearm].Position);
+                            (turn, moved, travel) = (MathF.Max(turn, most), MathF.Max(moved, step), travel + step);
+                        }
+                        if (i % 20 == 0)
+                        {
+                            float sunk = Sunk(next).Zip(begun).Max(p => p.First - p.Second);
+                            (left, mean) = (MathF.Max(left, sunk), mean + MathF.Max(0, sunk) * 20 / steps);
+                            if (Vector3.Distance(shoulder, aim) < reach * .95f) miss = MathF.Max(miss, Vector3.Distance(next[arm.Hand].Position, aim));
+                        }
+                        (last, lastLocal) = (next, nextLocal);
+                    }
+                });
+                all[f * lines.Length + l] = (turn, moved, travel, left, mean, miss, over, steps, took / steps);
+            }
+        });
+        Console.WriteLine("largest joint turn (degrees) and elbow move (mm) in 0.05 mm of aim, the elbow's whole way (mm), steps over 0.5 degrees, mm deeper than at the start, mm off an aim within reach, ms a solve");
+        for (int i = 0; i < all.Length; i++)
+            if (all[i] is var r)
+                Console.WriteLine($"{Path.GetFileNameWithoutExtension(files[i / lines.Length]),-14} {lines[i % lines.Length].Name,-17} turn {r.Turn,6:F2}  elbow {r.Elbow * 1000,6:F2}, {r.Travel * 1000,5:F0} in all  over {r.Over,4} of {r.Steps}  left {r.Left * 1000,5:F1}, mean {r.Mean * 1000,5:F2}  off {r.Miss * 1000,5:F2}  {r.Took:F2} ms");
+        for (int l = 0; l < lines.Length; l++)
+            if (all.Where((_, i) => i % lines.Length == l).ToArray() is var of)
+                Console.WriteLine($"{lines[l].Name,-17} turn {of.Max(r => r.Turn):F2} at most, {of.Average(r => r.Turn):F2} on average; elbow {of.Max(r => r.Elbow) * 1000:F2}, {of.Average(r => r.Elbow) * 1000:F2}, {of.Average(r => r.Travel) * 1000:F0} in all; {of.Sum(r => r.Over)} steps over; left {of.Max(r => r.Left) * 1000:F1}, mean {of.Average(r => r.Mean) * 1000:F2}; off {of.Max(r => r.Miss) * 1000:F2}");
+        return true;
     }
 
     enum Cross { Standing, SeatedAnkles, SeatedOverKnee }

@@ -3,8 +3,9 @@ using System.Numerics;
 namespace LinkIk.Posing;
 
 /// <summary>
-/// How deep a hand lies in a body: its palm centre (<see cref="PalmRig"/>) or a fingertip, whichever is deepest under the outer layer, hair
-/// left out: it is soft and often sits off the skin, so a hand in it (behind the head, through a ponytail) isn't in a body. Pure.
+/// How deep a hand lies in a body: its palm centre (<see cref="PalmRig"/>) or any part of a finger (<see cref="PalmRig.Parts"/>), whichever is
+/// deepest under the outer layer, hair left out: it is soft and often sits off the skin, so a hand in it (behind the head, through a ponytail)
+/// isn't in a body. Pure.
 /// </summary>
 public static class HandDepth
 {
@@ -22,8 +23,9 @@ public static class HandDepth
         var max = surface.Model(Reach);
         var (deepest, actor) = (-surface.Signed(centre, max, out var at, noHair: true), at);
         foreach (var chain in palm.Fingers.Chains)
-            if (-surface.Signed(PalmRig.Points(chain, pose)[^1], max, out var tipActor, noHair: true) is var depth && depth > deepest)
-                (deepest, actor) = (depth, tipActor);
+            foreach (var part in PalmRig.Parts(chain, pose))
+                if (-surface.Signed(part, max, out var partActor, noHair: true) is var depth && depth > deepest)
+                    (deepest, actor) = (depth, partActor);
         return (deepest * surface.Scale, actor, Vector3.Transform(centre, surface.World));
     }
 }
