@@ -193,7 +193,8 @@ What is told with nothing there is the rigid pieces' doing. Skin by a joint bend
 on average, 8 on a Hrothgar.
 The large steps seated come from the back, which jumps in the drag itself at 207 mm.
 On 17 clothed and modded characters (`reader-builds`, `reader-tops`) no side was wrong either, of 31,200 points. There the bench also names 90 leg
-positions as missed, 88 on one very heavy body: it draws the line between hips and other thigh elsewhere than the pieces do.
+positions as missed, 71 on one very heavy body. In the one looked at, bench and guard draw the line between hips and other thigh in different places;
+the others are open.
 
 | Two bodies, ms | vanilla (16,912 triangles) | modded (504,048) |
 |---|---|---|
