@@ -25,6 +25,11 @@ public static class PinSolver
     public const float SettleDegrees = 5;
     /// <summary>The most a knee or an elbow bends, in degrees from straight.</summary>
     public const float MaxBend = 150;
+    /// <summary>How far off its limb's line a knee or an elbow dragged from nearly straight goes at most, for each part the aim comes nearer (<see cref="DragAim"/>).</summary>
+    public const float DragPace = 5;
+    // How far a dragged joint turns about its limb's line for each part it goes off it: at 2 its way is at most 2.2 times what the bending alone takes,
+    // and a knee 33 mm behind its line goes to 46 before it comes round. Slower goes further back, faster steps farther.
+    private const float DragTurn = 2;
     // sin(1°): a chain bent about this much curls its own way rather than the top bone's steadying way.
     private const float SteadyBend = 0.0175f;
     private const float Tiny = 1e-6f;
@@ -85,13 +90,41 @@ public static class PinSolver
     }
 
     /// <summary>
+    /// Where a drag's end goes for <paramref name="aim"/> (model space): the aim itself, but for a limb that is nearly straight where the drag begins
+    /// (<paramref name="start"/>). A foot a millimetre nearer the hip forces a straight leg's knee 20 out, so the end comes in a little behind the aim
+    /// at first, just enough that the joint goes at most <see cref="DragPace"/> times as fast, and is on it again a twenty-fifth of the limb's length nearer
+    /// (at most a sixth of that behind). None of it for an aim no nearer than the start, nor once the limb bends about 11 degrees.
+    /// For the end that is dragged; one that is held has to stay where it is, and a hand laid on something goes exactly there.
+    /// </summary>
+    public static Vector3 DragAim(MotionTransform[] start, PinChain chain, Vector3 aim)
+    {
+        if (chain.Shape != PinChainShape.Limb || !Finite(aim))
+            return aim;
+        var (root, upper) = (start[chain.Root].Position, start[chain.Mid].Position - start[chain.Root].Position);
+        var line = start[chain.End].Position - root;
+        var (l1, l2, was, now) = (upper.Length(), Vector3.Distance(start[chain.End].Position, start[chain.Mid].Position), line.Length(), Vector3.Distance(aim, root));
+        if (l1 < Tiny || l2 < Tiny || was < Tiny || now < Tiny || now >= was)
+            return aim;
+        // Nearly straight, the square of the joint's way off the line grows by rise for each metre nearer. From off with this much of the way held back,
+        // it stays below (off + DragPace * nearer)².
+        var rise = 2 * l1 * l2 / (l1 + l2);
+        var off = Vector3.Cross(upper, line).Length() / was;
+        var share = 1 - off * 2 * DragPace / rise;
+        var (nearer, zone) = (was - now, share * 2 * rise / (DragPace * DragPace));
+        if (share <= 0 || nearer >= zone)
+            return aim;
+        var left = 1 - nearer / zone;
+        return aim + (aim - root) * (share * nearer * left * left / now);
+    }
+
+    /// <summary>
     /// Bends <paramref name="chain"/> so its end comes to <paramref name="aim"/> (model space). A limb first
     /// turns the bones above it, evenly from the top and only as far as it takes to bring the aim within
     /// the limb's reach, then puts its knee or elbow where the limb naturally bends it for the line to the aim, measured against
     /// <paramref name="rest"/>'s frame bone. Near the pose's own spot the motion's own swing off that stays, fading out as the aim
     /// moves half the limb's length away, so an aim at the own spot leaves the limb as it is. The mid joint bends forward of the rest
     /// pose's hinge; a bend more than 120° round from it is turned forward: at once, or in a drag (<see cref="LimbRest.Drag"/>) over the outside as the
-    /// aim leaves the own spot, half of it once the aim is as far away as the mid joint stood off the line. The limb eases short of an aim beyond its reach or so near
+    /// limb bends further, all the way once the mid joint is about five times as far off the line. The limb eases short of an aim beyond its reach or so near
     /// that it would bend past <see cref="MaxBend"/>, then turns whole about the line from its upper bone to the aim by
     /// <paramref name="bend"/> degrees, times <paramref name="weight"/>. The answer depends only on the pose and the aim, so a drag's
     /// frames solved from the pose it began on carry nothing from one to the next. Other chains use damped CCD. <paramref name="soft"/>, when
@@ -249,14 +282,11 @@ public static class PinSolver
         var atOwn = ownZone > Tiny ? 1 - MotionMath.SmoothStep(Math.Clamp(moved / ownZone, 0, 1)) : moved <= Tiny ? 1 : 0;
         var trust = forward * Math.Max(bending, atOwn);
         var outward = rest.Right ? -1 : 1;
-        // What stays trusted away from the own spot. In a drag the rest of it fades with the aim's way against how far the mid joint stands off the
-        // line: a straighter limb has less to lose and loses it sooner, so the joint never turns much faster than the aim makes it bend.
+        // What stays trusted away from the own spot. In a drag the rest of it fades as the limb bends further than the pose has it (below).
         var lasting = trust;
         if (rest.Drag)
         {
             lasting = forward * bending;
-            var off = own.Length();
-            trust = 1 - (1 - (off > Tiny ? off / (off + moved) : 0)) * (1 - lasting);
             // A backward joint comes forward over the outside, the way the same for its hinge and its place. A knee's outside is an elbow's inside,
             // as a leg's line runs down.
             var outside = rest.Kind == LimbKind.Arm ? outward : -outward;
@@ -280,7 +310,6 @@ public static class PinSolver
                     offset += outward * 2 * MathF.PI;
                 else if (outward * offset > cut)
                     offset -= outward * 2 * MathF.PI;
-                offset += (trust - lasting) * theta;
             }
         }
         // Bones above the limb turn only to bring the aim within the limb's reach.
@@ -313,10 +342,20 @@ public static class PinSolver
         // The mid joint goes the natural way for the line to the aim, turned by as much of the motion's own offset as the aim keeps:
         // all of it at the motion's own spot, none from a share of the limb's length away.
         var reached = Vector3.Distance(target, a);
+        var cos = Math.Clamp((l1 * l1 + reached * reached - l2 * l2) / (2 * l1 * reached), -1, 1);
+        var off = l1 * MathF.Sqrt(1 - cos * cos);
+        if (rest.Drag)
+        {
+            // The joint turns about the line DragTurn times as far as it goes off it, until what doesn't last is gone: bending is what forces it to
+            // move, so it is never much faster than that, and one bent backward hardly goes further back before it comes round.
+            var (stood, over) = (own.Length(), MathF.Abs((1 - lasting) * theta));
+            var turned = off <= stood ? 0 : stood > Tiny ? DragTurn * MathF.Log(off / stood) : over;
+            trust = lasting + (1 - lasting) * (turned < over ? 1 - turned / over : 0);
+            offset += (trust - lasting) * theta;
+        }
         var keep = 1 - MotionMath.SmoothStep(Math.Clamp(moved / (LimbSwing.FadeShare * reach), 0, 1));
         var natural = LimbSwing.Natural(direction, rest.FrameTurn(model), rest.Kind, rest.Right);
         var side = Vector3.Transform(natural, Quaternion.CreateFromAxisAngle(direction, keep * offset));
-        var cos = Math.Clamp((l1 * l1 + reached * reached - l2 * l2) / (2 * l1 * reached), -1, 1);
         var knee = a + l1 * (cos * direction + MathF.Sqrt(1 - cos * cos) * side);
         Turn(skeleton, local, model, chain.Root, model[chain.Mid].Position - a, knee - a);
         // The upper bone rolls about itself, the whole way, until its hinge lies along the bend the limb now has. The hinge is the rest

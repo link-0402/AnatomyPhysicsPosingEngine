@@ -21,6 +21,8 @@ static class PosingTests
         LimbReachKeepsOtherBones();
         DragBeginsWhereThePoseIs();
         DragEndsWhereAPinDoes();
+        BackwardComesRound();
+        TurnKeepsABackwardKnee();
         Tongue();
         HeadTwistClamps();
         HipDragHoldsFeet();
@@ -92,9 +94,9 @@ static class PosingTests
             {
                 var (chain, rest) = PinSolver.Limb(rig, bone);
                 if (PinChains.Tongue(bone)) PinSolver.ReachSliding(rig, local, model, chain, aim);
-                else PinSolver.Reach(rig, local, model, chain, aim, rest, 1, bend);
+                else PinSolver.Reach(rig, local, model, chain, PinSolver.DragAim(pose, chain, aim), rest, 1, bend);
             }
-            return new(Taken(start, local, model), Vector3.Distance(model[end].Position, aim), default);
+            return new(Taken(start, local, model), Vector3.Distance(model[end].Position, aim), default, aim);
         }
 
         /// <summary>A hand dragged to the aim with the whole arm, kept out of the rig's capsules or another body.</summary>
@@ -159,7 +161,7 @@ static class PosingTests
         }
     }
 
-    internal sealed record Dragged(MotionTransform[] Pose, float Miss, ArmStage Stage);
+    internal sealed record Dragged(MotionTransform[] Pose, float Miss, ArmStage Stage, Vector3 Aim = default);
 
     /// <summary>
     /// A body after the game's in its rest pose: x left, y up, z forward; each bone's X along it. With game frames the left side's are turned
@@ -348,7 +350,7 @@ static class PosingTests
             foreach (var (name, bend, hinge, axis, turn) in new[]
             {
                 ("natural", 40f, 0f, Vector3.UnitX, 0f), ("seated", 90, 0, Vector3.UnitX, -80), ("turned out", 60, 60, Vector3.UnitX, -40), ("crossed", 60, 20, Vector3.Normalize(new(-1, 0, side)), -40),
-                ("straight", 0, 0, Vector3.UnitX, 0), ("bent 1 degree aside", 1, 90, Vector3.UnitX, 0), ("bent 3 degrees aside", 3, 90, Vector3.UnitX, 0),
+                ("straight", 0, 0, Vector3.UnitX, 0), ("as measured in the game", 1.4f, 128, Vector3.UnitX, 14), ("half a degree backward", .5f, 170, Vector3.UnitX, 0), ("bent 8 degrees", 8, 0, Vector3.UnitX, 0), ("bent 1 degree aside", 1, 90, Vector3.UnitX, 0), ("bent 3 degrees aside", 3, 90, Vector3.UnitX, 0),
                 ("1 degree backward", 1, 178, Vector3.UnitX, 0), ("3 degrees backward", 3, 180, Vector3.UnitX, 0), ("10 degrees backward", 10, 175, Vector3.UnitX, 0), ("40 degrees backward", 40, 165, Vector3.UnitX, 0),
             })
                 yield return ($"{end} {name}", end, WithLimb(end, bend, hinge * side, About(axis, turn)));
@@ -374,28 +376,81 @@ static class PosingTests
             var limb = PinSolver.Limb(body.Rig, end).Chain;
             var hand = body.Place(end);
             Check($"{name}: not moved yet, a drag is the pose it began from to the bit", body.Drag(end, hand).Pose.SequenceEqual(body.Pose));
-            // What a millimetre of the aim turns the joint by, over what bending the limb takes: the same few millimetres at every size of step.
-            float first = 0, along = 0;
+            // A millimetre of the aim moves the joint by a few, at every size of step and on the whole way, and most of it is the bending's.
+            float reach = Vector3.Distance(body.Pose[limb.Root].Position, body.Pose[limb.Mid].Position) + Vector3.Distance(body.Pose[limb.Mid].Position, hand);
+            float first = 0, along = 0, most = 0, behind = 0, late = 0;
+            void Step(MotionTransform[] was, Dragged now, float by, ref float unforced)
+            {
+                unforced = MathF.Max(unforced, (Unforced(was, now.Pose, limb) - .0001f) / by);
+                // Rounding a place by a ten-thousandth of a millimetre moves a straight limb's joint by a quarter.
+                most = MathF.Max(most, (Vector3.Distance(was[limb.Mid].Position, now.Pose[limb.Mid].Position) - .0003f) / by);
+                var nearer = Vector3.Distance(hand, body.Pose[limb.Root].Position) - Vector3.Distance(now.Aim, body.Pose[limb.Root].Position);
+                if (nearer > 0) behind = MathF.Max(behind, now.Miss);
+                if (nearer > reach / 25) late = MathF.Max(late, now.Miss);
+            }
             foreach (var way in LimbWays)
             {
                 foreach (float by in new[] { .00001f, .0001f, .001f, .002f })
-                    first = MathF.Max(first, Unforced(body.Pose, body.Drag(end, hand + way * by).Pose, limb) / by);
+                    Step(body.Pose, body.Drag(end, hand + way * by), by, ref first);
                 var last = body.Pose;
                 for (int i = 1; i <= 200; i++)
                 {
-                    var next = body.Drag(end, hand + way * (i * .001f)).Pose;
-                    along = MathF.Max(along, Unforced(last, next, limb) / .001f);
-                    last = next;
+                    var next = body.Drag(end, hand + way * (i * .001f));
+                    Step(last, next, .001f, ref along);
+                    last = next.Pose;
                 }
             }
-            Check($"{name}: from the first hundredth of a millimetre on the joint goes along with the aim", first < 5 && along < 6, $"{first:F1} mm a mm at the start, {along:F1} on the way");
-            if (!name.Contains("backward") || !end.StartsWith("j_asi_")) continue;
-            // Half way round once the foot has moved as far as the knee stood off the line.
-            var up = Vector3.Normalize(body.Pose[limb.Root].Position - hand);
-            var off = Vector3.Cross(body.Pose[limb.Mid].Position - hand, up).Length();
-            var pose = body.Drag(end, hand + up * off).Pose;
-            var middle = Vector3.Lerp(pose[limb.Root].Position, pose[limb.End].Position, .5f);
-            Check($"{name}: the knee comes forward over the outside", (pose[limb.Mid].Position.X - middle.X) * (end.EndsWith("_r") ? -1 : 1) > .01f, Mm(pose[limb.Mid].Position.X - middle.X));
+            Check($"{name}: from the first hundredth of a millimetre on the joint goes along with the aim", most < 13 && first < 6.5f && along < 6.5f,
+                $"{most:F1} mm a mm at most; past the bending {first:F1} at the start, {along:F1} on the way");
+            Check($"{name}: the end comes in at most half a centimetre behind, and is on the aim a twenty-fifth of the limb nearer", behind < .005f && late < 1e-4f, $"{Mm(behind)}, then {Mm(late)}");
+        }
+    }
+
+    // A knee bent backward comes round the outside while the foot is lifted, and hardly goes further back before it does.
+    static void BackwardComesRound()
+    {
+        foreach (var (name, end, body) in LimbStarts())
+        {
+            if (!name.Contains("degrees backward") || name.Contains("40") || !end.StartsWith("j_asi_")) continue;
+            var (limb, rest) = PinSolver.Limb(body.Rig, end);
+            var foot = body.Place(end);
+            (float Ahead, float Out) At(float lift)
+            {
+                var pose = body.Drag(end, foot + Vector3.UnitY * lift).Pose;
+                var root = pose[limb.Root].Position;
+                var line = Vector3.Normalize(pose[limb.End].Position - root);
+                var off = pose[limb.Mid].Position - root;
+                off -= Vector3.Dot(off, line) * line;
+                return (Vector3.Dot(off, LimbSwing.Natural(line, rest.FrameTurn(pose), rest.Kind, rest.Right)), off.X * (rest.Right ? -1 : 1));
+            }
+            var way = Enumerable.Range(0, 81).Select(i => At(i * .001f)).ToArray();
+            float start = way[0].Ahead, back = way.Min(w => w.Ahead), outside = way.Max(w => w.Out);
+            Check($"{name}: the knee goes little further back before it comes round", start < 0 && back > 1.45f * start, $"{Mm(start)}, at most {Mm(back)}");
+            Check($"{name}: it comes forward over the outside", outside > .01f && way[^1].Ahead > .1f, $"{Mm(outside)} out, then {Mm(way[^1].Ahead)} ahead");
+        }
+    }
+
+    // A foot turned past its ankle's range swings the knee from where the pose has it.
+    static void TurnKeepsABackwardKnee()
+    {
+        foreach (var (name, end, body) in LimbStarts())
+        {
+            if (!name.Contains("degrees backward") || name.Contains("40") || !end.StartsWith("j_asi_")) continue;
+            int foot = body.At(end), knee = PinSolver.Limb(body.Rig, end).Chain.Mid;
+            var start = MotionMath.LocalSpace(body.Rig, body.Pose);
+            float most = 0;
+            foreach (var axis in new[] { Vector3.UnitX, -Vector3.UnitX, Vector3.UnitY, -Vector3.UnitY, Vector3.UnitZ, -Vector3.UnitZ })
+            {
+                var (state, last) = (new TurnIkState(), body.Pose);
+                for (int turn = 1; turn <= 60; turn++)
+                {
+                    var (local, model) = ((MotionTransform[])start.Clone(), (MotionTransform[])body.Pose.Clone());
+                    TurnSolver.Solve(body.Rig, local, model, foot, Quaternion.Normalize(About(axis, turn) * body.Pose[foot].Rotation), start, state);
+                    most = MathF.Max(most, Vector3.Distance(model[knee].Position, last[knee].Position));
+                    last = model;
+                }
+            }
+            Check($"{name}: the foot turned in place throws the knee nowhere", most < .005f, Mm(most) + " a degree at most");
         }
     }
 
