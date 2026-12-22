@@ -50,7 +50,7 @@ public sealed record ArmChain(int Hand, int Forearm, int Upper, int Clavicle, Im
 /// <item>Residuals: the hand's position, each joint's turn from the drag's start by stiffness and its press into its budget (<see cref="Pressing"/>,
 /// so the joints ease into their budgets as the aim passes the whole chain's reach), the ranges (<see cref="JointLimits"/>, taking in
 /// where the drag began) and the arm sinking deeper into the body than it began (<see cref="IArmObstacle"/>; none at the aim itself, which
-/// may lie on the body).</item>
+/// may lie on the body), all of it where it is drawn when the body says where that is (<see cref="IArmObstacle.Drawn"/>).</item>
 /// <item>Hard caps: each back bone and the clavicle turn at most their <see cref="Budget"/> from the drag's start, a smooth squash of the
 /// unknowns that no step can pass, and the result is clamped into every range.</item>
 /// <item>An arm the limb or the lean leaves inside the body is swung about the line from its shoulder to its hand as little as brings it out,
@@ -414,6 +414,9 @@ public static class ArmReachSolver
         private readonly int[] bones;
         // The locals where the drag began, which the stages build on, and the ones being tried with their model space.
         private readonly MotionTransform[] basis, locals, models, scratch;
+        // Where the bones are drawn when the body is measured so, and the pose in scratch as drawn; else null and scratch itself.
+        private readonly DrawnPose? drawn;
+        private readonly MotionTransform[] seen;
         private readonly PinChain limb;
         private readonly LimbRest rest;
         private readonly int upper, forearm, hand;
@@ -423,7 +426,8 @@ public static class ArmReachSolver
         private readonly float[] allowed;
         // How deep each may sink in the reach stages: as at the start, or any depth where the limb alone sinks it deeper at the aim (Allow).
         private float[] leaning;
-        private readonly float armRadius, clear;
+        private readonly float[] radii;
+        private readonly float clear;
         // A body gaze turns the chest: the back's stage turns the chest alone.
         private readonly bool backGazed;
 
@@ -444,6 +448,7 @@ public static class ArmReachSolver
             this.bend = bend;
             this.obstacle = obstacle = obstacle?.Exact;
             parts = obstacle?.Parts ?? 0;
+            drawn = obstacle?.Drawn;
             List<int> list = [skeleton.Bones[arm.Spine[0]].Parent, .. arm.Spine, arm.Clavicle, arm.Upper, arm.Forearm, arm.Hand];
             if (arm.Head >= 0)
                 list.AddRange([arm.Neck, arm.Head]);
@@ -462,6 +467,7 @@ public static class ArmReachSolver
                 basis[i] = start[bones[i]];
             (locals, models) = (new MotionTransform[bones.Length], new MotionTransform[bones.Length]);
             scratch = (MotionTransform[])startModel.Clone();
+            seen = Seen(scratch);
             List<Joint> reach = [];
             foreach (var bone in arm.Spine)
                 reach.Add(For(bone, [Vector3.UnitX, Vector3.UnitY, Vector3.UnitZ], start));
@@ -469,12 +475,13 @@ public static class ArmReachSolver
             joints = [.. reach];
             samples = [(arm.Upper, arm.Forearm, .5f), (arm.Upper, arm.Forearm, 1), (arm.Forearm, arm.Hand, .25f), (arm.Forearm, arm.Hand, .5f),
                 (arm.Forearm, arm.Hand, .75f), (arm.Forearm, arm.Hand, 1)];
-            (armRadius, clear) = arm.Body is { } body ? (body.Arm, body.Torso + body.Arm) : (.03f, .14f);
+            (var thick, clear) = arm.Body is { } body ? (body.Arm, body.Torso + body.Arm) : (.03f, .14f);
+            radii = [.. samples.Select(s => drawn != null ? thick * drawn.Thickness(s.From, s.To) : thick)];
             // How deep each sample sank into each part where the drag began: never pushed out of that, never let deeper.
             allowed = new float[samples.Length * parts];
             for (var s = 0; s < samples.Length; s++)
                 for (var p = 0; p < parts; p++)
-                    allowed[s * parts + p] = Math.Max(0, obstacle!.Depth(p, Point(samples[s], startModel), armRadius, startModel));
+                    allowed[s * parts + p] = Math.Max(0, obstacle!.Depth(p, Point(samples[s], seen), radii[s], seen));
             leaning = allowed;
         }
 
@@ -500,11 +507,12 @@ public static class ArmReachSolver
         public void Allow(MotionTransform[] model)
         {
             leaning = (float[])allowed.Clone();
+            model = Seen(model);
             for (var s = 0; s < samples.Length; s++)
                 for (var p = 0; p < parts; p++)
                 {
                     // Eased in over Sinks of the limb's own sinking, so a point never flips between kept and left out.
-                    var excess = obstacle!.Depth(p, Point(samples[s], model), armRadius, model) - allowed[s * parts + p];
+                    var excess = obstacle!.Depth(p, Point(samples[s], model), radii[s], model) - allowed[s * parts + p];
                     if (excess > 0)
                         leaning[s * parts + p] = excess >= Sinks ? float.PositiveInfinity : allowed[s * parts + p] + excess / (1 - excess / Sinks);
                 }
@@ -513,14 +521,15 @@ public static class ArmReachSolver
         /// <summary>How much deeper than at the drag's start the arm sinks into the body in <paramref name="model"/>, at worst, in metres.</summary>
         public float Sinking(MotionTransform[] model)
         {
-            var worst = 0f;
+            var (worst, pose) = (0f, Seen(model));
+            var at = Aim(model[arm.Hand].Position, pose);
             for (var s = 0; s < samples.Length; s++)
             {
-                var point = Point(samples[s], model);
+                var point = Point(samples[s], pose);
                 // At the aim the body doesn't count: no query (a mesh surface's costs far more than a capsule's).
-                var fade = Fade(point);
+                var fade = Fade(point, at);
                 for (var p = 0; p < parts && fade > 0; p++)
-                    worst = Math.Max(worst, fade * (obstacle!.Depth(p, point, armRadius, model) - allowed[s * parts + p]));
+                    worst = Math.Max(worst, fade * (obstacle!.Depth(p, point, radii[s], pose) - allowed[s * parts + p]));
             }
             return worst;
         }
@@ -612,7 +621,7 @@ public static class ArmReachSolver
             if (Vector3.Distance(model[arm.Hand].Position, model[arm.Upper].Position) < 1e-6f)
                 return;
             var (upperTurn, foreTurn) = (Quaternion.Normalize(model[arm.Upper].Rotation), Quaternion.Normalize(model[arm.Forearm].Rotation));
-            var (byUpper, byFore) = new ArmOut(skeleton, arm, local, model, start[arm.Upper].Rotation, obstacle!, samples, allowed, armRadius, clear, Sinks, aim)
+            var (byUpper, byFore) = new ArmOut(skeleton, arm, local, model, start[arm.Upper].Rotation, obstacle!, samples, allowed, radii, clear, Sinks, aim)
                 .Find(way, Minimise);
             PinSolver.HoldTurn(skeleton, local, model, arm.Upper, Quaternion.Normalize(byUpper * upperTurn));
             PinSolver.HoldTurn(skeleton, local, model, arm.Forearm, Quaternion.Normalize(byFore * foreTurn));
@@ -627,14 +636,16 @@ public static class ArmReachSolver
         {
             for (var i = 1; i < bones.Length; i++)
                 scratch[bones[i]] = models[i];
+            drawn?.Refresh(scratch, seen, bones.AsSpan(1));
+            var at = Aim(models[hand].Position, seen);
             var miss = (weighed ?? models[hand].Position - aim) * PositionWeight;
             (r[0], r[1], r[2]) = (miss.X, miss.Y, miss.Z);
             for (var s = 0; s < samples.Length && parts > 0; s++)
             {
-                var point = Point(samples[s], scratch);
-                var fade = Fade(point);
+                var point = Point(samples[s], seen);
+                var fade = Fade(point, at);
                 for (var p = 0; p < parts; p++)
-                    r[k++] = fade > 0 ? fade * Math.Max(0, obstacle!.Depth(p, point, armRadius, scratch) - leaning[s * parts + p]) * BodyWeight : 0;
+                    r[k++] = fade > 0 ? fade * Math.Max(0, obstacle!.Depth(p, point, radii[s], seen) - leaning[s * parts + p]) * BodyWeight : 0;
             }
             var cost = 0d;
             for (var i = 0; i < k; i++)
@@ -749,8 +760,14 @@ public static class ArmReachSolver
         private static Vector3 Point((int From, int To, float T) sample, ReadOnlySpan<MotionTransform> model) =>
             Vector3.Lerp(model[sample.From].Position, model[sample.To].Position, sample.T);
 
+        /// <summary>A pose as the body is asked with it: as drawn when it is measured so, else itself.</summary>
+        private MotionTransform[] Seen(MotionTransform[] model) => drawn?.Of(model) ?? model;
+
+        /// <summary>The aim as far off as the hand is drawn from where it is built, <paramref name="hand"/>.</summary>
+        private Vector3 Aim(Vector3 hand, MotionTransform[] seen) => drawn == null ? aim : aim + (seen[arm.Hand].Position - hand);
+
         /// <summary>How much the body counts at <paramref name="point"/>: none at the aim, which may well lie on or in the body, all of it from a torso's width away.</summary>
-        private float Fade(Vector3 point) => MotionMath.SmoothStep(Math.Clamp(Vector3.Distance(point, aim) / clear, 0, 1));
+        private float Fade(Vector3 point, Vector3 aim) => MotionMath.SmoothStep(Math.Clamp(Vector3.Distance(point, aim) / clear, 0, 1));
     }
 
     /// <summary><paramref name="vector"/> (a rotation vector) shortened smoothly so it never reaches <paramref name="budget"/> radians: about itself while small.</summary>

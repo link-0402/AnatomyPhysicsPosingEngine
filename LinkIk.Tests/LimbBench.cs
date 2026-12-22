@@ -36,7 +36,7 @@ static class LimbBench
         /// <summary>The bones a leg grows out of: the hips, the buttocks on them and the belly.</summary>
         public IEnumerable<string> Hips => Rig.Bones.Where(b => b.Name is "j_kosi" or "j_sebo_a" || b.Parent == Index["j_kosi"] && !b.Name.StartsWith("j_asi_") && !b.Name.StartsWith("n_sippo_") && !b.Name.StartsWith("j_sebo_")).Select(b => b.Name);
 
-        public (int From, int To, float T, float Radius)[] Balls(string foot)
+        public (int From, int To, float T, float Radius)[] Balls(string foot, BodyArea upper = BodyArea.Thigh, BodyArea lower = BodyArea.Shin)
         {
             var (chain, _) = PinSolver.Limb(Rig, foot);
             var side = foot.EndsWith("_l") ? BodySide.Left : BodySide.Right;
@@ -46,7 +46,7 @@ static class LimbBench
                 var cut = Shape.Limbs.FirstOrDefault(l => l.Area == area && l.Side == side)?.Cuts.MinBy(c => Vector3.DistanceSquared(c.Middle, at));
                 return (from, to, t, cut == null ? .05f : (cut.Width + cut.Depth) / 4);
             }
-            return [.. new[] { .5f, .75f, 1 }.Select(t => Ball(chain.Root, chain.Mid, t, BodyArea.Thigh)), .. new[] { .2f, .4f, .6f, .8f }.Select(t => Ball(chain.Mid, chain.End, t, BodyArea.Shin))];
+            return [.. new[] { .5f, .75f, 1 }.Select(t => Ball(chain.Root, chain.Mid, t, upper)), .. new[] { .2f, .4f, .6f, .8f }.Select(t => Ball(chain.Mid, chain.End, t, lower))];
         }
 
         public (string Name, MotionTransform[] Pose)[] Poses()
@@ -70,16 +70,18 @@ static class LimbBench
     /// How deep a leg really lies in the body as <paramref name="pose"/> has it, by <see cref="LimbClear"/>'s rule (a thigh thinner to the skin of
     /// the hips the nearer it is to them, all counted less towards the foot), but with the body built in that pose and the exact winding number.
     /// </summary>
-    internal static float[] Real(Person who, string foot, MotionTransform[] pose, BodySurface body, BodySurface far)
+    internal static float[] Real(Person who, string foot, MotionTransform[] pose, BodySurface body, BodySurface far) => Real(PinSolver.Limb(who.Rig, foot).Chain, who.Balls(foot), pose, body, far);
+
+    internal static float[] Real(PinChain chain, (int From, int To, float T, float Radius)[] balls, MotionTransform[] pose, BodySurface body, BodySurface far, bool quick = false)
     {
-        var (chain, _) = PinSolver.Limb(who.Rig, foot);
-        return [.. who.Balls(foot).Select(ball =>
+        return [.. balls.Select(ball =>
         {
             var p = Vector3.Lerp(pose[ball.From].Position, pose[ball.To].Position, ball.T);
             float reach = ball.Radius + .005f, whole = body.ClosestSkin(p, reach)?.Distance ?? reach, rest = far.ClosestSkin(p, reach)?.Distance ?? reach;
             float thin = ball.From == chain.Root ? 2 * ball.T - 1 : 1;
             var touch = MathF.Max(MathF.Max(ball.Radius - rest, ball.Radius * thin * thin * (3 - 2 * thin) - whole), 0);
-            if (Winding(body, p) > .6)
+            // The quick way is the library's own winding number, which this bench holds against the exact one.
+            if (quick ? body.Side(0, p) < 0 : Winding(body, p) > .6)
                 touch = MathF.Max(ball.Radius - rest, ball.Radius * thin * thin * (3 - 2 * thin) - whole) + 2 * whole;
             var share = Math.Clamp(Vector3.Distance(p, pose[chain.End].Position) / (.35f * Vector3.Distance(pose[chain.Mid].Position, pose[chain.End].Position)), 0, 1);
             return touch * share * share * (3 - 2 * share);

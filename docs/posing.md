@@ -30,6 +30,7 @@ straight or a backward knee ([below](#where-a-drag-begins)). **Until a plugin re
 | `ReachWay` | The way round a body one drag's whole arm keeps to. | new |
 | `LimbBones` | The bones of an arm, a leg, or the head with the neck. | new |
 | `LimbClear` | Swings an elbow or knee out of a body, the hand or foot kept. | new |
+| `DrawnPose` | Where a posed character's bones are drawn when Customize+ or a body gaze changes them after the plugin. | new |
 | `HandRig`, `HandShapes` | A hand's finger bones; the built-in shapes, and saved ones (`FingerPose.Turns`). | both, saved ones Instant Edit |
 | `MotionMirror` | A bone's twin, and turns and places mirrored. | both |
 | `PosingText` | What a refusal says. A plugin sets its own words once, when it starts. | both |
@@ -208,6 +209,31 @@ range; the very edge of the range is tried too. The side it goes to is kept unti
 costs less than half. `Kept` is that turn, all a guard remembers: put it back after trying poses that aren't shown. When nothing clears the limb, it
 takes the turn it sinks least with, so a straight leg, or one at the end of its hip's range, may stay inside: look at `Last.After`.
 
+**A character that is drawn off its bones.** Customize+ scales, turns and shifts bones after the plugin has written them, and the surface is read as drawn.
+Hand both over as drawn, or the limb is looked for where it isn't seen:
+
+```csharp
+// drawn: the game's model pose at the drag's start; start: the same pose as the plugin wrote it; gazed: start with a gaze's turns, if there is one.
+// Null when nothing is drawn elsewhere.
+var shown = DrawnPose.For(rig, start, drawn, gazed);
+var body = new PosedSurface(surface, rig, start, chain.Bones, self, triangles: true, limb: LimbBones.Of(rig, "j_asi_d_l"), drawn: shown);
+var clear = LimbClear.For(rig, "j_asi_d_l", start, body, shape)!;
+```
+
+`DrawnPose` finds out once which bones have a change of their own and which hand it on to what hangs from them, and then tells for any pose where it will be
+drawn, by the rule of Customize+ 2.2.1.3. The limb's points, its thickness and the body all come from that; the swing itself is made on the built bones.
+There is no limit to how far off a limb may be drawn. Without a profile nothing changes, to the bit.
+
+- **The foot or hand that is seen stays where the drag has it.** The limb swings about the line that keeps the drawn end (`DrawnPose.Line`), and the drawn end
+  keeps its turn. When a profile hands changes on along the limb that is another line than the built one, so the built end moves instead. Exact but for a limb that
+  hands on an uneven scale and a turn or shift besides: no turn of the whole limb makes up for that, and the drawn end still slides a little (below).
+- **A whole arm** goes by the same `PosedSurface` as its obstacle, with `drawn:` too: the arm is solved on its built bones and looked at where it is drawn. Its
+  built hand stays on the aim, as in a plain drag.
+- **A palm that settles** gets it by `HandContactDrag.Draw(shown, gaze)`. The palm is then as large as it is drawn, and `Shift` tells for each pose how far off its bones it is.
+  The fingers still go by their bones as built, and the palm faces as the built hand does.
+- The two poses don't say what is handed on. `DrawnPose` takes what leaves the fewest changes for the bones below, as a profile holds a few. Rare
+  mixes of flags can't be told apart that way (2 of 996 made-up profiles were over 1 mm off, the worst 20 mm).
+
 Ask it with `triangles: true`. Without, `PosedSurface` measures against thinned points, good to a few millimetres, but the depth goes in steps: knees
 jumped by up to 48 mm.
 
@@ -286,6 +312,44 @@ The large steps seated come from the back, which jumps in the drag itself at 207
 On 17 clothed and modded characters (`reader-builds`, `reader-tops`) no side was wrong either, of 31,200 points. There the bench also names 90 leg
 positions as missed, 71 on one very heavy body. In the one looked at, bench and guard draw the line between hips and other thigh in different places;
 the others are open.
+
+`-- drawn <folder> [name]` puts Customize+ profiles on the characters, by its own copy of the plugin's rule, and drags feet, hips and hands in 1 mm steps, a hand also
+with the whole arm. It measures the limb as drawn against the bodies as drawn. On the 18 vanilla characters, 180 foot drags, 288 of the hips and 72 of a hand for each
+profile: how much deeper than at the start the limb is at worst, on average over the drags in mm, without `LimbClear` (the whole arm: with `ReachCapsules`) / asked on
+the built bones / as drawn; then in how many drags it called the limb clear with it over 1 cm in, on the built bones -> as drawn:
+
+| Profile | foot | hips | hand | whole arm |
+|---|---|---|---|---|
+| none | 43 / 32 / 32, 0 -> 0 | 28 / 24 / 24, 7 -> 7 | 48 / 15 / 15, 0 -> 0 | 34 / 12 / 12 |
+| hips 1, 1.12, 1.15 handed on, thigh 1.3, knee 1.25 | 67 / 48 / 48, 40 -> 2 | 39 / 34 / 33, 26 -> 6 | 48 / 17 / 17, 0 -> 0 | 35 / 12 / 12 |
+| the thigh moved by 3 cm alone, thigh 1.3, knee 1.25 | 62 / 44 / 44, 44 -> 0 | 32 / 28 / 27, 41 -> 19 | 48 / 17 / 17, 0 -> 0 | 35 / 12 / 12 |
+| thigh 1.3 and knee 1.25 handed on | 96 / 86 / 82, 146 -> 0 | 49 / 42 / 38, 111 -> 6 | as none | as none |
+| small: hips and thighs .85, arms .8 | 26 / 20 / 17, 43 -> 0 | 21 / 18 / 16, 40 -> 0 | 43 / 24 / 20, 23 -> 4 | 36 / 22 / 18 |
+| large: hips 1.2, thighs and arms 1.4 | 91 / 77 / 74, 69 -> 0 | 53 / 49 / 46, 54 -> 4 | 82 / 30 / 22, 21 -> 0 | 64 / 17 / 18 |
+| arms 1.25, forearms 1.1 | as none | as none | 68 / 26 / 12, 48 -> 0 | 54 / 26 / 16 |
+| thighs 1.3, 1.1, .95 and arms 1.2, .9, 1.3 handed on | 69 / 55 / 52, 116 -> 2 | 34 / 29 / 28, 44 -> 6 | 55 / 12 / 11, 3 -> 0 | 36 / 12 / 11 |
+| an uneven thigh, turned, both handed on | 55 / 49 / 41, 101 -> 0 | 39 / 35 / 33, 43 -> 2 | as none | as none |
+| thigh 1.1, the knee moved 3 cm along it | 51 / 38 / 37, 51 -> 0 | 28 / 24 / 24, 17 -> 11 | as none | as none |
+| the thigh moved to the front and 1.3, both handed on | 68 / 58 / 56, 110 -> 0 | 42 / 37 / 36, 32 -> 4 | as none | as none |
+| bones shifted by 2 to 3 cm | 26 / 20 / 17, 10 -> 0 | 21 / 18 / 18, 21 -> 9 | 46 / 16 / 15, 8 -> 0 | 30 / 13 / 13 |
+| bones turned by 6 to 13 degrees | 37 / 29 / 28, 34 -> 0 | 29 / 25 / 25, 3 -> 1 | 61 / 44 / 25, 51 -> 0 | 55 / 40 / 16 |
+| thighs 1.3 that hand on 1.1, arms 1.1 that hand on 1.25 | 68 / 49 / 49, 47 -> 1 | 36 / 32 / 32, 7 -> 2 | 61 / 17 / 15, 32 -> 0 | 44 / 18 / 13 |
+| all of it at once | 55 / 38 / 38, 19 -> 1 | 34 / 32 / 32, 16 -> 4 | 60 / 15 / 13, 9 -> 0 | 38 / 10 / 12 |
+
+- Over all 14 profiles a limb over 1 cm in was called clear in 1,487 drags of 7,560 on the built bones and in 91 as drawn; without a profile in 7 of 540. The worst of
+  them is 63 mm in, in a hip drag with the largest profile (184 on the built bones). On these 18 no profile's worst got deeper.
+- On `hrbody_chubby`, whose thighs reach past the knee, single cases did: a foot drag with the largest profile called clear 118 mm in (21 on the built bones), a hip drag 49 (16).
+  Without a profile it has such cases too, up to 82 mm: the thickness told for a knee is too thin there.
+- What is left at worst is what a swing can't clear, as without a profile: a leg that is nearly straight. It is more here because the legs are thicker.
+- Any bone and any palm is told where the profile draws it to under .1 mm, in every drag.
+- **The drawn foot or hand stays where the drag has it**, to under .1 mm, with every profile but the ones that hand on an uneven scale and a turn: there it moves by up to 41 mm in
+  a foot drag and 4 in one of the hips. About the built line it moved by up to 10 cm, a hand by 15.
+- A step that touches takes .5 to 1 ms (median by profile and kind of drag; .5 to .8 without a profile), 95% of them at most 2.6 (2.1). On `hrbody_chubby` 1 to 2.8 (.9 to 1.4
+  without). Working out how a character is drawn takes .05 to .3 ms, once as the drag begins, up to 17 in single cases. PC under load.
+- The knee still changes sides at once now and then, by up to 44 cm with the thigh and knee both 1.3 and 1.25 and 17 without a profile; a plugin has to ease that, as before. A thicker
+  leg has to more often: 54 steps over 2 cm in the 180 foot drags for the first profile, 29 without one.
+- The whole arm gains most where the arm is turned or longer. With the largest profile and with all at once it ends 1 and 2 mm deeper on average than on the built bones, and with
+  the small one its worst case is 121 mm instead of 84: the arm is only one of the things that solve weighs.
 
 | Two bodies, ms | vanilla (16,912 triangles) | modded (504,048) |
 |---|---|---|

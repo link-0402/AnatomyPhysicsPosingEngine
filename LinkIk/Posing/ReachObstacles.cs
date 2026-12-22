@@ -26,6 +26,12 @@ public interface IArmObstacle
 
     /// <summary>The same body asked as exactly as it can be, its depth without steps, where this one answers for a quicker stand-in; else itself.</summary>
     IArmObstacle Exact => this;
+
+    /// <summary>
+    /// Where the bones are drawn, for a body measured as it is drawn: <see cref="Depth(int, Vector3, float, ReadOnlySpan{MotionTransform})"/> is then asked
+    /// with the points and the pose as drawn (<see cref="DrawnPose.Of"/>). Null for one that goes by the bones as built.
+    /// </summary>
+    DrawnPose? Drawn => null;
 }
 
 /// <summary>
