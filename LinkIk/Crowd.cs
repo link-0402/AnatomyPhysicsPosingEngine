@@ -32,6 +32,8 @@ public abstract class CrowdPerson {
     internal uint Who;
     /// <summary>The draw object, compared and never followed.</summary>
     internal nint Drawn;
+    /// <summary>Not looked at since its draw object changed.</summary>
+    internal bool Redrawn;
     internal long SeenAt, LookAt;
     /// <summary>What it wears since when, null before the first look, and what was read of that.</summary>
     internal Worn? Worn;
@@ -48,8 +50,23 @@ sealed class Reading {
     public string? Failure;
     public Retry Retry = new();
     public long UsedAt;
-    /// <summary>Measures are of other bones than the game has now.</summary>
-    public bool Misfit;
+    /// <summary>Measures are of other bones or files than there are now.</summary>
+    public bool Stale;
+    /// <summary>The last reading was whole, and Penumbra had an answer.</summary>
+    public bool Sure;
+    /// <summary>The files on disk it was read from, their stamp then, and whether to look if it is still the same.</summary>
+    public string[] Files = [];
+    public int Stamp;
+    public bool Doubted;
+
+    /// <summary>
+    /// Somebody put it on or was redrawn in it, which is when files changed in place show. Bones that don't fit can be tried
+    /// again too: only then, as two people drawn before and after such a change would else have it read in turns for good.
+    /// </summary>
+    public void Doubt() {
+        Doubted = Files.Length > 0;
+        if (Sure) Retry = new();
+    }
 }
 
 /// <summary>What a crowd needs of the game, all on its thread, about people that exist this frame.</summary>
@@ -114,8 +131,9 @@ sealed class Crowd<TPerson>(ICrowdGame game, Func<CharacterInput, BodyMeasures> 
 
     /// <summary>The bones that were read aren't the ones it has, under the same file names: a skeleton mod was updated.</summary>
     public void Misfit(TPerson person) {
-        if (person.Reading is { } reading && reading.Measures == person.Measures && !reading.Retry.Waits) {
-            reading.Misfit = true;
+        // After a redraw a skeleton can still be missing: only what was looked at since counts.
+        if (!person.Redrawn && person.Reading is { } reading && reading.Measures == person.Measures && !reading.Retry.Waits) {
+            reading.Stale = true;
             reading.Retry.Now();
         }
     }
@@ -140,24 +158,34 @@ sealed class Crowd<TPerson>(ICrowdGame game, Func<CharacterInput, BodyMeasures> 
         var person = people.GetValueOrDefault(character);
         // Somebody else at the same address starts over. A redraw is looked at right away.
         if (person == null || person.Who != who || who == Nobody && person.Drawn != drawn) people[character] = person = new() { Who = who };
-        else if (person.Drawn != drawn) person.LookAt = 0;
+        else if (person.Drawn != drawn) (person.LookAt, person.Redrawn) = (0, true);
         (person.Drawn, person.SeenAt) = (drawn, now);
         return person;
     }
 
     static bool Wants(TPerson person, long now) => person.Worn != null && person.Drawn != 0 &&
-        (person.Reading is { } known ? known.Retry.Due(now) : now - person.Since >= SettleMs);
+        (person.Reading is { } known ? known.Doubted || known.Retry.Due(now) : now - person.Since >= SettleMs);
 
     void Look(TPerson person, nint character, ulong signature, long now) {
         person.LookAt = now + CheckMs;
         if (person.Reading != null) person.Reading.UsedAt = now;
-        if (signature == 0 || person.Worn?.Signature == signature) return;
+        if (signature == 0 || person.Worn?.Signature == signature && !person.Redrawn) return;
+        person.Redrawn = false;
         var worn = new Worn(signature, game.RaceFile(character));
-        (person.Worn, person.Since) = (worn, now);
-        Give(person, known.GetValueOrDefault(worn), now);
+        if (person.Worn != worn) {
+            (person.Worn, person.Since) = (worn, now);
+            Give(person, known.GetValueOrDefault(worn), now);
+        }
+        person.Reading?.Doubt();
     }
 
     void Read(TPerson person, nint character, long now) {
+        if (person.Reading is { Doubted: true } doubted) {
+            doubted.Doubted = false;
+            reading = person.Worn!.Value;
+            measurer.Start(new(null, doubted.Files, doubted.Stamp));
+            return;
+        }
         ulong signature = game.Signature(character);
         if (signature != person.Worn!.Value.Signature || game.Copy(character, out answered) is not { } input) {
             // Changed since, or on its way out.
@@ -168,14 +196,22 @@ sealed class Crowd<TPerson>(ICrowdGame game, Func<CharacterInput, BodyMeasures> 
         }
         person.Worn = reading = new(signature, input.RaceFile);
         person.Reading?.Retry.Started();
-        measurer.Start(input);
+        measurer.Start(new(input, Measurer.OnDisk(input), 0));
     }
 
     // It belongs to what was worn when it was copied, whoever wears that now.
     void Finish(Measured result, long now) {
-        ReadMs = result.Ms;
         bool drop = outdated;
         outdated = false;
+        if (result.Job.Input == null) {
+            // Other files under the same names: from the start, and the old measures stay until then.
+            if (!drop && result.Stamp != result.Job.Stamp && known.TryGetValue(reading, out var changed)) {
+                (changed.Stale, changed.Retry) = (true, new());
+                changed.Retry.Now();
+            }
+            return;
+        }
+        ReadMs = result.Ms;
         if (drop) return;
         if (!known.TryGetValue(reading, out var kept)) {
             if (known.Count >= most) known.Remove(known.MinBy(k => k.Value.UsedAt).Key);
@@ -183,9 +219,9 @@ sealed class Crowd<TPerson>(ICrowdGame game, Func<CharacterInput, BodyMeasures> 
         }
         bool whole = answered && result.Measures is { Whole: true };
         // Another try that did no better: users of the old one needn't start over.
-        if (result.Measures != null && (whole || kept.Misfit || kept.Measures == null || result.Measures.Problems.Length < kept.Measures.Problems.Length))
-            (kept.Measures, kept.Misfit) = (result.Measures, false);
-        kept.Failure = result.Failure;
+        if (result.Measures != null && (whole || kept.Stale || kept.Measures == null || result.Measures.Problems.Length < kept.Measures.Problems.Length))
+            (kept.Measures, kept.Stale) = (result.Measures, false);
+        (kept.Failure, kept.Sure, kept.Files, kept.Stamp) = (result.Failure, whole, result.Job.Files, result.Stamp);
         if (!whole) kept.Retry.Failed(now);
         kept.UsedAt = now;
         foreach (var (_, person) in people)
@@ -200,7 +236,11 @@ sealed class Crowd<TPerson>(ICrowdGame game, Func<CharacterInput, BodyMeasures> 
     }
 }
 
-readonly record struct Measured(BodyMeasures? Measures, string? Failure, double Ms);
+/// <summary>Somebody to measure, or without Input only these files to look at: whether their stamp is still this one.</summary>
+sealed record Job(CharacterInput? Input, string[] Files, int Stamp);
+
+/// <summary>Stamp is the files' from before they were read.</summary>
+readonly record struct Measured(Job Job, int Stamp, BodyMeasures? Measures, string? Failure, double Ms);
 
 /// <summary>
 /// One thread below normal priority that measures one person at a time. Left without work it lets go of its buffers and ends,
@@ -210,7 +250,7 @@ sealed class Measurer(Func<CharacterInput, BodyMeasures> measure, Action release
     const int WaitMs = 2000;
 
     readonly object gate = new();
-    CharacterInput? next;
+    Job? next;
     Measured? done;
     bool running, disposed;
 
@@ -219,14 +259,20 @@ sealed class Measurer(Func<CharacterInput, BodyMeasures> measure, Action release
 
     public bool Finished { get { lock (gate) return !Busy || done != null; } }
 
-    public void Start(CharacterInput input) {
+    /// <summary>The files on disk a reading depends on. The game's own don't change.</summary>
+    public static string[] OnDisk(CharacterInput input) =>
+        [.. input.Models.Where(m => !m.Hidden).Select(m => m.File).Append(input.RaceFile ?? "").Where(Path.IsPathRooted).Distinct()];
+
+    public void Start(Job job) {
         lock (gate) {
             if (Busy || disposed) return;
-            (next, Busy) = (input, true);
+            (next, Busy) = (job, true);
             if (running) Monitor.Pulse(gate);
             else {
                 running = true;
-                new Thread(Run) { IsBackground = true, Priority = ThreadPriority.BelowNormal, Name = "LinkIk crowd" }.Start();
+                // Starting a thread waits until it runs, seconds below normal priority on a busy processor. The game mustn't.
+                ThreadPool.UnsafeQueueUserWorkItem(static m =>
+                    new Thread(m.Run) { IsBackground = true, Priority = ThreadPriority.BelowNormal, Name = "LinkIk crowd" }.Start(), this, false);
             }
         }
     }
@@ -249,24 +295,37 @@ sealed class Measurer(Func<CharacterInput, BodyMeasures> measure, Action release
     }
 
     void Run() {
-        while (Next() is { } input) {
+        while (Next() is { } job) {
             long start = System.Diagnostics.Stopwatch.GetTimestamp();
-            Measured result;
-            try { result = new(measure(input), null, 0); }
-            catch (Exception e) { result = new(null, e.Message, 0); }
+            var result = new Measured(job, 0, null, null, 0);
+            try {
+                result = result with { Stamp = Stamp(job.Files) };
+                if (job.Input != null) result = result with { Measures = measure(job.Input) };
+            }
+            catch (Exception e) { result = result with { Failure = e.Message }; }
             lock (gate) done = result with { Ms = System.Diagnostics.Stopwatch.GetElapsedTime(start).TotalMilliseconds };
         }
         release();
     }
 
-    CharacterInput? Next() {
+    static int Stamp(string[] files) {
+        var all = new HashCode();
+        foreach (string file in files) {
+            var info = new FileInfo(file);
+            // One that isn't there has a stamp too: it may come.
+            all.Add(info.Exists ? (info.Length, info.LastWriteTimeUtc.Ticks) : default);
+        }
+        return all.ToHashCode();
+    }
+
+    Job? Next() {
         lock (gate) {
             while (next == null && !disposed)
                 if (!Monitor.Wait(gate, WaitMs) && next == null) break;
-            var input = disposed ? null : next;
+            var job = disposed ? null : next;
             next = null;
-            if (input == null) running = false;
-            return input;
+            if (job == null) running = false;
+            return job;
         }
     }
 }

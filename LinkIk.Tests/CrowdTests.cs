@@ -12,7 +12,7 @@ static class CrowdTests
     /// <summary>A game with people at addresses: who they are, what draws them and what they wear. Counts what it is asked.</summary>
     sealed class Room : ICrowdGame
     {
-        public sealed record Guest(uint Who, nint Drawn, ulong Wears, string? RaceFile = null, bool Answered = true);
+        public sealed record Guest(uint Who, nint Drawn, ulong Wears, string? RaceFile = null, bool Answered = true, string? File = null);
         public readonly Dictionary<nint, Guest> Guests = [];
         public readonly List<nint> Copies = [];
         public int Looks, Calls;
@@ -26,7 +26,7 @@ static class CrowdTests
             var guest = Guests[character];
             answered = guest.Answered;
             // What it wears goes along as its race.
-            return new((ushort)guest.Wears, [], [], guest.RaceFile);
+            return new((ushort)guest.Wears, [], guest.File != null ? [new(guest.File, null)] : [], guest.RaceFile);
         }
     }
 
@@ -208,7 +208,7 @@ static class CrowdTests
         room.Guests[1] = room.Guests[1] with { Wears = 5 };
         Frames(1100, 1, 2, 3);
         Check("crowd: changing back costs nothing", crowd.Find(1)!.Measures == crowd.Find(3)!.Measures && room.Copies.Count == 3);
-        room.Guests[1] = room.Guests[1] with { RaceFile = "other.pbd", Drawn = 111 };
+        room.Guests[1] = room.Guests[1] with { RaceFile = "other.pbd" };
         var before = crowd.Find(1)!.Measures;
         Frames(1100, 1, 2, 3);
         Check("crowd: only a race file changing isn't noticed", crowd.Find(1)!.Measures == before);
@@ -292,6 +292,61 @@ static class CrowdTests
         crowd.Misfit(crowd.Find(5)!);
         Frames(200, 5);
         Check("crowd: bones that don't fit are read again", room.Copies.Count == copies + 1);
+        // Two redrawn at once whose last skeleton comes late, over and over. Only one a frame is looked at.
+        room.Guests[9] = new(9, 109, 42);
+        Frames(1100, 5, 9);
+        copies = room.Copies.Count;
+        for (int i = 0; i < 6; i++)
+        {
+            room.Guests[5] = room.Guests[5] with { Drawn = 2000 + i, Wears = 41 };
+            room.Guests[9] = room.Guests[9] with { Drawn = 3000 + i, Wears = 43 };
+            for (int f = 0; f < 5; f++)
+            {
+                crowd.Update([5, 9], now += 16);
+                crowd.Misfit(crowd.Find(5)!);
+                crowd.Misfit(crowd.Find(9)!);
+            }
+            room.Guests[5] = room.Guests[5] with { Wears = 40 };
+            room.Guests[9] = room.Guests[9] with { Wears = 42 };
+            Frames(600, 5, 9);
+        }
+        Check("crowd: a skeleton that comes late in a redraw starts no reading", room.Copies.Count == copies && crowd.Find(5)!.Measures is { Race: 40 } && crowd.Find(9)!.Measures is { Race: 42 }, $"{room.Copies.Count - copies}");
+        for (int i = 0; i < 40; i++)
+        {
+            crowd.Misfit(crowd.Find(5)!);
+            Frames(32, 5);
+        }
+        int tries = room.Copies.Count - copies;
+        room.Guests[5] = room.Guests[5] with { Drawn = 2100 };
+        Frames(64, 5);
+        crowd.Misfit(crowd.Find(5)!);
+        Frames(64, 5);
+        Check("crowd: bones that never fit are given up, until the next redraw", tries is > 0 and <= 3 && room.Copies.Count - copies == tries + 1, $"{tries}");
+
+        // A mod's file replaced under its name.
+        string mod = Path.Combine(Path.GetTempPath(), $"linkik-{Guid.NewGuid():N}.mdl");
+        try
+        {
+            File.WriteAllBytes(mod, new byte[10]);
+            room.Guests[7] = new(7, 107, 60, File: mod);
+            room.Guests[8] = new(8, 108, 60, File: mod);
+            Frames(1100, 7, 8);
+            var first = crowd.Find(7)!.Measures;
+            copies = room.Copies.Count;
+            room.Guests[7] = room.Guests[7] with { Drawn = 117 };
+            Frames(200, 7, 8);
+            Check("crowd: a redraw in the same files reads nothing", first is { Race: 60 } && room.Copies.Count == copies);
+            File.WriteAllBytes(mod, new byte[11]);
+            room.Guests[7] = room.Guests[7] with { Drawn = 127 };
+            Frames(200, 7, 8);
+            Check("crowd: a file replaced in place is read at the next redraw, once for all", room.Copies.Count == copies + 1 && crowd.Find(7)!.Measures is { Race: 60 } second && second != first && crowd.Find(8)!.Measures == second);
+            File.WriteAllBytes(mod, new byte[12]);
+            crowd.Update([], now += 5000);
+            Frames(300, 7);
+            Check("crowd: and when somebody comes back", room.Copies.Count == copies + 2);
+        }
+        finally { File.Delete(mod); }
+
         // One with a try to make that isn't there doesn't keep the others from being read.
         room.Guests[5] = room.Guests[5] with { Wears = 21 };
         Frames(1100, 5);
@@ -311,6 +366,21 @@ static class CrowdTests
         room.Guests[6] = room.Guests[6] with { Wears = 51 };
         Frames(1100, 5, 6);
         Check("crowd: and starts again", crowd.Find(6)!.Measures is { Race: 51 });
+
+        // On a full processor starting the thread took seconds, and the game waited for it.
+        using var stop = new CancellationTokenSource();
+        for (int i = 0; i < Environment.ProcessorCount * 2; i++) new Thread(() => { while (!stop.IsCancellationRequested) { } }) { IsBackground = true }.Start();
+        var measurers = Enumerable.Range(0, 9).Select(_ => new Measurer(_ => null!, () => { })).ToArray();
+        var starts = Array.ConvertAll(measurers, m =>
+        {
+            long start = System.Diagnostics.Stopwatch.GetTimestamp();
+            m.Start(new(whole, [], 0));
+            return System.Diagnostics.Stopwatch.GetElapsedTime(start).TotalMilliseconds;
+        });
+        stop.Cancel();
+        Array.Sort(starts);
+        Check("crowd: a full processor doesn't hold up who starts a reading", starts[4] < 1, $"{starts[4]:F3} ms, worst {starts[^1]:F1}");
+        foreach (var m in measurers) m.Dispose();
     }
 
     static int most;

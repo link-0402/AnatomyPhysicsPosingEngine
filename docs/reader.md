@@ -80,8 +80,10 @@ if (crowd.Pose(address) is { Measures: { } body } person) {
   has stayed the same for 100 ms. The thread ends after two seconds without work and lets go of its buffers.
 - **Results are kept by what is worn**, the signature and the race file, for 96 outfits, the longest unused out first. Who
   changes back, leaves and returns or wears the same as another isn't read. The old measures stay until the new ones are there.
-  Retries, `ReadAgain` and what isn't noticed are as with `LiveBody`. The same files that Penumbra serves two people as
-  something else count as the same.
+  Retries and `ReadAgain` are as with `LiveBody`. The same files that Penumbra serves two people as something else count as
+  the same.
+- **A file overwritten in place or another race file is noticed at the next redraw**, or when somebody puts the outfit on:
+  the reading thread then looks at the files' size and time, and reads again only if one differs. Without a redraw it isn't.
 - **On the game's thread** each `Update` looks at or copies one person. So everybody is looked at about once a second, and a
   redraw first. Somebody not named for two seconds is forgotten.
 - **`Pose` reads only the bones needed**, about 50 of 270. `BodyMeasures.NeededBy(spots)` says which some spots need: hand that

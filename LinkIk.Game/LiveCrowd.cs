@@ -62,7 +62,10 @@ public sealed class LiveCrowd : IDisposable {
         return good ? person : null;
     }
 
-    /// <summary>As LiveBody's: for a file overwritten in place, or a mod that changes only the race file. The old measures stay until then.</summary>
+    /// <summary>
+    /// For a file overwritten in place or a mod that changes only the race file, while nobody who wears it is redrawn: a redraw
+    /// is noticed. The old measures stay until then.
+    /// </summary>
     public void ReadAgain(nint character) {
         capture.Forget();
         crowd.ReadAgain(character);
