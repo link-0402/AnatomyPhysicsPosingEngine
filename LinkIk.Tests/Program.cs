@@ -72,6 +72,12 @@ if (args.Length >= 2 && args[0] == "outfits")
 // "arm <recording> [frame] [right|left|cost]" and "armoutfits <folder> [names]" measure the arm solver, "armclips <file> <recording>" its limits.
 if (args.Length >= 2 && args[0] == "arm")
     return ArmBench.Table(args[1], args.Length > 2 ? int.Parse(args[2]) : 199, args.Length > 3 ? args[3] : "") ? 0 : 1;
+if (args.Length >= 2 && args[0] == "grip")
+    return GripBench.Table(args[1], args.Length > 2 ? int.Parse(args[2]) : 199) ? 0 : 1;
+if (args.Length >= 2 && args[0] == "way")
+    return WayBench.Table(args[1], args.Length > 2 ? int.Parse(args[2]) : 199) ? 0 : 1;
+if (args.Length >= 2 && args[0] == "gripoutfits")
+    return GripBench.OutfitTable(args[1], args.Length > 2 ? args[2] : "") ? 0 : 1;
 if (args.Length >= 2 && args[0] == "armoutfits")
     return ArmBench.OutfitTable(args[1], args.Length > 2 ? args[2] : "") ? 0 : 1;
 if (args.Length >= 3 && args[0] == "armclips") {

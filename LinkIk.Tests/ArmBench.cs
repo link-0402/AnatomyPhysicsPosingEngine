@@ -217,9 +217,31 @@ static class ArmBench
     {
         yield return (p.UpperSweep(s.Rig, s.Frame), ArmSolver.UpperPress + ArmSolver.Soft, "upper arm");
         yield return (p.ForeSweep(s.Rig, s.Frame), ArmSolver.ForePress + ArmSolver.Soft, "forearm");
-        yield return (p.WristSweep(s.Rig, s.Frame), ArmSolver.HandPress + ArmSolver.Soft, "wrist");
-        for (int i = 0; i < s.Rig.HandLimbs.Length; i++)
-            yield return (ArmPose.HandSweep(s.Rig, s.Frame, i, p.WristAt, p.Hand, p.Setting.Lay), ArmSolver.HandPress, i < ArmRig.PalmLimbs ? "palm" : "fingers");
+        yield return (p.WristSweep(s.Rig, s.Frame), ArmSolver.WristPress + ArmSolver.Soft, "wrist");
+        foreach (var sweep in HandSweeps(s, p.WristAt, p.Hand, p.Grip)) yield return (sweep, ArmSolver.HandPress, "hand");
+    }
+
+    /// <summary>The palm, then each finger's two parts.</summary>
+    internal static IEnumerable<Sweep> HandSweeps(Scene s, Vector3 wrist, Quaternion hand, Grip grip)
+    {
+        for (int i = 0; i < ArmRig.PalmLimbs; i++) yield return ArmPose.PalmSweep(s.Rig, s.Frame, i, wrist, hand);
+        for (int i = 0; i < ArmRig.Fingers * 2; i++) yield return ArmPose.FingerSweep(s.Rig, s.Frame, i / 2, i % 2, grip[i / 2], wrist, hand);
+    }
+
+    // The most room a flat palm has with each finger bent back as far as suits it best.
+    static float FlatRoom(Scene s, Vector3 wrist, Quaternion hand)
+    {
+        float room = float.PositiveInfinity;
+        for (int i = 0; i < ArmRig.PalmLimbs && room > 0; i++) room = MathF.Min(room, Room(s, ArmPose.PalmSweep(s.Rig, s.Frame, i, wrist, hand), ArmSolver.HandPress));
+        for (int i = 0; i < ArmRig.Fingers && room > 0; i++)
+        {
+            float best = float.NegativeInfinity;
+            foreach (float back in new[] { 0f, 12, 24 })
+                best = MathF.Max(best, MathF.Min(Room(s, ArmPose.FingerSweep(s.Rig, s.Frame, i, 0, new(-back, 0), wrist, hand), ArmSolver.HandPress),
+                    Room(s, ArmPose.FingerSweep(s.Rig, s.Frame, i, 1, new(-back, 0), wrist, hand), ArmSolver.HandPress)));
+            room = MathF.Min(room, best);
+        }
+        return room;
     }
 
     // Can this spot be held at all? A far finer grid than the solver's, the same bounds, its own body test. Gives
@@ -256,31 +278,22 @@ static class ArmBench
         for (float turn = -most; turn <= most && turn < 180; turn += 7.5f)
             foreach (float lift in new[] { 0, .005f, .01f, .015f, .02f })
             {
-                float hand = float.NegativeInfinity, lay = 0;
-                foreach (float l in new[] { 0f, 12, 24 })
-                {
-                    var setting = new ArmSetting(turn, 0, 0, 0, lift, l);
-                    var t = ArmPose.HandTurn(rig, seat, setting);
-                    var wrist = ArmPose.WristOf(rig, s.Frame, seat, setting, t);
-                    float room = float.PositiveInfinity;
-                    for (int i = 0; i < rig.HandLimbs.Length && room > 0; i++)
-                        room = MathF.Min(room, Room(s, ArmPose.HandSweep(rig, s.Frame, i, wrist, t, l), ArmSolver.HandPress));
-                    if (room > hand) (hand, lay) = (room, l);
-                }
-                if (hand < 0) continue;
+                var setting = new ArmSetting(turn, 0, 0, 0, lift);
+                var t = ArmPose.HandTurn(rig, seat, setting);
+                if (FlatRoom(s, ArmPose.WristOf(rig, s.Frame, seat, setting, t), t) < 0) continue;
                 found.Stage = Math.Max(found.Stage, 1);
                 for (float raise = -10; raise <= 10; raise += 5)
                     for (float forward = -10; forward <= 10; forward += 5)
                         for (float swing = -125; swing <= 125; swing += 5)
                         {
-                            var pose = ArmPose.Build(rig, s.Frame, seat, new(turn, swing, raise, forward, lift, lay));
+                            var pose = ArmPose.Build(rig, s.Frame, seat, new(turn, swing, raise, forward, lift));
                             if (!pose.Reaches) continue;
                             found.Stage = Math.Max(found.Stage, 2);
                             var strain = ArmLimits.Take(pose.Angles);
                             if (strain.Most < found.Least.Most) (found.Least, found.LeastAt) = (strain, pose.Angles);
                             if (!(strain.Most <= 1)) continue;
                             found.Stage = Math.Max(found.Stage, 3);
-                            float room = Room(s, pose.ForeSweep(rig, s.Frame), ArmSolver.ForePress), wrist = Room(s, pose.WristSweep(rig, s.Frame), ArmSolver.HandPress);
+                            float room = Room(s, pose.ForeSweep(rig, s.Frame), ArmSolver.ForePress), wrist = Room(s, pose.WristSweep(rig, s.Frame), ArmSolver.WristPress);
                             if (wrist < 0) room = MathF.Min(room, wrist);
                             if (room >= 0) found.Stage = Math.Max(found.Stage, 4);
                             if (room <= found.Room) continue;
@@ -524,15 +537,10 @@ static class ArmBench
         var from = last.Setting;
         for (float turn = -14; turn <= 14; turn += 3.5f)
             for (float lift = 0; lift <= .0201f; lift += .0025f)
-                foreach (float lay in new[] { 0f, 12, 24 })
                 {
-                    var hand = new ArmSetting(from.Turn + turn, 0, 0, 0, lift, lay);
+                    var hand = last.Setting with { Turn = from.Turn + turn, Lift = lift };
                     var t = ArmPose.HandTurn(s.Rig, seat, hand);
-                    var wrist = ArmPose.WristOf(s.Rig, s.Frame, seat, hand, t);
-                    bool lies = true;
-                    for (int i = 0; i < s.Rig.HandLimbs.Length && lies; i++)
-                        lies = Room(s, ArmPose.HandSweep(s.Rig, s.Frame, i, wrist, t, lay), ArmSolver.HandPress) >= 0;
-                    if (!lies) continue;
+                    if (FlatRoom(s, ArmPose.WristOf(s.Rig, s.Frame, seat, hand, t), t) < 0) continue;
                     for (float swing = -14; swing <= 14; swing += 3.5f)
                         for (float raise = -4; raise <= 4; raise += 4)
                             for (float forward = -4; forward <= 4; forward += 4)
@@ -540,9 +548,8 @@ static class ArmBench
                                 var p = ArmPose.Build(s.Rig, s.Frame, seat, hand with { Swing = from.Swing + swing,
                                     Raise = Math.Clamp(from.Raise + raise, -12, 12), Forward = Math.Clamp(from.Forward + forward, -12, 12) });
                                 if (ArmSolver.Near(last, p) && ArmLimits.Keep(p.Angles).Most <= 1 && Room(s, p.ForeSweep(s.Rig, s.Frame), ArmSolver.ForePress) >= 0 &&
-                                    Room(s, p.WristSweep(s.Rig, s.Frame), ArmSolver.HandPress) >= 0 && Room(s, p.UpperSweep(s.Rig, s.Frame), ArmSolver.UpperPress) >= 0) return true;
+                                    Room(s, p.WristSweep(s.Rig, s.Frame), ArmSolver.WristPress) >= 0 && Room(s, p.UpperSweep(s.Rig, s.Frame), ArmSolver.UpperPress) >= 0) return true;
                             }
-                    break; // fingers bent back further only leave less
                 }
         return false;
     }
@@ -570,7 +577,7 @@ static class ArmBench
     internal static bool Sways(Scene s, int count, float by)
     {
         var spots = Spots(s, .06f).Where(a => Find(s, a).State == ArmState.Held).Take(count).ToArray();
-        int flickers = 0, places = 0, pops = 0, lost = 0, faults = 0, frames = 0;
+        int flickers = 0, places = 0, pops = 0, lost = 0, faults = 0, frames = 0, twitches = 0, restless = 0;
         string worst = "";
         float most = 0;
         Parallel.For(0, spots.Length, n =>
@@ -580,8 +587,11 @@ static class ArmBench
             // Settled first: what it does on the way to comfort is no flicker.
             for (int i = 0; i < 300; i++) solver.Update(s.Frame, spot, s.Points, s.Own, 1 / 60f);
             List<Vector3> elbow = [], tips = [];
-            int gone = 0, jumped = 0, avoidable = 0;
+            int gone = 0, jumped = 0, avoidable = 0, twitch = 0;
             float far = 0;
+            var grip = solver.Pose.Grip;
+            Span<int> opened = stackalloc int[ArmRig.Fingers];
+            opened.Fill(-100);
             var way = Vector3.Normalize(Square(spot.Outward) + spot.Outward * (n % 3 - 1));
             for (int i = 0; i < 960; i++)
             {
@@ -601,6 +611,14 @@ static class ArmBench
                     if (state != ArmState.Held) break;
                     continue;
                 }
+                // A finger that snaps open and closes again.
+                for (int f = 0; f < ArmRig.Fingers; f++)
+                {
+                    float bent = solver.Pose.Grip[f].X + solver.Pose.Grip[f].Y - grip[f].X - grip[f].Y;
+                    if (bent < -2) opened[f] = i;
+                    else if (bent > .2f && i - opened[f] < 15) (twitch, opened[f]) = (twitch + 1, -100);
+                }
+                grip = solver.Pose.Grip;
                 var (_, e, w) = solver.Pose.Joints(s.Frame);
                 elbow.Add(e);
                 tips.Add(w + Pointing(s, solver.Pose) * .17f);
@@ -613,13 +631,15 @@ static class ArmBench
             lock (spots)
             {
                 (flickers, pops, lost, faults, frames) = (flickers + flicker, pops + jumped, lost + gone, faults + avoidable, frames + elbow.Count);
+                twitches += twitch;
+                if (twitch > 4) restless++; // more than once a breath
                 if (flicker + avoidable > 0) places++;
                 if (far > most) (most, worst) = (far, Place(s, spot));
             }
         });
         // Nearly every spot has to be calm. A few lie where the arm has to give way on every breath.
-        bool ok = places <= MathF.Ceiling(spots.Length * .125f) && pops <= frames * .002f;
-        Console.WriteLine($"  {(ok ? "ok  " : "FAIL")} {spots.Length} spots swaying {by * 1000:F1} mm for 16 s: {places} spots not calm, {flickers} moves there and back, {pops} moves over 5 mm in a frame, at most {most * 1000:F1} mm ({worst}), let go {lost} times in {frames} frames, {faults} with an arm within a step");
+        bool ok = places <= MathF.Ceiling(spots.Length * .125f) && pops <= frames * .002f && restless <= MathF.Ceiling(spots.Length * .125f);
+        Console.WriteLine($"  {(ok ? "ok  " : "FAIL")} {spots.Length} spots swaying {by * 1000:F1} mm for 16 s: {places} spots not calm, {flickers} moves there and back, {pops} moves over 5 mm in a frame, at most {most * 1000:F1} mm ({worst}), fingers snap open and shut {twitches} times, often at {restless} spots, let go {lost} times in {frames} frames, {faults} with an arm within a step");
         return ok;
     }
 
@@ -679,7 +699,8 @@ static class ArmBench
                 last = solver.Pose;
                 line.Joints = MathF.Max(line.Joints, ArmLimits.Keep(last.Angles).Most);
                 foreach (var (sweep, press, _) in Limbs(s, last))
-                    if (Room(s, sweep, press) < 0) line.Bad++;
+                    // Near the hole where the arm was the points now and then take free space for body: the mesh has the last word.
+                    if (Room(s, sweep, press) < 0 && s.Truth.Gap(sweep, press) + press < 0) line.Bad++;
                 if (step % 8 == 0) lock (sampled) sampled.Add(last);
             }
         });
@@ -802,6 +823,22 @@ static class ArmBench
     public static bool OutfitTable(string folder, string only)
     {
         bool ok = true, left = false;
+        foreach (var s in Outfitted(folder, only, () => left = !left))
+        {
+            Animated(s, "the rest pose's own arm");
+            ok &= Coverage(s, .06f, only.Length > 0);
+            ok &= Slides(s, 30, 40);
+            ok &= Sways(s, 40, .003f);
+        }
+        ok &= Missed(only.Length == 0);
+        Console.WriteLine(ok ? "arm on outfits: all checks passed" : "arm on outfits: FAILED");
+        return ok;
+    }
+
+    /// <summary>The outfits one by one, each in its rest pose.</summary>
+    /// <param name="left">Told once for each: which arm.</param>
+    internal static IEnumerable<Scene> Outfitted(string folder, string only, Func<bool> left)
+    {
         foreach (string file in Directory.GetFiles(folder, "*.gear").Order())
         {
             string name = Path.GetFileNameWithoutExtension(file);
@@ -815,16 +852,8 @@ static class ArmBench
             var data = new BodyData(plain.Bones.ToArray(), plain.Positions.ToArray(), [.. Enumerable.Range(0, plain.Positions.Length).Select(v => plain.Weights(v).ToArray())],
                 plain.Pieces.ToArray(), [.. Enumerable.Range(0, plain.Pieces.Length).Select(p => plain.Faces(p).ToArray())], regions).Joined();
             // Every second one with the other arm.
-            var s = Make(name, Outfits.Rest(data), data, left);
-            left = !left;
-            Animated(s, "the rest pose's own arm");
-            ok &= Coverage(s, .06f, only.Length > 0);
-            ok &= Slides(s, 30, 40);
-            ok &= Sways(s, 40, .003f);
+            yield return Make(name, Outfits.Rest(data), data, !left());
         }
-        ok &= Missed(only.Length == 0);
-        Console.WriteLine(ok ? "arm on outfits: all checks passed" : "arm on outfits: FAILED");
-        return ok;
     }
 
     /// <summary>How many samples of the game's own clips lie inside the limits.</summary>

@@ -5,17 +5,28 @@ namespace LinkIk;
 /// <summary>
 /// The four choices an arm has once its hand rests on a spot, in degrees from the natural ones: the hand's turn
 /// on the skin, the elbow's swing about the line from shoulder to wrist (positive outward), the collarbone's
-/// raise and its forward turn. Lift takes the palm off the spot, metres. Lay bends the four fingers back.
+/// raise and its forward turn. Lift takes the palm off the spot, metres. Pitch tips its knuckles toward the skin
+/// and its heel away, Rock the thumb's side toward the skin and the little finger's away.
 /// </summary>
-public readonly record struct ArmSetting(float Turn, float Swing, float Raise, float Forward, float Lift, float Lay);
+public readonly record struct ArmSetting(float Turn, float Swing, float Raise, float Forward, float Lift = 0, float Pitch = 0, float Rock = 0);
+
+/// <summary>
+/// The fingers against a flat hand, in degrees: X bends one at its first joint and Y at its second, toward the
+/// palm. Index finger first, the thumb last: flat, it lies beside the palm.
+/// </summary>
+[System.Runtime.CompilerServices.InlineArray(ArmRig.Fingers)]
+public struct Grip {
+    Vector2 first;
+}
 
 /// <summary>Where the hand rests, in body space: the spot, the way the skin faces and the way the fingers point.</summary>
 readonly record struct Seat(Vector3 Spot, Vector3 Outward, Vector3 Fingers);
 
 /// <summary>One complete arm: what is tested is what is written.</summary>
-public readonly struct ArmPose {
+public readonly partial struct ArmPose {
     public ArmSetting Setting { get; }
     public ArmAngles Angles { get; }
+    public Grip Grip { get; private init; }
     // Body space.
     internal readonly Vector3 ShoulderAt, ElbowAt, WristAt;
     internal readonly Quaternion Collar, Upper, Fore, Hand;
@@ -34,8 +45,12 @@ public readonly struct ArmPose {
     /// <summary>The hand alone: it does not depend on the elbow or the collarbone.</summary>
     internal static Quaternion HandTurn(ArmRig rig, in Seat seat, in ArmSetting s) {
         var fingers = Vector3.Transform(seat.Fingers, Quaternion.CreateFromAxisAngle(seat.Outward, s.Turn * rig.Out * ArmRig.Degree));
-        return ArmRig.Basis(fingers, -seat.Outward) * rig.PalmTurn;
+        var tilt = Quaternion.CreateFromAxisAngle(Vector3.UnitZ, s.Pitch * ArmRig.Degree) * Quaternion.CreateFromAxisAngle(Vector3.UnitX, -s.Rock * rig.ThumbSide * ArmRig.Degree);
+        return ArmRig.Basis(fingers, -seat.Outward) * tilt * rig.PalmTurn;
     }
+
+    /// <summary>The same arm with its fingers bent so.</summary>
+    internal ArmPose With(in Grip grip) => this with { Grip = grip };
 
     internal static Vector3 WristOf(ArmRig rig, in ArmFrame frame, in Seat seat, in ArmSetting s, Quaternion hand) {
         var palm = rig.PalmPoint;
@@ -123,26 +138,23 @@ public readonly struct ArmPose {
             limb.RadiusA * thick, limb.RadiusB * thick);
     }
 
-    internal static Sweep HandSweep(ArmRig rig, in ArmFrame f, int limb, Vector3 wrist, Quaternion hand, float lay) {
+    internal static Sweep PalmSweep(ArmRig rig, in ArmFrame f, int limb, Vector3 wrist, Quaternion hand) {
         var l = rig.HandLimbs[limb];
-        if (limb >= ArmRig.PalmLimbs && limb < ArmRig.PalmLimbs + 4 && lay != 0) {
-            var turn = LayTurn(rig, lay);
-            l = l with { B = l.A + Vector3.Transform(l.B - l.A, turn) };
-        }
-        var (a, b, thick) = (l.A * f.AlongHand, l.B * f.AlongHand, f.ThickHand);
-        if (limb >= ArmRig.PalmLimbs) {
-            // The knuckle goes with the hand, the rest with the finger's own size.
-            var knuckle = rig.Knuckles[limb - ArmRig.PalmLimbs];
-            var size = f.Fingers[limb - ArmRig.PalmLimbs];
-            (a, b, thick) = (knuckle * f.AlongHand + (l.A - knuckle) * size.X, knuckle * f.AlongHand + (l.B - knuckle) * size.X, size.Y);
-        }
-        return new(f.ToWorld(wrist + Vector3.Transform(a, hand)), f.ToWorld(wrist + Vector3.Transform(b, hand)), l.RadiusA * thick, l.RadiusB * thick);
+        return new(f.ToWorld(wrist + Vector3.Transform(l.A * f.AlongHand, hand)), f.ToWorld(wrist + Vector3.Transform(l.B * f.AlongHand, hand)),
+            l.RadiusA * f.ThickHand, l.RadiusB * f.ThickHand);
     }
 
-    // In the hand's frame: the fingers' way turned toward the back of the hand.
-    static Quaternion LayTurn(ArmRig rig, float lay) {
-        var way = Vector3.Transform(Vector3.UnitX, Quaternion.Inverse(rig.PalmTurn));
-        return Quaternion.CreateFromAxisAngle(Vector3.Cross(rig.PalmSide, way), lay * ArmRig.Degree);
+    /// <param name="part">0 up to the finger's second joint, 1 from there to the tip.</param>
+    internal static Sweep FingerSweep(ArmRig rig, in ArmFrame f, int finger, int part, Vector2 bend, Vector3 wrist, Quaternion hand) {
+        var l = rig.FingerLimbs[finger * 2 + part];
+        var (knuckle, middle) = (rig.Knuckles[finger], rig.Middles[finger]);
+        var (first, second) = rig.Bent(finger, bend);
+        if (part == 1) l = l with { A = middle + Vector3.Transform(l.A - middle, second), B = middle + Vector3.Transform(l.B - middle, second) };
+        // The knuckle goes with the hand, the rest with the finger's own size.
+        var size = f.Fingers[finger];
+        var a = knuckle * f.AlongHand + Vector3.Transform(l.A - knuckle, first) * size.X;
+        var b = knuckle * f.AlongHand + Vector3.Transform(l.B - knuckle, first) * size.X;
+        return new(f.ToWorld(wrist + Vector3.Transform(a, hand)), f.ToWorld(wrist + Vector3.Transform(b, hand)), l.RadiusA * size.Y, l.RadiusB * size.Y);
     }
 
     /// <summary>Shoulder, elbow and wrist in the common space.</summary>
@@ -150,7 +162,7 @@ public readonly struct ArmPose {
         (frame.ToWorld(ShoulderAt), frame.ToWorld(ElbowAt), frame.ToWorld(WristAt));
 
     /// <summary>
-    /// Write the arm into the model pose it was read from: collarbone, both arm bones, the flat hand and the
+    /// Write the arm into the model pose it was read from: collarbone, both arm bones, the hand, its fingers and the
     /// three helpers the way the game's clips turn them. Everything hanging on them comes along. Scales stay.
     /// </summary>
     public void Write(ArmRig rig, in ArmFrame frame, Span<Matrix4x4> model, in Matrix4x4 modelToWorld) {
@@ -178,12 +190,17 @@ public readonly struct ArmPose {
                 model[b] *= moved[bone.IndexOf(carrier)];
                 continue;
             }
-            // Straight fingers as at rest, turned at the knuckle as they were tested.
+            // From the rest, turned at both joints as they were tested.
             var knuckle = rig.Knuckles[finger] * along;
-            var turned = Matrix4x4.CreateFromQuaternion(finger == ArmRig.Fingers - 1 ? rig.ThumbTurn : LayTurn(rig, Setting.Lay));
+            var (first, second) = rig.Bent(finger, Grip[finger]);
             var rest = rig.InHand(b);
-            rest.Translation = knuckle + (rest.Translation - rig.Knuckles[finger]) * (frame.Fingers[finger].X / frame.Size);
-            model[b] = Scale(model[b]) * rest * Matrix4x4.CreateTranslation(-knuckle) * turned * Matrix4x4.CreateTranslation(knuckle) * hand;
+            float size = frame.Fingers[finger].X / frame.Size;
+            rest.Translation = (rest.Translation - rig.Knuckles[finger]) * size;
+            if (rig.PastMiddle(b, finger)) {
+                var middle = (rig.Middles[finger] - rig.Knuckles[finger]) * size;
+                rest = rest * Matrix4x4.CreateTranslation(-middle) * Matrix4x4.CreateFromQuaternion(second) * Matrix4x4.CreateTranslation(middle);
+            }
+            model[b] = Scale(model[b]) * rest * Matrix4x4.CreateFromQuaternion(first) * Matrix4x4.CreateTranslation(knuckle) * hand;
         }
 
         static Matrix4x4 Scale(in Matrix4x4 m) => Matrix4x4.CreateScale(new Vector3(m.M11, m.M12, m.M13).Length(),

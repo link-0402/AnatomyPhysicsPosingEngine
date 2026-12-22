@@ -19,9 +19,9 @@ the skin, `outward` the way the skin faces there, taken over about a palm's widt
 body that are this arm, and a `PointSurface` must be bound to the same ones. Pass a direction for the fingers and
 how far the hand may turn off it, or leave it out for any turn that suits the arm.
 
-`Update` allocates nothing. A hand at rest costs about 11 body queries a frame, 15 at most in 99 of 100 frames: 0.1 to
-0.2 ms. One that slides 5 mm a frame needs more where its arm has to give way: about 50 queries in one frame of ten,
-about 220 in one of a hundred, 2 to 4 ms at most. A search takes about ten calls of 60 queries and 1 ms each, 28 calls
+`Update` allocates nothing. A hand at rest costs about 16 body queries a frame, 38 at most in 99 of 100 frames: 0.2 to
+0.4 ms. One that slides 5 mm a frame needs more where its arm has to give way: about 65 queries in one frame of ten,
+about 210 in one of a hundred, 2 to 4 ms at most. A search takes about 14 calls of 60 queries and 1 ms each, 53 calls
 at most so far.
 
 The arm is read as it is this frame: bones scaled with all that hangs on them are longer, and the limbs tested with
@@ -38,7 +38,7 @@ them. A mirrored body or bone is not usable.
 | Refused | No arm can hold this spot | Nothing. It looks again by itself: at once when the spot is 25 mm away, and every half second when it moved 5 mm, staying Refused until there is an arm |
 
 `Pose` moves the elbow and the wrist by at most 25 mm from one held frame to the next. A pose further away is only
-reached by a new search. How to get there without a jump is the caller's: it knows what the arm did before.
+reached by a new search. How to get there without a jump: see The way there.
 
 A spot may move while it is searched for. One that jumps begins the search again. One that drifts does not, but the
 search then starts over instead of refusing, so a spot that keeps moving is held or still searched for, never refused.
@@ -48,16 +48,17 @@ first time or is no longer given, the hand stays as it lies, if that is within i
 ## What is solved
 
 A hand on a spot leaves the arm four choices: the hand's turn on the skin, the elbow's swing about the line from
-shoulder to wrist, and the collarbone's raise and forward turn. Two more numbers fit the hand: lift takes the palm up
-to 2 cm off the spot where the skin is hollow, lay bends the fingers back. `ArmSetting` holds these six.
-`ArmPose.Build` makes the whole arm of them, collarbone to hand, exactly. What is tested is what is written.
+shoulder to wrist, and the collarbone's raise and forward turn. Three more numbers fit the palm: lift takes it up
+to 2 cm off the spot where the skin is hollow, pitch and rock tip it by up to 20 degrees. `ArmSetting` holds these seven,
+and `Grip` two bends for every finger. `ArmPose.Build` makes the whole arm of them, collarbone to hand, exactly. What is
+tested is what is written.
 
 - **Search.** Seat the hand first, at every 10 degrees of turn: it does not depend on the arm. Then judge the joints
   of every arm on a grid, which needs no body query, sort by comfort, and test against the body best first. A limb
   that is 5 cm inside rules out every arm whose joints lie less than that away. From the nearest misses, walk
   toward more room. Then the same with softer flesh (see The limbs). Only then is the spot refused.
 - **Hold.** Rebuild the arm from the same choices for this frame's spot and body, and test all of it. Each frame
-  tries one small step toward comfort, which must pass the test itself, and lets the palm and the fingers down again.
+  tries one small step toward comfort, which must pass the test itself, lets the palm down again and closes the fingers.
   When the held arm fails, seat the hand anew and climb toward more room, then do the same from turns of the hand
   beside it, for about 200 queries.
 - **Dead bands.** The arm gives way with less than 3 mm to spare and goes back toward comfort only down to 6 mm. The
@@ -89,15 +90,45 @@ The elbow only bends. A pose that turns it sideways is no arm.
 
 The arm meets the body as tapered limbs: the upper arm from 42 % of its length (above that is the shoulder's own
 flesh, inside the body in any pose), the forearm, the wrist, three across the palm, four fingers and the thumb. Their radii
-are measured on the body's mesh. They stop at the strongest bare arm the game has: a wider sleeve is cloth, and
+are measured on the body's mesh. A finger has two, one to each side of its middle joint. They stop at the strongest bare arm the game has: a wider sleeve is cloth, and
 cloth gives. So a wide sleeve can go a few centimetres into the body where the arm in it does not.
 
-The forearm, wrist and hand may press in 6 mm, the upper arm 10 mm. A new arm needs 3 mm to spare, the hand and wrist
+The forearm and wrist may press in 6 mm, the hand 5 mm, the upper arm 10 mm. A new arm needs 3 mm to spare, the hand and wrist
 do not: they lie on the skin. Where no arm fits like that, flesh gives: the search goes over the same arms again with
 9 mm more for the upper arm, forearm and wrist, least deep first, and the hold keeps that (`Give`). The hand gets
 nothing extra. The game's own idle arms go 15 to 34 mm in.
 
-The hand is flat. Bending the fingers to the body comes after.
+## The grip
+
+The palm lies along the skin, and every finger closes by itself until it lies 1 mm in it: first both joints, then the
+second alone once the first part touches. A gap divided by the longest lever to the joint gives a turn that cannot go too
+far. The fingers close at 150 degrees a second, so they do it while the hand lands. A finger with nothing in its reach
+stays relaxed, 12 degrees bent.
+
+The answer of a `PointSurface` is a few millimetres too near where skin curves, so there a finger can stay that far off.
+Close to the hole an arm left out of the body leaves, it now and then takes free space for body. A finger that closed into
+such a place goes back to where it was and stays there until the hand has moved 5 mm.
+
+## The way there
+
+```csharp
+var way = new ArmWay(rig);                     // one per hand
+
+// Once solver.Pose is there, or when it is to be let go:
+if (way.Find(frame, model, modelToWorld, solver.Pose, clearance, own))
+    way.Write(share, frame, solver.Pose, model, modelToWorld);   // share: 0 the animation, 1 the held arm
+way.Release();                                 // once there: the way back is another one
+```
+
+`ArmWay` takes the arm from the animated pose to the held one and back, round the body. The wrist leaves the skin straight
+out, goes round the trunk by its front and comes straight down onto the spot, fingers open until the last part. The arm is
+tested at ten places of the way and halfway between them. Where a limb would be in the body, that place is moved, wrist and
+elbow, until it is not. A limb may be as deep in the body as the animation has it. An elbow that has to hurry from one place
+to the next counts too. What is written goes the same way round as what was tested, there and back.
+
+`Find` takes as many calls as it needs, and allocates nothing. From an arm at the side it makes about 180 body queries, from
+a hand elsewhere on the body about 250, 3,000 at most. `Excess` says how much deeper than allowed the way still goes.
+`Write` always goes along it, or along the best one so far while `Find` is still looking: a hand has to get back somehow.
 
 ## Tests
 
@@ -107,6 +138,9 @@ The hand is flat. Bending the fingers to the body comes after.
 dotnet run --project LinkIk.Tests -c Release -- arm <recording> [frame] [right|left|cost]
 dotnet run --project LinkIk.Tests -c Release -- armoutfits <folder> [names]
 dotnet run --project LinkIk.Tests -c Release -- armclips <file> <recording>
+dotnet run --project LinkIk.Tests -c Release -- grip <recording> [frame]
+dotnet run --project LinkIk.Tests -c Release -- gripoutfits <folder> [names]
+dotnet run --project LinkIk.Tests -c Release -- way <recording> [frame]
 ```
 
 The first two put a hand on spots all over the body, with any turn of the hand and with four given directions, and
@@ -114,12 +148,22 @@ compare with an exhaustive search on a finer grid. The limbs of every arm held a
 triangle by triangle. Up to 48 of the arms a body are written into the bones, to see that the joints are where they were
 tested and, on a body with skin on its hands, that the palm lies on the spot. Then the hand slides, 5 mm a frame: every
 step is tested with the points, every eighth against the mesh. Where it lets go, a dense look around the last arm says
-whether one was within a step after all. Last, the spot sways 3 mm for 16 seconds, and moves there and back are counted.
+whether one was within a step after all. Last, the spot sways 3 mm for 16 seconds, and moves there and back are counted, of the arm and
+of each finger.
+
+`grip` measures how far palm and fingers of every held hand are from the mesh. `way` goes to held hands from the animated
+arm, from an arm at the side and from hands elsewhere, and measures the arm against the mesh all along, next to joints blended
+straight over.
 
 On the recording (both arms) and 16 bodies:
 
-- The solver misses 1.6 % and 0.7 % of what the exhaustive search holds with 5 mm to spare.
-- No limb of 2,425 arms goes into the mesh further than allowed.
-- Sliding, the hand lets go at one step in 30. In a third of those cases an arm was within a step and was not found.
-- Swaying, 617 of 648 spots stay calm. At the others the arm twitches or lets go now and then. A single frame can move
+- The solver misses 0.5 % and 1.0 % of what the exhaustive search holds with 5 mm to spare.
+- No limb of 2,989 arms goes into the mesh further than allowed.
+- Sliding, the hand lets go at one step in 25. In a fifth of those cases an arm was within a step and was not found.
+- Fingers in reach of the body lie 0 to 0.5 mm off the mesh at the median and 1 to 4 mm at the worst tenth. The deepest place of a
+  hand is 5.5 mm in, 3 mm for most bodies. Three of 16 bodies miss the bench's bounds (4 mm at the worst tenth, 5 mm deep) by up to 0.5 mm.
+- The way stays within 3 mm of what is allowed in 57 of 63 cases from an arm at the side and in 158 of 189 from a hand elsewhere;
+  joints blended straight over do in 50 and 48. Most of the others end at the head or on the other arm. From the recording's own pose, arms folded with the hands 2 to 3 cm in the body, it never
+  does: it goes another 7 mm (left) and 24 mm (right) deeper at the median, against 39 and 28 blended. The `way` bench fails on that.
+- Swaying, 670 of 702 spots stay calm. At the others the arm twitches or lets go now and then. A single frame can move
   the fingertips up to 30 mm where the hand has to turn.

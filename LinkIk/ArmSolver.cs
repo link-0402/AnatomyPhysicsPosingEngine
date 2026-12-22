@@ -28,7 +28,7 @@ public enum ArmState {
 /// comfortable arm in small steps that pass the test themselves. A pose far away is only ever reached by a new
 /// search, never by a jump. One instance per hand. Allocates only when created.
 /// </summary>
-public sealed class ArmSolver {
+public sealed partial class ArmSolver {
     // Metres clear of the body that taking a pose needs beyond holding it. Not for the wrist and the hand: they lie on it.
     const float Reserve = .003f;
     // While held the arm gives way below the reserve and goes toward comfort only down to this. Between the two it
@@ -37,18 +37,17 @@ public sealed class ArmSolver {
     const float Ease = .006f, HandEase = .003f, HandLoose = .005f;
     const int RepairMost = 200;  // body queries spent on keeping a hold before it lets go
     // Metres a limb may press into the body, the way flesh gives. The game's own idle arms go 15 to 34 mm in.
-    internal const float HandPress = .006f, ForePress = .006f, UpperPress = .01f;
+    internal const float HandPress = .005f, WristPress = .006f, ForePress = .006f, UpperPress = .01f;
     // Where no arm fits like that, flesh gives this much more under it, still less than under an idle arm. Never under the hand.
     internal const float Soft = .009f;
     const float LiftMost = .02f;
     const float JumpMost = .025f;  // metres the elbow and the wrist may move in one step while held
-    const float SwingSpeed = 120, TurnSpeed = 90, CollarSpeed = 30, LiftSpeed = .02f, LaySpeed = 30; // a second
+    const float SwingSpeed = 120, TurnSpeed = 90, CollarSpeed = 30, LiftSpeed = .02f; // a second
     const float FollowMost = 5;  // degrees a call that a given way for the fingers takes a held hand along
     const float DriftMost = .005f; // metres around where a search began for which its refusal stands
     const float AgainAfter = .5f;  // seconds a refusal stands for a spot that only drifts away from there
     const int Turns = 36, Swings = 25, Variants = 5;
     const float NearMiss = .06f, JointMiss = .03f, MostPast = 1.25f, Past = 1000;
-    static readonly float[] lays = [0, 12, 24], smallLays = [0, 3, 10, 24];
     static readonly Vector2[] collars = [new(0, 0), new(10, 0), new(-10, 0), new(0, 10), new(0, -10), new(10, 10), new(-10, -10), new(10, -10), new(-10, 10)];
 
     readonly ArmRig rig;
@@ -67,13 +66,15 @@ public sealed class ArmSolver {
     ArmSetting setting;
     // The way the hand's turn is counted from, in body space.
     Vector3 fingers;
-    // Of the held arm: the arm's own room, the hand's and that of the four fingers.
-    float armRoom, palmRoom, fingerRoom;
+    // Of the held arm: the arm's own room and the palm's.
+    float armRoom, palmRoom;
     float give; // how much further than usual the arm may press in: nothing, or Soft
     float tight; // the last arm's least room without what the wrist is spared
     // The hand does not depend on the elbow or the collarbone: within one call each hand is tested once.
-    (float Turn, float Lift, float Lay) handOf;
-    float handRoom, handFingers;
+    (float Turn, float Lift, float Pitch, float Rock) handOf;
+    float handRoom;
+    Grip handGrip;
+    float closing; // degrees a finger may close in this call
     int handTight; // the limb with the least room last time goes first
 
     public ArmState State { get; private set; }
@@ -103,7 +104,7 @@ public sealed class ArmSolver {
     /// <param name="queries">About how many body queries a search may make in this call. With none it does not go on.</param>
     public ArmState Update(in ArmFrame frame, in ArmAsk ask, IBodyClearance body, ReadOnlySpan<Part> own, float seconds, int queries = 60) {
         Queries = 0;
-        handOf = (float.NaN, 0, 0);
+        handOf = (float.NaN, 0, 0, 0);
         if (!frame.IsValid || !Seated(frame, ask, out var seat, out float most)) return State = ArmState.None;
         if (held) return State = Hold(frame, seat, most, body, own, Math.Clamp(seconds, 0, .1f));
         if (refused) {
@@ -168,7 +169,7 @@ public sealed class ArmSolver {
         while (turn < Turns && Queries < queries) {
             float angle = (turn + 1) / 2 * (turn % 2 == 0 ? 1 : -1) * 360f / Turns;
             turn++;
-            if (MathF.Abs(angle) > most + .01f || !SeatHand(frame, seat, new(angle, 0, 0, 0, 0, 0), body, own, out var hand)) continue;
+            if (MathF.Abs(angle) > most + .01f || !SeatHand(frame, seat, new(angle, 0, 0, 0), body, own, out var hand)) continue;
             foreach (var c in collars)
                 for (int i = 0; i < Swings; i++) {
                     var s = hand with { Swing = (i - Swings / 2) * 10, Raise = c.X, Forward = c.Y };
@@ -259,7 +260,11 @@ public sealed class ArmSolver {
 
     // The arm is clear. If the hand is too, this is the pose.
     bool Settle(in ArmFrame frame, in Seat seat, in ArmPose pose, float room, IBodyClearance body, ReadOnlySpan<Part> own) {
+        (closing, shut) = (0, 0);
+        grip = sound = default;
         if (HandRoom(frame, seat, pose.Setting, body, own) < 0) return false;
+        reaching = looked = 0;
+        level = new(pose.Setting.Pitch, pose.Setting.Rock);
         searching = false;
         held = true;
         variant = wait = 0;
@@ -270,15 +275,19 @@ public sealed class ArmSolver {
     // The whole arm passed, the hand last: this is the pose for this frame.
     void Accept(in ArmPose pose, float room) {
         setting = pose.Setting;
-        Pose = pose;
-        (armRoom, palmRoom, fingerRoom, Room) = (room, handRoom, handFingers, MathF.Min(tight, handRoom));
+        grip = handGrip;
+        sound = closing > 0 ? handSound : grip;
+        if ((handShut & ~shut) != 0) shutAt = pose.WristAt;
+        shut = Vector3.Distance(pose.WristAt, shutAt) > Elsewhere ? 0 : handShut;
+        Pose = pose.With(grip);
+        (armRoom, palmRoom, Room) = (room, handRoom, MathF.Min(tight, handRoom));
     }
 
     // What is comfortable: the elbow where clips have it, a straight wrist, the hand and collarbone as meant.
     static float Cost(in ArmSetting s, in ArmStrain take) {
         float swing = s.Swing / 90, turn = s.Turn / 60;
         return swing * swing + take.Wrist * take.Wrist + .5f * take.Shoulder * take.Shoulder + .35f * turn * turn +
-            .1f * (s.Raise * s.Raise + s.Forward * s.Forward) / 64 + s.Lift / LiftMost * .5f + s.Lay / 24 * .3f;
+            .1f * (s.Raise * s.Raise + s.Forward * s.Forward) / 64 + s.Lift / LiftMost * .5f + .1f * (s.Pitch * s.Pitch + s.Rock * s.Rock) / 400;
     }
 
     // A limb that is depth inside stays inside until some point of it moves that far.
@@ -302,6 +311,8 @@ public sealed class ArmSolver {
 
     ArmState Hold(in ArmFrame frame, in Seat seat, float most, IBodyClearance body, ReadOnlySpan<Part> own, float seconds) {
         var before = Pose;
+        closing = FingerSpeed * seconds;
+        Look(frame, seat, body, own);
         var s = setting with { Turn = Math.Clamp(setting.Turn, -most, most) };
         // The next step toward comfort goes first: when it is allowed, the arm it would leave needs no test.
         if (wait > 0) wait--;
@@ -311,7 +322,7 @@ public sealed class ArmSolver {
                 var tried = ArmPose.Build(rig, frame, seat, step);
                 if (Near(before, tried) && Allowed(tried)) {
                     float need = MathF.Min(Ease, armRoom + 2e-4f);
-                    bool same = (step.Turn, step.Lift, step.Lay) == (s.Turn, s.Lift, s.Lay);
+                    bool same = (step.Turn, step.Lift, step.Pitch, step.Rock) == (s.Turn, s.Lift, s.Pitch, s.Rock);
                     float there = Judge(frame, seat, tried, body, own, need, same ? 0 : MathF.Min(HandEase, palmRoom));
                     if (there >= need) {
                         Accept(tried, there);
@@ -366,10 +377,10 @@ public sealed class ArmSolver {
         float swing = Math.Clamp(Downhill(frame, seat, s, at, 1, 4), -SwingSpeed * seconds, SwingSpeed * seconds);
         float raise = Math.Clamp(-s.Raise * .1f, -CollarSpeed * seconds, CollarSpeed * seconds);
         float forward = Math.Clamp(-s.Forward * .1f, -CollarSpeed * seconds, CollarSpeed * seconds);
-        // Come down gently when nothing presses, the palm and the fingers.
+        // Come down gently when nothing presses.
         float lift = palmRoom > HandLoose ? MathF.Min(s.Lift, LiftSpeed * seconds) : 0;
-        float lay = fingerRoom > HandLoose ? MathF.Min(s.Lay, LaySpeed * seconds) : 0;
-        return new(Math.Clamp(s.Turn + turn, -most, most), s.Swing + swing, s.Raise + raise, s.Forward + forward, s.Lift - lift, s.Lay - lay);
+        return new(Math.Clamp(s.Turn + turn, -most, most), s.Swing + swing, s.Raise + raise, s.Forward + forward, s.Lift - lift,
+            Tipped(s.Pitch, level.X, seconds), Tipped(s.Rock, level.Y, seconds));
     }
 
     float Downhill(in ArmFrame frame, in Seat seat, in ArmSetting s, float at, int which, float h) {
@@ -467,25 +478,28 @@ public sealed class ArmSolver {
         float room = Ask(body, pose.ForeSweep(rig, frame), own, ForePress + give);
         if (room >= 0) room = MathF.Min(room, Ask(body, pose.UpperSweep(rig, frame), own, UpperPress + give));
         if (room < 0) return room;
-        float wrist = Ask(body, pose.WristSweep(rig, frame), own, HandPress + give);
+        float wrist = Ask(body, pose.WristSweep(rig, frame), own, WristPress + give);
         tight = MathF.Min(room, wrist);
         return MathF.Min(room, wrist < 0 ? wrist : wrist + Reserve);
     }
 
-    // Stops at the first limb with less room than needed.
+    // The palm's room, and every finger bent to the skin from how it was held. Stops at the first limb with less than needed.
     float HandRoom(in ArmFrame frame, in Seat seat, in ArmSetting s, IBodyClearance body, ReadOnlySpan<Part> own, float need = 0) {
-        if (handOf == (s.Turn, s.Lift, s.Lay)) return handRoom;
+        if (handOf == (s.Turn, s.Lift, s.Pitch, s.Rock)) return handRoom;
         var hand = ArmPose.HandTurn(rig, seat, s);
         var wrist = ArmPose.WristOf(rig, frame, seat, s, hand);
-        float room = float.PositiveInfinity, four = room;
+        float room = float.PositiveInfinity;
         int first = handTight;
-        for (int i = 0; i < rig.HandLimbs.Length && room >= need; i++) {
-            int limb = (first + i) % rig.HandLimbs.Length;
-            float got = Ask(body, ArmPose.HandSweep(rig, frame, limb, wrist, hand, s.Lay), own, HandPress);
+        for (int i = 0; i < ArmRig.PalmLimbs && room >= need; i++) {
+            int limb = (first + i) % ArmRig.PalmLimbs;
+            float got = Ask(body, ArmPose.PalmSweep(rig, frame, limb, wrist, hand), own, HandPress);
             if (got < room) (room, handTight) = (got, limb);
-            if (limb >= ArmRig.PalmLimbs && limb < ArmRig.PalmLimbs + 4) four = MathF.Min(four, got);
         }
-        if (room >= need || room < 0) (handOf, handRoom, handFingers) = ((s.Turn, s.Lift, s.Lay), room, four);
+        if (room >= 0 && room < need) return room;
+        (handGrip, handSound, handShut) = (grip, sound, shut);
+        for (int i = 0; i < ArmRig.Fingers && room >= 0; i++)
+            if (!Bend(frame, i, ref handGrip[i], closing, wrist, hand, body, own)) room = float.NegativeInfinity;
+        (handOf, handRoom) = ((s.Turn, s.Lift, s.Pitch, s.Rock), room);
         return room;
     }
 
@@ -496,29 +510,36 @@ public sealed class ArmSolver {
         return float.IsNaN(room) || room >= 0 && c.Quality != Quality.ProvenClear ? float.NegativeInfinity : room;
     }
 
-    // Lift the palm until it lies on the skin instead of in it, then bend back the fingers if they still press in.
-    // While held only by what is missing: the hand follows the skin and does not hop.
+    // Tip and lift the palm until it lies on the skin instead of in it, with fingers that can bend back far enough.
+    // While held only by what is missing, and as tipped as it is: the hand follows the skin and does not hop.
     bool SeatHand(in ArmFrame frame, in Seat seat, ArmSetting s, IBodyClearance body, ReadOnlySpan<Part> own, out ArmSetting seated, bool gently = false) {
-        float least = gently ? .0005f : .004f, spare = gently ? .0005f : .001f, forFingers = gently ? .002f : .006f, laid = s.Lay;
-        var hand = ArmPose.HandTurn(rig, seat, s);
+        float least = gently ? .0005f : .002f, spare = gently ? .0005f : .001f, forFingers = gently ? .002f : .005f;
         seated = s;
-        for (int round = 0; round < 6; round++) {
+        for (int round = 0, tips = gently ? 0 : 2; round < 8; round++) {
+            var hand = ArmPose.HandTurn(rig, seat, s);
             var wrist = ArmPose.WristOf(rig, frame, seat, s, hand);
             float room = float.PositiveInfinity;
             for (int i = 0; i < ArmRig.PalmLimbs; i++)
-                room = MathF.Min(room, Ask(body, ArmPose.HandSweep(rig, frame, i, wrist, hand, 0), own, HandPress));
+                room = MathF.Min(room, Ask(body, ArmPose.PalmSweep(rig, frame, i, wrist, hand), own, HandPress));
             if (room < 0) {
+                if (tips-- > 0) {
+                    var to = Level(frame, seat, s, body, own);
+                    if (Vector2.Distance(to, new(s.Pitch, s.Rock)) > 1) {
+                        s = s with { Pitch = to.X, Rock = to.Y };
+                        continue;
+                    }
+                }
                 if (s.Lift - room > LiftMost + .004f || s.Lift == LiftMost) return false;
                 s = s with { Lift = MathF.Min(s.Lift + MathF.Max(spare - room, least), LiftMost) };
                 continue;
             }
-            foreach (float by in gently ? smallLays : lays) {
-                float lay = MathF.Min(laid + by, 24);
-                room = float.PositiveInfinity;
-                for (int i = ArmRig.PalmLimbs; i < rig.HandLimbs.Length && room >= 0; i++)
-                    room = MathF.Min(room, Ask(body, ArmPose.HandSweep(rig, frame, i, wrist, hand, lay), own, HandPress));
-                if (room < 0) continue;
-                seated = s with { Lay = lay };
+            bool fits = true;
+            for (int i = 0; i < ArmRig.Fingers && fits; i++) {
+                var bend = gently ? grip[i] : default;
+                fits = Bend(frame, i, ref bend, 0, wrist, hand, body, own);
+            }
+            if (fits) {
+                seated = s;
                 return true;
             }
             if (s.Lift == LiftMost) return false;

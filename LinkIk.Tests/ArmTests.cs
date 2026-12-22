@@ -20,6 +20,7 @@ static class ArmTests
             Resized(check, body, left);
             Changing(check, s);
             Easing(check, s);
+            Way(check, s);
         }
         Mirror(check, body);
         Limits(check, body);
@@ -39,7 +40,7 @@ static class ArmTests
         {
             var ask = s.On(i % 2 == 0 ? Torso : Hips, new(Any(1), Any(.8f), Any(1)));
             var seat = s.Seat(ask);
-            var setting = new ArmSetting(Any(180), Any(120), Any(10), Any(10), random.NextSingle() * .02f, 0);
+            var setting = new ArmSetting(Any(180), Any(120), Any(10), Any(10), random.NextSingle() * .02f, Any(15), Any(15));
             var p = ArmPose.Build(s.Rig, s.Frame, seat, setting);
             if (!p.Reaches) continue;
             built++;
@@ -48,8 +49,12 @@ static class ArmTests
             // The palm lies on the spot, faces the skin, and the fingers are turned by what was asked.
             var palm = wrist + Vector3.Transform(s.Rig.PalmPoint, p.Hand);
             place = MathF.Max(place, Vector3.Distance(palm, seat.Spot + seat.Outward * setting.Lift));
-            face = MathF.Max(face, Angle(Vector3.Transform(s.Rig.PalmSide, p.Hand), -seat.Outward));
-            var fingers = Vector3.Transform(Vector3.UnitX, p.Hand);
+            // Tipped by what was asked: heel and thumb side each by their own angle.
+            var side = Vector3.Transform(Vector3.Cross(Vector3.Transform(Vector3.UnitX, Quaternion.Inverse(s.Rig.PalmTurn)), s.Rig.PalmSide), p.Hand);
+            var ahead = Vector3.Transform(Vector3.Transform(Vector3.UnitX, Quaternion.Inverse(s.Rig.PalmTurn)), p.Hand);
+            face = MathF.Max(face, MathF.Abs(MathF.Asin(-Vector3.Dot(ahead, seat.Outward)) * 57.29578f - setting.Pitch));
+            face = MathF.Max(face, MathF.Abs(MathF.Asin(-Vector3.Dot(side, seat.Outward) / MathF.Cos(setting.Pitch / 57.29578f)) * 57.29578f - setting.Rock * s.Rig.ThumbSide));
+            var fingers = ahead;
             fingers = Vector3.Normalize(fingers - seat.Outward * Vector3.Dot(fingers, seat.Outward));
             turn = MathF.Max(turn, MathF.Abs(Angle(fingers, seat.Fingers) - MathF.Abs(setting.Turn)));
             // The joints by plain geometry, without the bones' turns.
@@ -59,7 +64,7 @@ static class ArmTests
             float height = MathF.Asin(u.Y) * 57.29578f;
             way = MathF.Max(way, MathF.Abs(height - p.Angles.Height));
         }
-        check($"{s} pose: the palm lies on the spot and faces it, whatever the arm does", built > 1000 && place < 1e-4f && face < .1f && turn < 1.5f,
+        check($"{s} pose: the palm lies on the spot and is tipped as asked, whatever the arm does", built > 1000 && place < 1e-4f && face < .1f && turn < 1.5f,
             $"{built} poses, off by {place * 1000:F3} mm, {face:F2} and {turn:F2} degrees");
         check($"{s} pose: bones keep their length, the elbow only bends", length < 1e-5f && bend < .1f && aside < .1f && way < .1f,
             $"{length * 1000:F4} mm, bend {bend:F3}, aside {aside:F3}, height {way:F3} degrees");
@@ -75,6 +80,9 @@ static class ArmTests
         // An animated pose with sizes of its own, to be left alone.
         for (int b = 0; b < model.Length; b++) if (s.Rig.Carrier[b] >= 0) model[b] = Matrix4x4.CreateScale(1.1f, 1.2f, .9f) * model[b];
         var before = model.ToArray();
+        var bends = new Grip();
+        for (int i = 0; i < ArmRig.Fingers; i++) bends[i] = new(i * 9 - 10, i * 12);
+        p = p.With(bends);
         p.Write(s.Rig, s.Frame, model, s.World);
         var (shoulder, elbow, wrist) = p.Joints(s.Frame);
         Vector3 At(int bone) => Vector3.Transform(model[bone].Translation, s.World);
@@ -87,14 +95,19 @@ static class ArmTests
         float finger = 0;
         for (int i = 0; i < ArmRig.Fingers; i++)
         {
-            var limb = ArmPose.HandSweep(s.Rig, s.Frame, ArmRig.PalmLimbs + i, p.WristAt, p.Hand, p.Setting.Lay);
-            var along = Vector3.TransformNormal(Vector3.Normalize(new(model[s.Rig.FingerBones[i]].M11, model[s.Rig.FingerBones[i]].M12, model[s.Rig.FingerBones[i]].M13)), s.World);
-            finger = MathF.Max(finger, Angle(along, limb.B - limb.A));
-            var root = At(s.Rig.FingerBones[i]);
-            var line = Vector3.Normalize(limb.B - limb.A);
-            finger = MathF.Max(finger, (root + line * Vector3.Dot(limb.A - root, line) - limb.A).Length() * 1000);
+            int bone = s.Rig.FingerBones[i];
+            for (int part = 0; part < 2; part++)
+            {
+                var limb = ArmPose.FingerSweep(s.Rig, s.Frame, i, part, p.Grip[i], p.WristAt, p.Hand);
+                var along = Vector3.TransformNormal(Vector3.Normalize(new(model[bone].M11, model[bone].M12, model[bone].M13)), s.World);
+                finger = MathF.Max(finger, Angle(along, limb.B - limb.A));
+                var root = At(bone);
+                var line = Vector3.Normalize(limb.B - limb.A);
+                finger = MathF.Max(finger, (root + line * Vector3.Dot(limb.A - root, line) - limb.A).Length() * 1000);
+                for (int b = 0; b < model.Length; b++) if (part == 0 && s.Body.Bones[b].Parent == s.Rig.FingerBones[i]) bone = b;
+            }
         }
-        check($"{s} writes the flat hand it tested", finger < .1f, $"off by {finger:F3} mm or degrees");
+        check($"{s} writes the bent fingers it tested", finger < .1f, $"off by {finger:F3} mm or degrees");
 
         float others = 0, sizes = 0, link = 0;
         for (int b = 0; b < model.Length; b++)
@@ -156,7 +169,7 @@ static class ArmTests
                 });
                 // Near enough for the shortest arm.
                 var seat = s.Seat(s.On(Torso, new(s.Rig.Out, .1f, .4f)));
-                var p = ArmPose.Build(s.Rig, s.Frame, seat, new(0, 0, 0, 0, 0, 0));
+                var p = ArmPose.Build(s.Rig, s.Frame, seat, default);
                 if (!p.Reaches)
                 {
                     seat = s.Seat(s.On(Torso, new(s.Rig.Out * .5f, -.3f, .8f)));
@@ -181,12 +194,12 @@ static class ArmTests
                 {
                     var at = Vector3.Transform(model[s.Rig.FingerBones[i]].Translation, s.World);
                     middle += (at - wrist) / 4;
-                    knuckle = MathF.Max(knuckle, Vector3.Distance(at, ArmPose.HandSweep(s.Rig, s.Frame, ArmRig.PalmLimbs + i, p.WristAt, p.Hand, 0).A));
+                    knuckle = MathF.Max(knuckle, Vector3.Distance(at, ArmPose.FingerSweep(s.Rig, s.Frame, i, 0, default, p.WristAt, p.Hand).A));
                 }
                 // A finger's limb is as long and as thick as the finger is now.
-                var limb = ArmPose.HandSweep(s.Rig, s.Frame, ArmRig.PalmLimbs, p.WristAt, p.Hand, 0);
-                knuckle = MathF.Max(knuckle, MathF.Abs(limb.RadiusA - s.Rig.HandLimbs[ArmRig.PalmLimbs].RadiusA * by) +
-                    MathF.Abs(Vector3.Distance(limb.A, limb.B) - Vector3.Distance(s.Rig.HandLimbs[ArmRig.PalmLimbs].A, s.Rig.HandLimbs[ArmRig.PalmLimbs].B) * by));
+                var limb = ArmPose.FingerSweep(s.Rig, s.Frame, 0, 1, default, p.WristAt, p.Hand);
+                knuckle = MathF.Max(knuckle, MathF.Abs(limb.RadiusA - s.Rig.FingerLimbs[1].RadiusA * by) +
+                    MathF.Abs(Vector3.Distance(limb.A, limb.B) - Vector3.Distance(s.Rig.FingerLimbs[1].A, s.Rig.FingerLimbs[1].B) * by));
                 // The palm's point is six tenths of the way to the knuckles that were written.
                 var side = -Vector3.Transform(seat.Outward, s.Frame.Turn);
                 float palm = Vector3.Distance(wrist + middle * .6f + side * Vector3.Dot(s.Rig.PalmPoint, s.Rig.PalmSide) * s.Frame.ThickHand, s.Frame.ToWorld(seat.Spot));
@@ -279,7 +292,7 @@ static class ArmTests
     static void Easing(Action<string, bool, string> check, Scene s)
     {
         var ask = s.On(Torso, new(s.Rig.Out * .5f, -.3f, .8f));
-        static bool Finger(in Sweep l) => l.RadiusA is > .007f and < .0095f;
+        static bool Finger(in Sweep l) => l.RadiusA < .0095f;
         static bool Hand(in Sweep l) => l.RadiusA < .017f;
         var natural = s.Find(ask, null, new Says(s.Points, (_, _) => new(.05f, 0, default, Quality.ProvenClear))).Solver.Pose.Joints(s.Frame).Elbow;
         float started = 0;
@@ -300,10 +313,78 @@ static class ArmTests
         bool bump = true;
         var body = new Says(s.Points, (l, _) => new(bump && Finger(l) && Vector3.Dot(Vector3.Normalize(l.B - l.A), ask.Outward) is < .15f ? -.02f : .05f, 0, default, Quality.ProvenClear));
         var (held, state) = s.Find(ask, null, body);
-        float bent = held.Pose.Setting.Lay;
+        float bent = held.Pose.Grip[1].X;
         bump = false;
         for (int i = 0; i < 180; i++) held.Update(s.Frame, ask, body, s.Own, 1 / 60f);
-        check($"{s} fingers bent back lie down again", state == ArmState.Held && bent > 0 && held.State == ArmState.Held && held.Pose.Setting.Lay == 0, $"{state}, {bent} then {held.Pose.Setting.Lay} degrees");
+        check($"{s} fingers bent back lie down again", state == ArmState.Held && bent < 0 && held.State == ArmState.Held && held.Pose.Grip[1].X > 0, $"{state}, {bent} then {held.Pose.Grip[1].X} degrees");
+    }
+
+    /// <summary>From the arm hanging at the side to a held one and back.</summary>
+    static void Way(Action<string, bool, string> check, Scene s)
+    {
+        foreach (var (name, unit) in new[] { ("belly", new Vector3(.5f, -.3f, .8f)), ("far side", new Vector3(-.5f, .1f, .8f)) })
+        {
+            var (solver, state) = s.Find(s.On(Torso, unit with { X = unit.X * s.Rig.Out }));
+            if (state != ArmState.Held)
+            {
+                check($"{s} way to the {name}: it is held", false, state.ToString());
+                continue;
+            }
+            var to = solver.Pose;
+            var (whole, parts) = (new ArmWay(s.Rig), new ArmWay(s.Rig));
+            bool found = whole.Find(s.Frame, s.Model, s.World, to, s.Points, s.Own, 1_000_000);
+            var now = s.Model.ToArray();
+            long bytes = long.MaxValue;
+            int calls = 0;
+            for (int round = 0; round < 4; round++)
+            {
+                parts.Release();
+                long before = GC.GetAllocatedBytesForCurrentThread();
+                for (calls = 1; calls < 1000 && !parts.Find(s.Frame, s.Model, s.World, to, s.Points, s.Own, 20); calls++) { }
+                s.Model.CopyTo(now, 0);
+                parts.Write(.5f, s.Frame, to, now, s.World);
+                bytes = Math.Min(bytes, GC.GetAllocatedBytesForCurrentThread() - before);
+            }
+            check($"{s} way to the {name}: found over many calls without allocating", found && parts.Found && calls > 1 && bytes == 0, $"{calls} calls, {bytes} B");
+
+            // The mesh as the judge, all along the way.
+            float worst = float.PositiveInfinity, step = 0, link = 0, same = 0;
+            var last = ArmPose.Of(s.Rig, s.Frame, s.Model, s.World);
+            var least = Gaps(last);
+            // The other one goes the way back.
+            var back = new Matrix4x4[201][];
+            for (int k = 200; k > 0; k--) parts.Write(k / 200f, s.Frame, to, back[k] = s.Model.ToArray(), s.World);
+            for (int k = 1; k <= 200; k++)
+            {
+                s.Model.CopyTo(now, 0);
+                whole.Write(k / 200f, s.Frame, to, now, s.World);
+                var other = back[k];
+                var pose = ArmPose.Of(s.Rig, s.Frame, now, s.World);
+                step = MathF.Max(step, MathF.Max(Vector3.Distance(pose.ElbowAt, last.ElbowAt), Vector3.Distance(pose.WristAt, last.WristAt)));
+                last = pose;
+                worst = MathF.Min(worst, Gaps(pose).Zip(least, (g, was) => g - MathF.Min(0, was)).Min());
+                for (int b = 0; b < now.Length; b++)
+                {
+                    int parent = s.Body.Bones[b].Parent;
+                    same = MathF.Max(same, Apart(now[b], other[b]));
+                    if (s.Rig.Carrier[b] >= 0 && parent >= 0)
+                        link = MathF.Max(link, MathF.Abs(Vector3.Distance(now[b].Translation, now[parent].Translation) - Vector3.Distance(s.Model[b].Translation, s.Model[parent].Translation)));
+                }
+            }
+            check($"{s} way to the {name}: no deeper in the mesh than allowed", whole.Excess == 0 && worst > -.003f, $"{worst * 1000:F1} mm, told {whole.Excess * 1000:F1}");
+            check($"{s} way to the {name}: smooth, bones keep their length, the same back, and however it was looked for", step < .03f && link < 1e-4f && same < 1e-4f, $"{step * 1000:F1} mm in a 200th, {link * 1000:F3} mm, {same}");
+
+            float ends = 0;
+            var (near, far, held) = (s.Model.ToArray(), s.Model.ToArray(), s.Model.ToArray());
+            whole.Write(1e-4f, s.Frame, to, near, s.World);
+            whole.Write(1 - 1e-4f, s.Frame, to, far, s.World);
+            to.Write(s.Rig, s.Frame, held, s.World);
+            for (int b = 0; b < near.Length; b++) ends = MathF.Max(ends, MathF.Max(Apart(near[b], s.Model[b]), Apart(far[b], held[b])));
+            check($"{s} way to the {name}: begins at the animated arm and ends at the held one", ends < .01f, $"off by {ends}");
+        }
+
+        // The fingers are left out: a pose read from bones counts them as flat.
+        float[] Gaps(ArmPose p) => [.. s.Limbs(p).Take(3 + ArmRig.PalmLimbs).Select(l => s.Mesh.Query(l.Sweep, s.Own, .1f).Gap + l.Press)];
     }
 
     static void Holding(Action<string, bool, string> check, Scene s)
@@ -612,9 +693,9 @@ static class ArmTests
         {
             yield return (p.UpperSweep(Rig, Frame), ArmSolver.UpperPress + give);
             yield return (p.ForeSweep(Rig, Frame), ArmSolver.ForePress + give);
-            yield return (p.WristSweep(Rig, Frame), ArmSolver.HandPress + give);
-            for (int i = 0; i < Rig.HandLimbs.Length; i++)
-                yield return (ArmPose.HandSweep(Rig, Frame, i, p.WristAt, p.Hand, p.Setting.Lay), ArmSolver.HandPress);
+            yield return (p.WristSweep(Rig, Frame), ArmSolver.WristPress + give);
+            for (int i = 0; i < ArmRig.PalmLimbs; i++) yield return (ArmPose.PalmSweep(Rig, Frame, i, p.WristAt, p.Hand), ArmSolver.HandPress);
+            for (int i = 0; i < ArmRig.Fingers * 2; i++) yield return (ArmPose.FingerSweep(Rig, Frame, i / 2, i % 2, p.Grip[i / 2], p.WristAt, p.Hand), ArmSolver.HandPress);
         }
 
         public override string ToString() => Rig.Left ? "left arm" : "right arm";
