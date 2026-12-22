@@ -21,6 +21,7 @@ static class ArmTests
             Changing(check, s);
             Easing(check, s);
             Way(check, s);
+            Sliding(check, s);
         }
         Mirror(check, body);
         Limits(check, body);
@@ -385,6 +386,172 @@ static class ArmTests
 
         // The fingers are left out: a pose read from bones counts them as flat.
         float[] Gaps(ArmPose p) => [.. s.Limbs(p).Take(3 + ArmRig.PalmLimbs).Select(l => s.Mesh.Query(l.Sweep, s.Own, .1f).Gap + l.Press)];
+    }
+
+    /// <summary>A hand dragged past what an arm can follow, a jump, and clicks no arm can hold.</summary>
+    static void Sliding(Action<string, bool, string> check, Scene s)
+    {
+        ArmAsk Round(float t) => s.On(Torso, new(MathF.Sin(t) * s.Rig.Out, .3f, MathF.Cos(t)));
+        ArmState Take(ArmSlide slide, ArmAsk ask)
+        {
+            ArmState state;
+            int calls = 0;
+            do state = slide.Update(s.Frame, ask, s.Points, s.Own, 1 / 60f);
+            while (state == ArmState.Searching && ++calls < 2000);
+            return state;
+        }
+
+        // Round the side to the middle of the back, where no arm gets, a while there, and back again.
+        var slide = new ArmSlide(s.Rig);
+        var start = Take(slide, Round(.3f));
+        int lost = 0;
+        float deep = 1, off = 0, stood = 0, moved = 0;
+        for (int i = 0; i < 420 && start == ArmState.Held; i++)
+        {
+            float t = .3f + (i < 150 ? i : i < 210 ? 150 : Math.Max(0, 360 - i)) * .019f;
+            var before = slide.Spot;
+            if (slide.Update(s.Frame, Round(t), s.Points, s.Own, 1 / 60f) != ArmState.Held) lost++;
+            if (i % 5 == 0) deep = MathF.Min(deep, s.Limbs(slide.Solver.Pose).Min(l => s.Mesh.Query(l.Sweep, s.Own, l.Press) is var c && c.Quality == Quality.ProvenClear ? c.Gap + l.Press : -1));
+            if (i == 209) stood = Vector3.Distance(slide.Spot, Round(t).Spot);
+            if (i is >= 180 and < 210) moved += Vector3.Distance(before, slide.Spot);
+            off = Vector3.Distance(slide.Spot, Round(t).Spot);
+        }
+        check($"{s} dragged to the back: stays on the skin at the edge, clear of the body, and never lets go", start == ArmState.Held && lost == 0 && deep >= 0 && stood > .03f && moved < .001f,
+            $"{start}, lost {lost}, {deep * 1000:F1} mm, stands {stood * 100:F1} cm off, moves {moved * 1000:F1} mm there");
+        check($"{s} comes back with the mouse", off < .004f, $"off by {off * 1000:F1} mm");
+
+        // The first spot on that way that no arm can hold: the hand goes beside it. The middle of the back stays refused.
+        float edge = .3f;
+        while (edge < 3 && s.Find(Round(edge)).State == ArmState.Held) edge += .04f;
+        var near = new ArmSlide(s.Rig);
+        var state = Take(near, Round(edge));
+        float beside = Vector3.Distance(near.Spot, Round(edge).Spot);
+        check($"{s} a click just past the edge is held beside it", edge is > .5f and < 3 && state == ArmState.Held && beside < .055f, $"at {edge:F2}, {state}, {beside * 100:F1} cm off");
+        var none = new ArmSlide(s.Rig);
+        state = Take(none, s.On(Torso, new(0, .3f, -1)));
+        var stays = none.Update(s.Frame, s.On(Torso, new(0, .3f, -1)), s.Points, s.Own, 1 / 60f);
+        check($"{s} the middle of the back is declined and costs nothing after", state == ArmState.Refused && stays == ArmState.Refused && none.Queries == 0, $"{state}, {stays}, {none.Queries}");
+
+        // To another place at once: held where it is until there is an arm there. And nothing allocated in all of it.
+        var hip = s.On(Hips, new(s.Rig.Out, .1f, .3f));
+        long bytes = long.MaxValue;
+        int calls = 0, switches = 0, gone = 0;
+        float there = 0;
+        for (int round = 0; round < 4; round++)
+        {
+            slide.Release();
+            long had = GC.GetAllocatedBytesForCurrentThread();
+            while (slide.Update(s.Frame, Round(.3f), s.Points, s.Own, 1 / 60f) == ArmState.Searching) { }
+            (calls, switches, gone) = (0, 0, 0);
+            for (int i = 0; i < 200; i++)
+            {
+                if (slide.Update(s.Frame, hip, s.Points, s.Own, 1 / 60f) != ArmState.Held) gone++;
+                if (slide.Switched) (switches, calls) = (switches + 1, i);
+            }
+            for (int i = 0; i < 60; i++) slide.Update(s.Frame, Round(2 + i * .02f), s.Points, s.Own, 1 / 60f);
+            bytes = Math.Min(bytes, GC.GetAllocatedBytesForCurrentThread() - had);
+            for (int i = 0; i < 200; i++) slide.Update(s.Frame, hip, s.Points, s.Own, 1 / 60f);
+            there = Vector3.Distance(slide.Spot, hip.Spot);
+        }
+        check($"{s} goes over to a spot that jumped", switches == 1 && gone == 0 && there < .004f, $"{switches} times, after {calls} calls, lost {gone}, off by {there * 1000:F1} mm");
+        check($"{s} slides without allocating", bytes == 0, $"{bytes} B");
+
+        // A spot on the skin goes with it.
+        var turned = Matrix4x4.CreateRotationZ(.4f) * Matrix4x4.CreateTranslation(.2f, .1f, 0);
+        var live = new ClearanceFrame(new BodySnapshot(new BodyPose(1, s.Body, s.Model, Vector3.One, Matrix4x4.Identity)));
+        var skin = new PointSurface(live.Snapshot);
+        skin.Rebind(s.Own);
+        Matrix4x4.Invert(s.World, out var home);
+        var at = new ArmAsk(Vector3.Transform(hip.Spot, home), Vector3.Normalize(Vector3.TransformNormal(hip.Outward, home)));
+        var anchor = skin.Anchor(at.Spot, at.Outward);
+        live.Bind([new(1, s.Model, Vector3.One, turned)]);
+        skin.Rebind(s.Own);
+        var now = skin.Where(anchor);
+        float apart = now is { } n ? Vector3.Distance(n.At, Vector3.Transform(at.Spot, turned)) + .1f * Vector3.Distance(n.Facing, Vector3.TransformNormal(at.Outward, turned)) : 1;
+        check($"{s} a spot on the skin goes with it", apart < 1e-4f, $"off by {apart * 1000:F3} mm");
+
+        // The body comes into the arm and goes out again, the asked spot stays on its skin: the hand has to be back there.
+        int chest = Array.FindIndex(s.Body.Bones.ToArray(), b => b.Name == "j_sebo_c");
+        ArmFrame Lean(float forward, float aside, float twist)
+        {
+            var waist = new Vector3(0, 1, 0);
+            var turn = Matrix4x4.CreateTranslation(-waist) * Matrix4x4.CreateRotationX(forward) * Matrix4x4.CreateRotationZ(aside) * Matrix4x4.CreateRotationY(twist) * Matrix4x4.CreateTranslation(waist);
+            var model = (Matrix4x4[])s.Model.Clone();
+            for (int b = 0; b < model.Length; b++)
+                for (int a = b; a >= 0; a = s.Body.Bones[a].Parent)
+                    if (a == chest)
+                    {
+                        model[b] *= turn;
+                        break;
+                    }
+            live.Bind([new(1, model, Vector3.One, Matrix4x4.Identity)]);
+            skin.Rebind(s.Own);
+            return s.Rig.Read(model, Matrix4x4.Identity);
+        }
+        ArmAsk At((Vector3 At, Vector3 Size) globe, Vector3 unit)
+        {
+            unit = Vector3.Normalize(unit);
+            return new(globe.At + globe.Size * unit, Vector3.Normalize(unit / globe.Size));
+        }
+        ArmState Ask(ArmSlide of, ArmFrame frame, ArmAsk ask, int times)
+        {
+            for (int i = 0; i < times; i++) of.Update(frame, ask, skin, s.Own, 1 / 60f);
+            return of.Update(frame, ask, skin, s.Own, 1 / 60f);
+        }
+        var random = new Random(4);
+        float Any(float least, float most) => least + random.NextSingle() * (most - least);
+        int pushed = 0, away = 0;
+        for (int k = 0; k < 60; k++)
+        {
+            var frame = Lean(0, 0, 0);
+            var ask = At(k % 2 == 0 ? Hips : Torso, new(s.Rig.Out * Any(-.2f, 1), Any(-.7f, .7f), Any(-.2f, 1)));
+            var hand = new ArmSlide(s.Rig);
+            if (Ask(hand, frame, ask, 200) != ArmState.Held || Vector3.Distance(hand.Spot, ask.Spot) > .004f) continue;
+            var on = skin.Anchor(ask.Spot, ask.Outward);
+            float far = 0;
+            var (f, a, t) = (Any(0, .5f), Any(-.35f, .35f), Any(-.3f, .3f));
+            for (int i = 0; i <= 120; i++)
+            {
+                float w = MathF.Sin(i / 120f * MathF.PI);
+                frame = Lean(f * w, a * w, t * w);
+                var (place, facing) = skin.Where(on)!.Value;
+                hand.Update(frame, new(place, facing), skin, s.Own, 1 / 60f);
+                far = MathF.Max(far, Vector3.Distance(hand.Spot, place));
+            }
+            if (hand.Solver.State != ArmState.Held || far < .005f) continue;
+            pushed++;
+            Ask(hand, Lean(0, 0, 0), ask, 600);
+            // Along the skin: where two pieces lie over each other it may be on the other one.
+            var rest = hand.Spot - ask.Spot;
+            if ((rest - hand.Outward * Vector3.Dot(rest, hand.Outward)).Length() > .004f) away++;
+        }
+        check($"{s} is back on its spot after the body pushed it off", pushed > 2 && away == 0, $"{away} of {pushed} stayed away");
+
+        // Refused as the body stands, looked for again once it has turned.
+        int freed = 0, still = 0;
+        for (int k = 0; k < 400 && freed < 4; k++)
+        {
+            var ask = At(Hips, new(Any(-1, 1), Any(-1, 1), Any(-1, 1)));
+            var (f, a, t) = (Any(0, .5f), Any(-.4f, .4f), Any(-.8f, .8f));
+            if (Ask(new ArmSlide(s.Rig), Lean(f, a, t), ask, 200) != ArmState.Held) continue;
+            var hand = new ArmSlide(s.Rig);
+            if (Ask(hand, Lean(0, 0, 0), ask, 200) != ArmState.Refused) continue;
+            freed++;
+            if (Ask(hand, Lean(f, a, t), ask, 400) != ArmState.Held) still++;
+        }
+        check($"{s} takes a refused spot once the body has turned", freed > 1 && still == 0, $"{still} of {freed} stay refused");
+
+        // Released, then another surface: nothing of the old one is left.
+        var upright = Lean(0, 0, 0);
+        var near2 = At(Torso, new(.3f * s.Rig.Out, .3f, 1));
+        var other = new ArmSlide(s.Rig);
+        Ask(other, upright, near2, 60);
+        other.Release();
+        skin = new PointSurface(live.Snapshot, .03f);
+        skin.Rebind(s.Own);
+        check($"{s} takes another surface after a release", Ask(other, upright, near2, 60) == ArmState.Held, other.Solver.State.ToString());
+        Ask(other, upright, near2 with { Spot = near2.Spot + near2.Outward * .001f }, 200);
+        check($"{s} is not at an edge once it is there", !other.AtEdge, $"{other.AtEdge}");
     }
 
     static void Holding(Action<string, bool, string> check, Scene s)

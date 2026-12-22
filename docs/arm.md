@@ -110,6 +110,35 @@ The answer of a `PointSurface` is a few millimetres too near where skin curves, 
 Close to the hole an arm left out of the body leaves, it now and then takes free space for body. A finger that closed into
 such a place goes back to where it was and stays there until the hand has moved 5 mm.
 
+## Sliding
+
+```csharp
+var slide = new ArmSlide(rig);                 // one per hand, in place of the solver
+
+var state = slide.Update(frame, new ArmAsk(spot, outward), points, own, seconds);
+if (state == ArmState.Held)
+    slide.Solver.Pose.Write(rig, frame, model, modelToWorld);   // the hand lies on slide.Spot
+```
+
+A solver alone holds the spot it is given or lets go. `ArmSlide` drags the hand toward the asked spot instead, which may be
+anywhere on the skin, and keeps the spot it really holds (`Spot`). It needs a `PointSurface`: that is the skin it goes over,
+smoothed over 8 mm for the place and 20 mm for the way it faces, clothes included.
+
+- **A step** is at most 5 mm, two a frame, 80 cm a second. One that no arm can make is taken back as if it had never been tried.
+- **At an edge** it tries ways up to 75 degrees off, the more off the slower, always nearer to the asked spot, and keeps to the
+  side it chose. With none it stands still (`AtEdge`) until the asked spot moves over the skin.
+- **When the body comes in**, it goes back to where it stood a little earlier, else to any spot within 1 cm, and keeps from that
+  edge for 2 seconds, twice as long each time the body pushes it off there again. Only when all of that fails is it Lost.
+- **To another arm.** When it is 2 cm off and gets no nearer, or the asked spot jumps by 12 cm, a second solver looks for an arm at
+  the asked spot. Once there is one the hand has it: `Switched` is true for that call, and `Left` is the arm it had. The caller goes
+  from one to the other with an `ArmWay` whose animated pose is the old arm, written.
+- **A first spot no arm can hold** is given up for the nearest one round it that can be, up to 5 cm away over the skin. Those the
+  joints rule out are skipped. It takes 25 to 60 frames at the median, 150 at most, and then it is Refused.
+  A refused spot is looked at again when it moves over the skin, and after a second when the body has moved it by 2 cm. It stays
+  Refused meanwhile.
+
+`PointSurface.Anchor` and `Where` carry a spot with the skin round it, for as long as the surface lives.
+
 ## The way there
 
 ```csharp
@@ -142,6 +171,8 @@ dotnet run --project LinkIk.Tests -c Release -- armclips <file> <recording>
 dotnet run --project LinkIk.Tests -c Release -- grip <recording> [frame]
 dotnet run --project LinkIk.Tests -c Release -- gripoutfits <folder> [names]
 dotnet run --project LinkIk.Tests -c Release -- way <recording> [frame]
+dotnet run --project LinkIk.Tests -c Release -- slide <recording> [frame] [right|left]
+dotnet run --project LinkIk.Tests -c Release -- slideoutfits <folder> [names]
 ```
 
 The first two put a hand on spots all over the body, with any turn of the hand and with four given directions, and
@@ -156,11 +187,18 @@ of each finger.
 arm, from an arm at the side and from hands elsewhere, and measures the arm against the mesh all along, next to joints blended
 straight over.
 
+`slide` drags hands up to 30 cm over the body and back, 5 mm a frame, with a rest at the far end, and compares where they get to with a
+solver alone at the same spot. It clicks all over the body, and leaves hands at edges while the recorded body moves on.
+
 On the recording (both arms) and 16 bodies:
 
 - The solver misses 0.5 % and 1.0 % of what the exhaustive search holds with 5 mm to spare.
 - No limb of 2,989 arms goes into the mesh further than allowed.
-- Sliding, the hand lets go at one step in 25. In a fifth of those cases an arm was within a step and was not found.
+- A solver alone lets go at one step in 25 when its spot slides. In a fifth of those cases an arm was within a step and was not found.
+- An `ArmSlide` never let go: not in 800 drags, nor in 224 hands on the moving body. No limb was in the body in any frame. At
+  the far end 393 are nearer to the asked spot than a solver alone and 108 further off, most of those on plate, bodysuits and
+  other uneven clothes. 788 of 800 are back at the start.
+- Of 2,222 clicks 800 are held, against 566 of the asked spots themselves.
 - Fingers in reach of the body lie 0 to 0.5 mm off the mesh at the median and 1 to 4 mm at the worst tenth. The deepest place of a
   hand is 5.7 mm in, 3 mm for most bodies. Three of 16 bodies miss the bench's bounds (4 mm at the worst tenth, 5 mm deep) by up to 0.5 mm.
 - The way stays within 3 mm of what is allowed in 57 of 63 cases from an arm at the side and in 158 of 189 from a hand elsewhere;

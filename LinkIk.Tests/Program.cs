@@ -49,6 +49,12 @@ if (args.Contains("readertests")) {
     return failed;
 }
 
+if (args.Contains("shapetests")) {
+    ShapeTests.Run(Check);
+    Console.WriteLine(failed == 0 ? "all passed" : $"{failed} failed");
+    return failed;
+}
+
 if (args.Contains("armtests")) {
     ArmTests.Run(Check);
     Console.WriteLine(failed == 0 ? "all passed" : $"{failed} failed");
@@ -76,6 +82,11 @@ if (args.Length >= 2 && args[0] == "grip")
     return GripBench.Table(args[1], args.Length > 2 ? int.Parse(args[2]) : 199) ? 0 : 1;
 if (args.Length >= 2 && args[0] == "way")
     return WayBench.Table(args[1], args.Length > 2 ? int.Parse(args[2]) : 199) ? 0 : 1;
+// "slide <recording> [frame] [right|left]" and "slideoutfits <folder> [names]" measure a hand dragged over the body.
+if (args.Length >= 2 && args[0] == "slide")
+    return SlideBench.Table(args[1], args.Length > 2 ? int.Parse(args[2]) : 199, args.Length > 3 ? args[3] : "") ? 0 : 1;
+if (args.Length >= 2 && args[0] == "slideoutfits")
+    return SlideBench.OutfitTable(args[1], args.Length > 2 ? args[2] : "") ? 0 : 1;
 if (args.Length >= 2 && args[0] == "gripoutfits")
     return GripBench.OutfitTable(args[1], args.Length > 2 ? args[2] : "") ? 0 : 1;
 if (args.Length >= 2 && args[0] == "armoutfits")
@@ -88,6 +99,10 @@ if (args.Length >= 3 && args[0] == "armclips") {
 // "hands <folder> [name]" measures the hands of real characters and checks them against the mesh.
 if (args.Length >= 2 && args[0] == "hands")
     return HandCases.Table(args[1], args.Length > 2 ? args[2] : "") ? 0 : 1;
+
+// "shape <folder> [name]" measures the build of real characters and checks it against the mesh.
+if (args.Length >= 2 && args[0] == "shape")
+    return ShapeCases.Table(args[1], args.Length > 2 ? args[2] : "") ? 0 : 1;
 
 // "reader <folder> [name]" reads real characters and measures what comes out.
 if (args.Length >= 2 && args[0] == "reader")
@@ -280,6 +295,7 @@ OpenSurface.Run(Check);
 PointTests.Run(Check);
 ArmTests.Run(Check);
 ReaderTests.Run(Check);
+ShapeTests.Run(Check);
 FixtureTests.Run(Check);
 HumanBench.Run(Check);
 

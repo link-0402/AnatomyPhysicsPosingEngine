@@ -9,7 +9,7 @@ using System.Text;
 // The data are the game's, so they stay out of the repository.
 static class ArmBench
 {
-    const int LeftArm = 1, RightArm = 2;
+    internal const int LeftArm = 1, RightArm = 2;
 
     /// <summary>
     /// The truth, by brute force: every triangle of the body but the arm's own, the distance to the nearest one
@@ -213,19 +213,23 @@ static class ArmBench
     }
 
     /// <summary>Every limb of a pose with what it may press in.</summary>
-    internal static IEnumerable<(Sweep Sweep, float Press, string Name)> Limbs(Scene s, ArmPose p)
+    internal static IEnumerable<(Sweep Sweep, float Press, string Name)> Limbs(Scene s, ArmPose p) => Limbs(s, p, s.Frame);
+
+    internal static IEnumerable<(Sweep Sweep, float Press, string Name)> Limbs(Scene s, ArmPose p, ArmFrame frame)
     {
-        yield return (p.UpperSweep(s.Rig, s.Frame), ArmSolver.UpperPress + ArmSolver.Soft, "upper arm");
-        yield return (p.ForeSweep(s.Rig, s.Frame), ArmSolver.ForePress + ArmSolver.Soft, "forearm");
-        yield return (p.WristSweep(s.Rig, s.Frame), ArmSolver.WristPress + ArmSolver.Soft, "wrist");
-        foreach (var sweep in HandSweeps(s, p.WristAt, p.Hand, p.Grip)) yield return (sweep, ArmSolver.HandPress, "hand");
+        yield return (p.UpperSweep(s.Rig, frame), ArmSolver.UpperPress + ArmSolver.Soft, "upper arm");
+        yield return (p.ForeSweep(s.Rig, frame), ArmSolver.ForePress + ArmSolver.Soft, "forearm");
+        yield return (p.WristSweep(s.Rig, frame), ArmSolver.WristPress + ArmSolver.Soft, "wrist");
+        foreach (var sweep in HandSweeps(s, p.WristAt, p.Hand, p.Grip, frame)) yield return (sweep, ArmSolver.HandPress, "hand");
     }
 
     /// <summary>The palm, then each finger's two parts.</summary>
-    internal static IEnumerable<Sweep> HandSweeps(Scene s, Vector3 wrist, Quaternion hand, Grip grip)
+    internal static IEnumerable<Sweep> HandSweeps(Scene s, Vector3 wrist, Quaternion hand, Grip grip) => HandSweeps(s, wrist, hand, grip, s.Frame);
+
+    static IEnumerable<Sweep> HandSweeps(Scene s, Vector3 wrist, Quaternion hand, Grip grip, ArmFrame frame)
     {
-        for (int i = 0; i < ArmRig.PalmLimbs; i++) yield return ArmPose.PalmSweep(s.Rig, s.Frame, i, wrist, hand);
-        for (int i = 0; i < ArmRig.Fingers * 2; i++) yield return ArmPose.FingerSweep(s.Rig, s.Frame, i / 2, i % 2, grip[i / 2], wrist, hand);
+        for (int i = 0; i < ArmRig.PalmLimbs; i++) yield return ArmPose.PalmSweep(s.Rig, frame, i, wrist, hand);
+        for (int i = 0; i < ArmRig.Fingers * 2; i++) yield return ArmPose.FingerSweep(s.Rig, frame, i / 2, i % 2, grip[i / 2], wrist, hand);
     }
 
     // The most room a flat palm has with each finger bent back as far as suits it best.
@@ -307,14 +311,14 @@ static class ArmBench
         return found;
     }
 
-    static float Room(Scene s, in Sweep sweep, float press)
+    internal static float Room(Scene s, in Sweep sweep, float press)
     {
         var c = s.Points.Query(sweep, s.Own, press);
         float room = c.Gap - c.Error + press;
         return float.IsNaN(room) ? float.NegativeInfinity : room;
     }
 
-    static (ArmSolver Solver, ArmState State, int Calls) Find(Scene s, in ArmAsk ask)
+    internal static (ArmSolver Solver, ArmState State, int Calls) Find(Scene s, in ArmAsk ask)
     {
         var solver = new ArmSolver(s.Rig);
         for (int call = 1; ; call++)
@@ -645,7 +649,7 @@ static class ArmBench
     }
 
     /// <summary>A way along the skin from a spot, 5 mm a step, up to an edge.</summary>
-    static ArmAsk[] Along(Scene s, ArmAsk ask, int seed, int steps)
+    internal static ArmAsk[] Along(Scene s, ArmAsk ask, int seed, int steps)
     {
         var way = Vector3.Transform(Square(ask.Outward), Quaternion.CreateFromAxisAngle(ask.Outward, new Random(seed).NextSingle() * MathF.Tau));
         List<ArmAsk> path = [];

@@ -272,16 +272,18 @@ public sealed class ArmWay {
     /// held arm. What hangs on the arm's bones goes over from the animation's turn to its own. Before the way is found it goes the
     /// best one so far.
     /// </summary>
-    public void Write(float share, in ArmFrame frame, in ArmPose to, Span<Matrix4x4> model, in Matrix4x4 modelToWorld) {
-        if (!(share > 0) || !frame.IsValid || !to.Reaches) return;
+    /// <returns>The arm as written, for going on to another one from there. Does not reach when nothing was written.</returns>
+    public ArmPose Write(float share, in ArmFrame frame, in ArmPose to, Span<Matrix4x4> model, in Matrix4x4 modelToWorld) {
+        if (!(share > 0) || !frame.IsValid || !to.Reaches) return default;
         if (share >= 1) {
             to.Write(rig, frame, model, modelToWorld);
-            return;
+            return to;
         }
         var from = ArmPose.Of(rig, frame, model, modelToWorld);
         model.CopyTo(was);
         var move = Moved(share, out float elbow);
-        Along(frame, from, to, move, share, ref elbow, ref handTurn).Write(rig, frame, model, modelToWorld);
+        var arm = Along(frame, from, to, move, share, ref elbow, ref handTurn);
+        arm.Write(rig, frame, model, modelToWorld);
         model.CopyTo(meant);
         float over = Smooth(share / .6f);
         foreach (int b in hanging) {
@@ -294,6 +296,7 @@ public sealed class ArmWay {
             model[b] = Matrix4x4.CreateScale(new Vector3(was[b].M11, was[b].M12, was[b].M13).Length(), new Vector3(was[b].M21, was[b].M22, was[b].M23).Length(),
                 new Vector3(was[b].M31, was[b].M32, was[b].M33).Length()) * now;
         }
+        return arm;
 
         static (Vector3 At, Quaternion Turn) Against(in Matrix4x4 parent, in Matrix4x4 bone) {
             var back = Quaternion.Conjugate(ArmRig.Turn(parent));

@@ -34,14 +34,14 @@ public sealed class PointSurface : IBodyClearance {
 
     readonly record struct Patch(Part Part, bool Solid, bool Reliable);
     /// <summary>One actor: its layout, and where its patches and rows start.</summary>
-    readonly record struct Actor(BodyPose Pose, PointLayout Layout, int Patch);
+    readonly record struct Actor(BodyPose Pose, PointLayout Layout, int Patch, int Sample);
 
     readonly Actor[] actors;
     readonly Patch[] patches;
     readonly Vector4[] rows; // the skin matrices of the actor being posed, row by row
     readonly float[] stretch; // the largest scale of each of its bones
     readonly Sample[] loose, samples;
-    readonly int[] buckets;
+    readonly int[] buckets, looseId, id; // id: which sample of all actors it is, however many are left out
     readonly int[] start = new int[Buckets + 1];
     readonly Vector4[] guards;
     readonly int[] guardPatch;
@@ -74,7 +74,7 @@ public sealed class PointSurface : IBodyClearance {
         int points = 0, balls = 0, bones = 0;
         for (int i = 0; i < bodies.Length; i++) {
             var layout = PointLayout.For(bodies[i].Body, spacing);
-            actors[i] = new(bodies[i], layout, all.Count);
+            actors[i] = new(bodies[i], layout, all.Count, points);
             foreach (var p in layout.Patches) all.Add(new(new(bodies[i].Actor, p.Piece, p.Region), p.Solid, p.Reliable));
             points += layout.Samples.Count;
             balls += layout.Guards.Count;
@@ -85,6 +85,8 @@ public sealed class PointSurface : IBodyClearance {
         stretch = new float[bones];
         loose = new Sample[points];
         buckets = new int[points];
+        looseId = new int[points];
+        id = new int[points];
         samples = new Sample[points];
         guards = new Vector4[balls];
         guardPatch = new int[balls];
@@ -126,19 +128,22 @@ public sealed class PointSurface : IBodyClearance {
                 eligible = true;
                 reliable &= patches[patch].Reliable;
                 ref readonly var p = ref layout.Patches[i];
-                PoseSamples(layout.Samples, layout.Depth, p.Sample, p.SampleEnd, patch, ref count);
+                PoseSamples(layout.Samples, layout.Depth, p.Sample, p.SampleEnd, patch, actor.Sample, ref count);
                 PoseGuards(layout, p.Guard, p.GuardEnd, patch);
             }
         }
         // Counting sort by bucket, so a cell's samples lie together.
         int total = 0;
         for (int b = 0; b <= Buckets; b++) (start[b], total) = (total, total + start[b]);
-        for (int i = 0; i < count; i++) samples[start[buckets[i]]++] = loose[i];
+        for (int i = 0; i < count; i++) {
+            int to = start[buckets[i]]++;
+            (samples[to], id[to]) = (loose[i], looseId[i]);
+        }
         Array.Copy(start, 0, start, 1, Buckets);
         start[0] = 0;
     }
 
-    void PoseSamples(PointLayout.Rigged from, float[] depth, int first, int end, int patch, ref int count) {
+    void PoseSamples(PointLayout.Rigged from, float[] depth, int first, int end, int patch, int before, ref int count) {
         for (int i = first; i < end; i++) {
             Vector4 at = default, way = default;
             float scale = 0;
@@ -156,6 +161,7 @@ public sealed class PointSurface : IBodyClearance {
             float reach = cover * scale;
             cover2 = MathF.Max(cover2, reach * reach);
             loose[count] = new() { At = at.AsVector3(), Way = way.AsVector3(), Patch = patch, Depth = depth[i] * scale, Cover2 = reach * reach };
+            looseId[count] = before + i;
             buckets[count++] = bucket;
             start[bucket]++;
         }
@@ -318,6 +324,101 @@ public sealed class PointSurface : IBodyClearance {
     }
 
     /// <summary>
+    /// The skin round a point, smoothed over about sigma: its middle and the way it faces. Only skin that faces the given way within
+    /// about 75 degrees. Folds and bumps smaller than sigma are averaged away. Null where there is none.
+    /// </summary>
+    public (Vector3 At, Vector3 Facing)? Skin(Vector3 at, Vector3 facing, float sigma) {
+        if (revision != Snapshot.Revision || !Snapshot.IsComplete) return null;
+        float reach = 2.5f * sigma, sum = 0;
+        Vector3 middle = default, way = default;
+        Vector3 low = at - new Vector3(reach), high = at + new Vector3(reach);
+        for (int z = Floor(low.Z); z <= Floor(high.Z); z++)
+            for (int y = Floor(low.Y); y <= Floor(high.Y); y++)
+                for (int x = Floor(low.X); x <= Floor(high.X); x++) {
+                    int bucket = Bucket(x, y, z);
+                    for (int i = start[bucket]; i < start[bucket + 1]; i++) {
+                        ref readonly var s = ref samples[i];
+                        float squared = Vector3.DistanceSquared(s.At, at);
+                        if (squared > reach * reach || Vector3.Dot(s.Way, facing) < .25f) continue;
+                        float w = MathF.Exp(-squared / (2 * sigma * sigma));
+                        middle += (s.At - at) * w;
+                        way += s.Way * w;
+                        sum += w;
+                    }
+                }
+        return sum > 0 && way.LengthSquared() > 1e-8f ? (at + middle / sum, Vector3.Normalize(way)) : null;
+    }
+
+    /// <summary>A spot on the skin that goes along with the samples round it. See <see cref="Where"/>.</summary>
+    public SkinAnchor Anchor(Vector3 at, Vector3 facing) {
+        var anchor = new SkinAnchor();
+        const float reach = .025f;
+        Span<float> off = stackalloc float[SkinAnchor.Most];
+        off.Fill(reach * reach);
+        Vector3 low = at - new Vector3(reach), high = at + new Vector3(reach);
+        for (int z = Floor(low.Z); z <= Floor(high.Z); z++)
+            for (int y = Floor(low.Y); y <= Floor(high.Y); y++)
+                for (int x = Floor(low.X); x <= Floor(high.X); x++) {
+                    int bucket = Bucket(x, y, z);
+                    for (int i = start[bucket]; i < start[bucket + 1]; i++) {
+                        ref readonly var s = ref samples[i];
+                        float squared = Vector3.DistanceSquared(s.At, at);
+                        if (Vector3.Dot(s.Way, facing) < .25f) continue;
+                        // The nearest few, in order. Two cells can share a bucket, which must not count a sample twice.
+                        for (int k = 0; k < off.Length; k++) {
+                            if (k < anchor.Count && anchor.Samples[k] == id[i]) break;
+                            if (squared >= off[k]) continue;
+                            for (int l = off.Length - 1; l > k; l--) (off[l], anchor.Samples[l]) = (off[l - 1], anchor.Samples[l - 1]);
+                            (off[k], anchor.Samples[k]) = (squared, id[i]);
+                            anchor.Count = Math.Min(anchor.Count + 1, off.Length);
+                            break;
+                        }
+                    }
+                }
+        if (Middle(anchor) is { } m) {
+            var back = Quaternion.Conjugate(m.Turn);
+            (anchor.Off, anchor.Facing) = (Vector3.Transform(at - m.At, back), Vector3.Transform(facing, back));
+        }
+        return anchor;
+    }
+
+    /// <summary>Where an anchored spot is in the pose the snapshot has now, and the way it faces. Null without skin round it.</summary>
+    public (Vector3 At, Vector3 Facing)? Where(in SkinAnchor anchor) {
+        if (!Snapshot.IsComplete || Middle(anchor) is not { } m) return null;
+        return (m.At + Vector3.Transform(anchor.Off, m.Turn), Vector3.Transform(anchor.Facing, m.Turn));
+    }
+
+    // The middle of an anchor's samples and how they lie: the way they face, and where the last of them is.
+    (Vector3 At, Quaternion Turn)? Middle(in SkinAnchor anchor) {
+        if (anchor.Count == 0) return null;
+        Vector3 at = default, way = default, last = default;
+        for (int k = 0; k < anchor.Count; k++) {
+            int sample = anchor.Samples[k], a = actors.Length - 1;
+            while (actors[a].Sample > sample) a--;
+            var from = actors[a].Layout.Samples;
+            var skin = actors[a].Pose.Skin;
+            sample -= actors[a].Sample;
+            Vector3 facing = default, place = default;
+            for (int i = from.First[sample]; i < from.First[sample + 1]; i++) {
+                ref readonly var m = ref skin[from.Bone[i]];
+                Vector4 p = from.At[i], n = from.Way[i];
+                place += Vector4.Transform(p, m).AsVector3();
+                facing += Vector3.TransformNormal(n.AsVector3(), m);
+            }
+            at += last = place;
+            way += facing / MathF.Max(facing.Length(), 1e-12f);
+        }
+        if (!(way.LengthSquared() > 1e-8f)) return null;
+        at /= anchor.Count;
+        way = Vector3.Normalize(way);
+        var side = last - at;
+        side -= way * Vector3.Dot(side, way);
+        if (side.LengthSquared() < 1e-8f) side = Vector3.Cross(way, MathF.Abs(way.Y) < .9f ? Vector3.UnitY : Vector3.UnitZ);
+        side = Vector3.Normalize(side);
+        return (at, ArmRig.Axes(way, side, Vector3.Cross(way, side)));
+    }
+
+    /// <summary>
     /// Signed distance from a point to the body in play, at most Range either way. The nearest
     /// sample of a solid gives the side: behind it, as far as the body reaches there, is inside. A
     /// point in a guard ball is inside whatever that says.
@@ -398,4 +499,17 @@ public sealed class PointSurface : IBodyClearance {
         }
         return best;
     }
+}
+
+/// <summary>A spot of skin by the samples nearest to it. From <see cref="PointSurface.Anchor"/>, for the same surface only.</summary>
+public struct SkinAnchor {
+    internal const int Most = 8;
+    [InlineArray(Most)]
+    internal struct Few {
+        int first;
+    }
+
+    internal Few Samples;
+    internal int Count;
+    internal Vector3 Off, Facing; // of the spot, from their middle and as they lie
 }

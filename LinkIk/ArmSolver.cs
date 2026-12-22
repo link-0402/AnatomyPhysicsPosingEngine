@@ -35,7 +35,7 @@ public sealed partial class ArmSolver {
     // stays, or it would go back and forth on a body that breathes. Likewise the hand, which comes down from the
     // second to the first.
     const float Ease = .006f, HandEase = .003f, HandLoose = .005f, FingerEase = .002f;
-    const int RepairMost = 200;  // body queries spent on keeping a hold before it lets go
+    internal const int RepairMost = 200;  // body queries spent on keeping a hold before it lets go
     // Metres a limb may press into the body, the way flesh gives. The game's own idle arms go 15 to 34 mm in.
     internal const float HandPress = .005f, WristPress = .006f, ForePress = .006f, UpperPress = .01f;
     // Where no arm fits like that, flesh gives this much more under it, still less than under an idle arm. Never under the hand.
@@ -58,7 +58,7 @@ public sealed partial class ArmSolver {
     readonly ArmSetting[] seedAt = new ArmSetting[12];
     readonly float[] seedRoom = new float[12];
     int turn, options, next, blockedCount, seeds, seed, move;
-    int variant, wait;
+    int variant, wait, repairs = RepairMost;
     bool searching, walking, held, refused, drifted, again;
     float since;
     // What the search began with and what its last call was asked.
@@ -118,6 +118,29 @@ public sealed partial class ArmSolver {
         // Looking again at a spot that was refused, it stays refused until there is an arm.
         var found = Search(frame, seat, most, body, own, queries);
         return State = found == ArmState.Searching && again ? ArmState.Refused : found;
+    }
+
+    /// <summary>How the hand is held, for going back to it later. The pose stays what it is: nothing jumps.</summary>
+    internal (ArmSetting Setting, Vector3 Fingers, Grip Grip, Grip Sound, int Shut, Vector3 ShutAt, Vector2 Level) Stand {
+        get => (setting, fingers, grip, sound, shut, shutAt, level);
+        set => (setting, fingers, grip, sound, shut, shutAt, level) = value;
+    }
+
+    /// <summary>For a held hand: as <see cref="Update"/>, but when it does not hold, everything is as before the call.</summary>
+    /// <param name="repair">Body queries it may spend on looking for room.</param>
+    internal bool Try(in ArmFrame frame, in ArmAsk ask, IBodyClearance body, ReadOnlySpan<Part> own, float seconds, int repair) {
+        var kept = Stand;
+        var looks = (reaching, looked, beat, variant, wait, handTight);
+        var rooms = (armRoom, palmRoom, fingerRoom, tight, Room, Pose);
+        repairs = repair;
+        var state = Update(frame, ask, body, own, seconds);
+        repairs = RepairMost;
+        if (state == ArmState.Held) return true;
+        Stand = kept;
+        (reaching, looked, beat, variant, wait, handTight) = looks;
+        (armRoom, palmRoom, fingerRoom, tight, Room, Pose) = rooms;
+        State = ArmState.Held;
+        return false;
     }
 
     // The spot in body space with a way for the fingers: the given one, the last one, or away from the elbow.
@@ -234,6 +257,20 @@ public sealed partial class ArmSolver {
         refused = true;
         since = 0;
         return ArmState.Refused;
+    }
+
+    /// <summary>Whether the joints alone allow any arm at a spot. A coarse look without the body: a few spots at the very limit are missed.</summary>
+    internal bool Reachable(in ArmFrame frame, in ArmAsk ask) {
+        if (!frame.IsValid || !Seated(frame, ask, out var seat, out float most)) return false;
+        for (int turn = -160; turn <= 180; turn += 20) {
+            if (MathF.Abs(turn) > most + .01f) continue;
+            foreach (var c in collars)
+                for (int swing = -120; swing <= 120; swing += 20) {
+                    var pose = ArmPose.Build(rig, frame, seat, new(turn, swing, c.X, c.Y));
+                    if (pose.Reaches && ArmLimits.Take(pose.Angles).Most <= 1) return true;
+                }
+        }
+        return false;
     }
 
     // Metres between two seats: the spot, and how far a hand's length swings with the rest.
@@ -417,7 +454,7 @@ public sealed partial class ArmSolver {
     // last pose. When this turn of the hand has none, the same from the turns beside it, the most promising first.
     bool Repair(in ArmFrame frame, in Seat seat, float most, IBodyClearance body, ReadOnlySpan<Part> own, in ArmPose before,
         ref ArmSetting s, ref ArmPose pose, ref float room) {
-        int stop = Queries + RepairMost, count = 0;
+        int stop = Queries + repairs, count = 0;
         if (Lies(frame, seat, s, body, own, out var hand)) {
             float at = Beside(frame, seat, hand, body, own, before, out var there);
             if (Climb(frame, seat, body, own, before, hand, there, at, stop, ref s, ref pose, ref room)) return true;
