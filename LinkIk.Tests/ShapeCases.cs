@@ -12,7 +12,7 @@ static class ShapeCases
         if (files.Length > 0) _ = ReaderCases.Reader(folder).Read(ReaderCases.Load(files[0])).Shape();
         var said = new (bool Good, string Text)[files.Length];
         Parallel.For(0, files.Length, new ParallelOptions { MaxDegreeOfParallelism = Math.Max(2, Environment.ProcessorCount / 4) }, i => said[i] = One(folder, files[i]));
-        Console.WriteLine("mm, width x depth, s: skin, c: some cloth. Limbs: the left one's first and last cut. sides: the most left and right differ. ball: radius, height, forward, front spot. ms: measuring, us: following all of it once");
+        Console.WriteLine("mm, width x depth, s: skin, c: some cloth. Limbs: the left one's first and last cut. sides: the most left and right differ. ball: radius, middle, front spot. ms: measuring, us: following all of it once");
         foreach (var (_, text) in said) Console.WriteLine(text);
         bool good = files.Length > 0 && said.All(s => s.Good);
         Console.WriteLine(good ? "shape: all sound" : "shape: FAILED");
@@ -21,7 +21,7 @@ static class ShapeCases
 
     static string Of(BodyCut? cut) => cut == null ? "-" : $"{cut.Width * 1000:F0}x{cut.Depth * 1000:F0}{On(cut.On)}";
     static char On(Ground on) => on == Ground.Skin ? 's' : 'c';
-    static string Of(BodyBall? ball) => ball == null ? "-" : $"{ball.Radius * 1000:F1} {ball.Middle.Rest.Y * 1000:F0} {ball.Middle.Rest.Z * 1000:F0} {ball.Front.Rest.X * 1000:F0},{ball.Front.Rest.Y * 1000:F0},{ball.Front.Rest.Z * 1000:F0}{On(ball.On)}";
+    static string Of(BodyBall? ball) => ball == null ? "-" : $"{ball.Radius * 1000:F1} {ball.Middle.Rest.X * 1000:F0} {ball.Middle.Rest.Y * 1000:F0} {ball.Middle.Rest.Z * 1000:F0} {ball.Front.Rest.X * 1000:F0},{ball.Front.Rest.Y * 1000:F0},{ball.Front.Rest.Z * 1000:F0}{On(ball.On)}";
 
     static (bool, string) One(string folder, string file)
     {
@@ -52,6 +52,8 @@ static class ShapeCases
         static Vector3 Mirror(Vector3 p) => p with { X = -p.X };
         float apart = 0;
         void Pair(Vector3? a, Vector3? b) => apart = MathF.Max(apart, a is { } p && b is { } q ? Vector3.Distance(p, Mirror(q)) * 1000 : a == null && b == null ? 0 : 999);
+        // Mods and coats aren't even; the game's bodies are. A hem can close round one leg and just miss the other.
+        bool even = name.StartsWith("vanilla_") || name.StartsWith("mens_c");
         foreach (var pair in shape.Limbs.GroupBy(l => l.Area))
             if (pair.Count() == 2 && pair.First().Cuts.Length == pair.Last().Cuts.Length)
                 foreach (var (a, b) in pair.First().Cuts.Zip(pair.Last().Cuts))
@@ -61,15 +63,14 @@ static class ShapeCases
                     Pair(a.Left.Rest, b.Right.Rest);
                     Pair(a.Right.Rest, b.Left.Rest);
                 }
-            else apart = 999;
+            else if (even || pair.Count() != 2 || Math.Abs(pair.First().Cuts.Length - pair.Last().Cuts.Length) > 1) apart = 999;
         Pair(shape.Shoulder(true)?.Rest, shape.Shoulder(false)?.Rest);
         foreach (var get in new[] { shape.Breast, (Func<bool, BodyBall?>)shape.Butt })
         {
             Pair(get(true)?.Middle.Rest, get(false)?.Middle.Rest);
             Pair(get(true)?.Front.Rest, get(false)?.Front.Rest);
         }
-        // Mods and coats aren't even; the game's bodies are.
-        if (apart > (name.StartsWith("vanilla_") || name.StartsWith("mens_c") ? 3 : 40)) wrong.Add("SIDES");
+        if (apart > (even ? 3 : 40)) wrong.Add("SIDES");
 
         // Every spot on a triangle, facing away from the middle of what it was measured on.
         var spots = new List<(BodySpot Spot, Vector3 From)>();
@@ -87,7 +88,7 @@ static class ShapeCases
         string Limb(BodyArea area) => shape.Limbs.FirstOrDefault(l => l.Area == area) is { } l ? $"{l.Cuts.Length} {Of(l.Cuts[0])} {Of(l.Cuts[^1])}" : "-";
         string text = $"{name,-13} arm {Limb(BodyArea.UpperArm),-17} {Limb(BodyArea.Forearm),-15} leg {Limb(BodyArea.Thigh),-19} {Limb(BodyArea.Shin),-17}" +
             $" torso {shape.Torso.Length} waist {Of(shape.Waist),-9} at {shape.Waist?.Middle.Y * 1000:F0} hips {Of(shape.Hips),-9} at {shape.Hips?.Middle.Y * 1000:F0}" +
-            $" shoulder {shape.Shoulder(true)?.Rest.Y * 1000:F0} breast {Of(shape.Breast(true)),-18} butt {Of(shape.Butt(true)),-18} sides {apart:F1}  {took:F0} ms, {follow:F0} us  {string.Join(" ", wrong)}" +
+            $" shoulder {shape.Shoulder(true)?.Rest.Y * 1000:F0} breast {Of(shape.Breast(true)),-31} butt {Of(shape.Butt(true)),-31} sides {apart:F1}  {took:F0} ms, {follow:F0} us  {string.Join(" ", wrong)}" +
             string.Concat(shape.Missing.Select(m => "\n    " + m));
         return (wrong.Count == 0, text);
     }

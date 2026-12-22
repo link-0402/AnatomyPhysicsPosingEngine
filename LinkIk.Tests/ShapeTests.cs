@@ -253,6 +253,11 @@ static class ShapeTests
             Cap(Skin, new(left ? .1f : -.1f, 1.19f, .13f), .1f, Vector3.UnitZ, 1.6f, 48, left ? "j_mune_l" : "j_mune_r")))).Shape();
         Check("shape: large breasts leave no hole in the torso", full.Torso.Length == bare.Torso.Length && full.Missing.Length == 0 && full.Breast(true) is { } large && MathF.Abs(large.Radius - .1f) < .003f,
             $"{full.Torso.Length} of {bare.Torso.Length} cuts, {full.Breast(true)?.Radius:F3} {string.Join(" ", full.Missing)}");
+        // A neck cloth in front of both, which goes with both alike.
+        var scarf = Cap(Cloth, new(0, 1.19f, .06f), .13f, Vector3.UnitZ, 1.2f, 24, "j_sebo_c");
+        var draped = Body(Naked(16).Append(scarf with { Weights = [.. scarf.Weights.Select(_ => new[] { ("j_mune_l", (byte)80), ("j_mune_r", (byte)80), ("j_sebo_c", (byte)95) })] })
+            .Where(m => !(m.Material == Skin && m.Weights[0][0].Bone.StartsWith("j_mune"))).Concat(sides.Select(left => Breast(Cloth, left, 48)))).Shape();
+        Check("shape: cloth that goes with both breasts alike is neither's", BreastsOff(draped) < 2, $"{BreastsOff(draped):F1} mm, {draped.Breast(true)?.Radius:F3} at {draped.Breast(true)?.Middle.Rest}");
         // An Au Ra's tail is skin and its root goes mostly with the hips.
         var tail = Tube("/mt_c1401t0001_a.mtrl", new(0, .97f, -.06f), new(0, .95f, -.3f), 8, 2, _ => new(.03f), _ => [("j_kosi", 140), ("n_root", 115)]);
         var files = new Dictionary<string, byte[]> { ["c1401e0000_top.mdl"] = Model([], [.. Naked()]), ["c1401t0001_til.mdl"] = Model([], [tail]) };

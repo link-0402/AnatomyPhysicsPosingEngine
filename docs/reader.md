@@ -128,7 +128,8 @@ var (side, facing) = shape.Waist!.Left.At(model);
 - A **cut** has four spots, straight out from its middle. At the hips `Back` lies between the cheeks and at the chest `Front`
   between the breasts, but `Width` and `Depth` are the whole cut's.
 - **Shoulder**: the skin straight over the joint.
-- **Breast** and **butt**: the ball that lies closest to the skin that is mostly the part's own (least squares, by area), and
+- **Breast** and **butt**: the ball that lies closest to the skin that is mostly the part's own (least squares, by area; what
+  both sides' bones carry about alike, such as a neck cloth in front of both breasts, is neither's), and
   the front of the part. A breast's front is the middle of the outer 3 %, or the skin of the nipple's own bone. A cheek is
   nearly flat, so a free ball would be 10 to 13 cm in radius and reach past the body's middle: it is half the hips wide at
   most, and its front is straight behind its middle. The ball's middle lies inside and can't be found again on another body
@@ -162,3 +163,4 @@ numbers are off, not the reading. The game has models of their own for these rac
 when a limb, a woman's breast or a cheek is missing, the torso has a hole, the waist isn't narrower than the hips (Lalafell
 aside), a cheek's front lies near the body's middle, left and right differ by over 3 mm on the game's own bodies, or a spot is
 off the mesh or faces in. A second folder has 11 more: body mods of other sizes, men, a coat, a skirt.
+A third has one body in six of the game's tops.

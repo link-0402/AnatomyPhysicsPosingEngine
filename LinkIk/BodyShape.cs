@@ -169,30 +169,36 @@ public sealed class BodyShape {
         // A cheek is half the hips wide at most.
         float cheek = Hips is { } widest ? widest.Width / 4 : size * .2f;
         if (body.Race / 100 is 11 or 12 || body.Race % 100 == 4) missing.Add("Breasts and butt: never measured on Lalafell or children.");
-        else
+        else {
+            var bust = Sides(end => [.. new[] { body.BoneNamed("j_mune" + end) }.Where(b => b >= 0)]);
+            var cheeks = Sides(Butt);
             foreach (bool left in new[] { true, false }) {
                 string name = left ? "Left" : "Right", end = left ? "_l" : "_r";
                 int side = left ? 1 : 0;
                 int bone = body.BoneNamed("j_mune" + end);
                 if (bone < 0 || !source.Sound[bone]) missing.Add($"{name} breast: the skeleton lacks its bone.");
                 else {
-                    var own = Below(body, [bone]);
-                    breasts[side] = Ball(source, Points(source, b => own[b], size * .3f), body.Bones[bone].Reference.Translation, float.PositiveInfinity, BodyArea.Breast, left);
+                    breasts[side] = Ball(source, Points(source, bust[side], size * .3f, bust[1 - side]), body.Bones[bone].Reference.Translation, float.PositiveInfinity, BodyArea.Breast, left);
                     if (breasts[side] == null) missing.Add($"{name} breast: neither skin nor cloth goes with its bone.");
                 }
-                var butt = Enumerable.Range(0, body.Bones.Length).Where(b => source.Sound[b] && source.Areas[b] == BodyArea.Butt && body.Bones[b].Name.EndsWith(end)).ToArray();
+                var butt = Butt(end);
                 if (butt.Length > 0) {
-                    var own = Below(body, butt);
                     var root = butt.Aggregate(Vector3.Zero, (sum, b) => sum + body.Bones[b].Reference.Translation) / butt.Length;
-                    butts[side] = Ball(source, Points(source, b => own[b], size * .3f), root, cheek, BodyArea.Butt, left);
+                    butts[side] = Ball(source, Points(source, cheeks[side], size * .3f, cheeks[1 - side]), root, cheek, BodyArea.Butt, left);
                 }
                 // A body without bones for it, or whose clothes don't follow them.
                 butts[side] ??= Cheek(left);
                 if (butts[side] == null) missing.Add($"{name} butt cheek: neither skin nor cloth covers it.");
             }
+        }
         Missing = [.. missing];
 
         Vector3? At(string name) => body.BoneNamed(name) is var b and >= 0 && source.Sound[b] ? body.Bones[b].Reference.Translation : null;
+
+        int[] Butt(string end) => [.. Enumerable.Range(0, body.Bones.Length).Where(b => source.Sound[b] && source.Areas[b] == BodyArea.Butt && body.Bones[b].Name.EndsWith(end))];
+
+        // Right, left.
+        bool[][] Sides(Func<string, int[]> bones) => [Below(body, bones("_r")), Below(body, bones("_l"))];
 
         BodySpot? Top(Vector3 joint) {
             var (faces, hold) = Part(source, bone => source.Areas[bone] is BodyArea.Shoulder or BodyArea.UpperArm or BodyArea.Collar or BodyArea.Chest or BodyArea.Neck, Mostly, size * .75f);
@@ -204,7 +210,7 @@ public sealed class BodyShape {
         BodyBall? Cheek(bool left) {
             if (At("j_kosi") is not { } hips || At(left ? "j_asi_a_l" : "j_asi_a_r") is not { } joint) return null;
             float drop = hips.Y - joint.Y, side = MathF.Sign(joint.X - hips.X);
-            var points = Points(source, bone => source.Areas[bone] is BodyArea.Hips or BodyArea.Butt or BodyArea.Thigh, size * .75f);
+            var points = Points(source, Array.ConvertAll(source.Areas, area => area is BodyArea.Hips or BodyArea.Butt or BodyArea.Thigh), size * .75f);
             // Not down into the cleft, which faces the other cheek, nor the inside of the cloth in front.
             float cleft = MathF.Abs(joint.X - hips.X) * .25f;
             var inside = joint with { Z = joint.Z - drop * .5f };
@@ -417,10 +423,12 @@ public sealed class BodyShape {
 
     // ---- Balls
 
-    // The triangles of a part in small pieces, so its size counts and not where its vertices are.
-    static List<Point> Points(Source source, Func<int, bool> own, float torn) {
+    // The triangles of a part in small pieces, so its size counts and not where its vertices are. What the other
+    // side's bones carry about as much of is neither's: a neck cloth hangs in front of both breasts.
+    static List<Point> Points(Source source, bool[] own, float torn, bool[]? other = null) {
         var body = source.Body;
-        var (faces, hold) = Part(source, own, Partly, torn);
+        var (faces, hold) = Part(source, b => own[b], Partly, torn);
+        var others = other == null ? null : Part(source, b => other[b], Partly, torn).Hold;
         var points = new List<Point>();
         foreach (var face in faces) {
             var (a, b, c) = (body.Rest[face.A], body.Rest[face.B], body.Rest[face.C]);
@@ -433,6 +441,7 @@ public sealed class BodyShape {
                     float v = (i + third) / steps, w = (j / 2 + third) / steps;
                     var bary = new Vector3(1 - v - w, v, w);
                     float share = hold[face.A] * bary.X + hold[face.B] * v + hold[face.C] * w;
+                    if (others != null && others[face.A] * bary.X + others[face.B] * v + others[face.C] * w > share * .75f) continue;
                     if (share >= Partly) points.Add(new(a * bary.X + b * v + c * w, BodySpot.Facing(body, face.A, face.B, face.C, bary), share, size, face, bary));
                 }
         }
