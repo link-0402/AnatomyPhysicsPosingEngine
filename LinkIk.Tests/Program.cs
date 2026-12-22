@@ -43,6 +43,12 @@ if (args.Contains("pointtests")) {
     return failed;
 }
 
+if (args.Contains("readertests")) {
+    ReaderTests.Run(Check);
+    Console.WriteLine(failed == 0 ? "all passed" : $"{failed} failed");
+    return failed;
+}
+
 if (args.Contains("armtests")) {
     ArmTests.Run(Check);
     Console.WriteLine(failed == 0 ? "all passed" : $"{failed} failed");
@@ -72,6 +78,10 @@ if (args.Length >= 3 && args[0] == "armclips") {
     using var recording = LinkIk.Fixtures.Fixture.Load(args[2]);
     return ArmBench.Clips(args[1], recording.Bodies.First(b => b.Skin != null).ToBodyData()) ? 0 : 1;
 }
+
+// "reader <folder> [name]" reads real characters and measures what comes out.
+if (args.Length >= 2 && args[0] == "reader")
+    return ReaderCases.Table(args[1], args.Length > 2 ? args[2] : "") ? 0 : 1;
 
 // "fixture-write <new folder>" writes the loader tests' recording, to try "fixture" on.
 if (args.Length >= 2 && args[0] == "fixture-write") {
@@ -259,6 +269,7 @@ RoundFour.Run(Check);
 OpenSurface.Run(Check);
 PointTests.Run(Check);
 ArmTests.Run(Check);
+ReaderTests.Run(Check);
 FixtureTests.Run(Check);
 HumanBench.Run(Check);
 

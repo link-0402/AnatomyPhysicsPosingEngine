@@ -429,7 +429,7 @@ public sealed class SurfaceMesh {
     }
 
     // (the weights of the point of a triangle nearest p: Ericson, Real-Time Collision Detection 5.1.5)
-    private static Vector3 ClosestOn(Vector3 p, Vector3 a, Vector3 b, Vector3 c) {
+    internal static Vector3 ClosestOn(Vector3 p, Vector3 a, Vector3 b, Vector3 c) {
         Vector3 ab = b - a, ac = c - a, ap = p - a;
         float d1 = Vector3.Dot(ab, ap), d2 = Vector3.Dot(ac, ap);
         if(d1 <= 0 && d2 <= 0) return new Vector3(1, 0, 0);
