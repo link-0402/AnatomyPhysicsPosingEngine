@@ -168,9 +168,9 @@ public sealed record HandContactResult(bool Snapped, bool Full, bool OutOfReach,
 
 /// <summary>
 /// How a dragged hand was shown, which the next frame goes on from: the drag's <paramref name="Aim"/>, the pose (kept, not to be written to), the spot on a body the palm goes for, null for none, the
-/// hand's turn there and how far it is tilted, null for a hand that isn't settling, and whether it was the plain drag's own pose.
+/// hand's turn there, the way its fingers point along the skin before it leans, and how far it is tilted, null for a hand that isn't settling, and whether it was the plain drag's own pose.
 /// </summary>
-internal sealed record PalmPlace(Vector3 Aim, MotionTransform[] Pose, ContactSpot? On, (Quaternion Rotation, float Tilt)? Turned, bool Plain);
+internal sealed record PalmPlace(Vector3 Aim, MotionTransform[] Pose, ContactSpot? On, (Quaternion Rotation, Vector3 Toward, float Tilt)? Turned, bool Plain);
 
 /// <summary>
 /// Hand contact for one hand drag: a dragged palm near a body settles on it.
@@ -184,8 +184,11 @@ internal sealed record PalmPlace(Vector3 Aim, MotionTransform[] Pose, ContactSpo
 /// left as the drag has it. Only where that doesn't get there, or takes the arm into a body, the whole arm solves the best few until one does, kept from leaning the back (<see cref="IContactArm.ArmCap"/>) for a spot
 /// on the actor's own body (<see cref="OwnActor"/>), whose surface stays as it was built. Each is scored by how far the wrist goes past its range
 /// (<see cref="JointLimits"/>, taking in where the drag began), how high the elbow rises, how deep the arm and the palm sink into the surface
-/// (<see cref="ContactSurface"/>), how far the hand misses its place, a little by how far it turns from the plain drag's hand and by its tilt, the
-/// palm turned only as far as the wrist goes; the best is kept, the wrist then brought into its range.</item>
+/// (<see cref="ContactSurface"/>), how far the hand misses its place, how near an end of its range the wrist is, how deep straight fingers would dig
+/// in, a little by how far it turns from the plain drag's hand and by its tilt, the palm turned only as far as the wrist goes; the best is kept, the
+/// wrist then brought into its range.</item>
+/// <item>Lean: a flat palm leans off the skin under its middle, up to <see cref="MaxLean"/>°, for what lies under its heel, its knuckles and straight
+/// fingers, so that in a fold or before a rise the fingers needn't bend back.</item>
 /// <item>Out of reach, the full solve slides the spot along the surface toward the shoulder up to <see cref="MaxSlides"/> times while its budget
 /// lasts; failing that the hand is where the plain drag left it, bit for bit, unless a part of it is inside a body.</item>
 /// <item>Drawn hand: the surface is the drawn bodies, the solve's pose the bones as built. <see cref="Surface"/> carries a body gaze's turn of
@@ -193,8 +196,8 @@ internal sealed record PalmPlace(Vector3 Aim, MotionTransform[] Pose, ContactSpo
 /// (<see cref="Shift"/>), and every query of the hand's points adds it. The palm is as large as it is drawn, the fingers as their bones are built.</item>
 /// <item>Placed (Place on body): with <see cref="Placed"/> set the spot is that one, wherever the plain drag left the hand, and it never slides.</item>
 /// <item>Fingers (full solve): each finger's free joints curl together about their bend axes in steps then by halving, until its last joint or
-/// fingertip touches (closest-point depth of a <see cref="FingerRadius"/> ball, <see cref="FingerTolerance"/>), lifting instead when they start inside;
-/// the thumb's root swings out when it sinks in; a finger closer than a finger's width to its neighbour spreads up to <see cref="MaxSpread"/>°.
+/// fingertip touches (closest-point depth of a <see cref="FingerRadius"/> ball, <see cref="FingerTolerance"/>), lifting instead when they start inside:
+/// straight first, only then back, as far as a hand does (<see cref="FingerBack"/>); the thumb's root swings out when it sinks in; a finger closer than a finger's width to its neighbour spreads up to <see cref="MaxSpread"/>°.
 /// The finger and thumb ranges hold, and locked bones keep their pose.</item>
 /// <item>Lift-out (full solve, every time, the budget spent or not, out of reach too): a finger with any part (<see cref="PalmRig.Parts"/>) deeper
 /// under the surface than the Fit allows (<see cref="ContactFits.Sinks"/>; one that touches, or out of reach, than <see cref="TipInside"/>), of any
@@ -262,7 +265,20 @@ public sealed class HandContactDrag
     /// <summary>How deep a palm in a body may be to go to the nearest skin, and about the farthest a hand is backed straight out of one, world metres.</summary>
     public const float MaxBack = .3f;
 
-    private const float CurlStep = 8, MaxCurl = 100, MaxLift = 40, ThumbSwing = 40, SpreadStep = 1.5f;
+    /// <summary>
+    /// How far back past straight a finger's base, middle and end joint bend to lie on a body, degrees: what a hand looks right with, less than <see cref="JointLimits"/> has, which lets every pose of the
+    /// game be. A joint the drag began further back with stays.
+    /// </summary>
+    public static readonly ImmutableArray<float> FingerBack = [30, 5, 10];
+
+    /// <summary>How far the palm, a fingertip or the elbow goes at most for each of the mouse's millimetres once contact has a say in where they are.</summary>
+    public const float Pace = 8;
+
+    /// <summary>The most a palm leans off the skin under its middle for what lies under the rest of the hand, degrees.</summary>
+    public const float MaxLean = 30;
+
+    // A finger lifts as far as FingerBack lets it, a curled one through straight.
+    private const float CurlStep = 8, MaxCurl = 100, MaxLift = 100, ThumbSwing = 40, SpreadStep = 1.5f;
     private const int Bisections = 9;
     // How many places a hand is backed out to at least, whatever the budgets say: after the first, whose depths help the others, one takes 1 or 2 ms on a heavy body.
     private const int Tries = 5;
@@ -272,13 +288,13 @@ public sealed class HandContactDrag
     private const float ArmRadius = .03f;
     // The score's weights (a degree past the wrist's range costs one): per metre the elbow rises, per metre sunk, a miss (per metre) and its
     // flat cost, per degree turned from the plain drag's hand, and per degree tilted, so a flat palm wins unless the wrist or the arm needs a tilt.
-    private const float RiseWeight = 50, SinkWeight = 1000, MissWeight = 2000, Unreached = 100, TurnWeight = .02f, TiltWeight = .05f;
+    private const float RiseWeight = 50, SinkWeight = 1000, MissWeight = 2000, Unreached = 100, TurnWeight = .02f, TiltWeight = .2f;
+    // And for how the hand looks: a wrist at the end of one of its ranges (WristStrain), and per metre a straight finger would dig in.
+    private const float StrainWeight = 8, DigWeight = 300;
     // What it costs a dragged palm to turn away from how it went on last, per degree: another turn has to be better by more than the way there.
     private const float WayWeight = .2f;
     // How much the way from its last spot counts for the place of a palm in a body, against the way from the palm. In the middle of a flat body it goes over to the other side once that is half as far.
     private const float WayShare = .25f;
-    // How far the palm, a fingertip or the elbow goes at most for each of the mouse's millimetres once contact has a say in where they are.
-    private const float Pace = 8;
     private const float Rad = MathF.PI / 180;
     private static readonly float[] CurlShares = [.8f, 1, .7f];
 
@@ -286,6 +302,8 @@ public sealed class HandContactDrag
     private readonly IContactArm drag;
     private readonly IContactArm? limb;
     private readonly Func<int, bool>? locked;
+    // The middle joints and the tips of the index, middle and little finger held straight, in the hand bone's frame.
+    private readonly Vector3[] straight;
 
     private HandContactDrag(PoseRig skeleton, PalmRig palm, IContactArm drag, IContactArm? limb, Func<int, bool>? locked)
     {
@@ -294,6 +312,10 @@ public sealed class HandContactDrag
         this.drag = drag;
         this.limb = limb;
         this.locked = locked;
+        var rest = skeleton.RestModel();
+        var (wrist, back) = (rest[palm.Hand].Position, Quaternion.Inverse(Quaternion.Normalize(rest[palm.Hand].Rotation)));
+        straight = [.. palm.Fingers.Chains.Where(chain => chain.Finger is HandFinger.Index or HandFinger.Middle or HandFinger.Little).Select(chain => PalmRig.Points(chain, rest))
+            .SelectMany(points => new[] { points[0], points[^1] }).Select(point => Vector3.Transform(point - wrist, back))];
     }
 
     /// <summary>
@@ -396,7 +418,7 @@ public sealed class HandContactDrag
         // A drag's first frame comes from its start. Where contact had no say in the frame before that showed the plain drag's pose, and the hand goes on from there.
         var was = drag.Way.Palm ?? (drag.Way.Begun ? new PalmPlace(aim, plain, null, null, true) : new PalmPlace(pose[hand].Position, pose, null, null, true));
         var pace = Pace * MathF.Max(Vector3.Distance(aim, was.Aim), surface.Model(LeastWay));
-        PalmPlace Shown(MotionTransform[] target, ContactSpot? on, (Quaternion, float)? turned) => new(aim, target, on, turned, ReferenceEquals(target, plain));
+        PalmPlace Shown(MotionTransform[] target, ContactSpot? on, (Quaternion, Vector3, float)? turned) => new(aim, target, on, turned, ReferenceEquals(target, plain));
         // Where the wrist of a hand that isn't settling is, when that isn't where the plain drag has it.
         Vector3? Wrist(MotionTransform[] target, Rested? left) => left?.Lift > 0 ? left.Aim : full || ReferenceEquals(target, plain) ? null : target[hand].Position;
         Search New() => new(this, surface, pose, plain, aim, bend, full, gap, watch, was, pace);
@@ -466,7 +488,7 @@ public sealed class HandContactDrag
         best = rested.By;
         var (target, inside) = (rested.Target, rested.Inside);
         var settled = surface.Signed(Palm.CentreOf(target[hand]) + Shift(target), snap) * surface.Scale;
-        drag.Way.PalmTried = Shown(target, contact, off ? null : (best.Rotation, best.Tilt));
+        drag.Way.PalmTried = Shown(target, contact, off ? null : (best.Rotation, search.Toward(contact.Normal, best.Turn), best.Tilt));
         Last = new HandContactResult(true, full, off, distance * surface.Scale, settled, ContactFits.Gap(Fit), best.Turn, best.Tilt, slides,
             contact.Actor, contact.Bone, rested.Touching, rested.Excess, search.Tried, watch.Elapsed.TotalMilliseconds, rested.Aim, search.CutShort,
             Miss: off ? Missed(target) : null, InsideFinger: inside?.Finger, InsideDepth: inside?.Depth ?? 0, Lifted: rested.Lift, PalmInside: rested.Palm, Going: going);
@@ -856,6 +878,9 @@ public sealed class HandContactDrag
     {
         if (JointLimits.For(skeleton, bone) is not { } limit)
             return local;
+        foreach (var chain in Palm.Fingers.Chains)
+            if (chain.Finger != HandFinger.Thumb && chain.Bones.IndexOf(bone) is var joint and >= 0)
+                limit = limit with { SwingZ = limit.SwingZ with { Hi = FingerBack[joint] } };
         var rest = skeleton.Bones[bone].Reference.Rotation;
         var (angles, from) = (JointLimits.Angles(rest, local), JointLimits.Angles(rest, start[bone].Rotation));
         return JointLimits.Excess(limit, angles, from) <= .01f ? local : JointLimits.FromAngles(rest, JointLimits.Clamp(limit, angles, from));
@@ -868,6 +893,16 @@ public sealed class HandContactDrag
             return 0;
         var rest = skeleton.Bones[Palm.Hand].Reference.Rotation;
         return JointLimits.Excess(limit, JointLimits.Angles(rest, local), JointLimits.Angles(rest, start[Palm.Hand].Rotation));
+    }
+
+    /// <summary>How strained the wrist is with the hand's local turn <paramref name="local"/>: nothing within the half of each of its ranges nearest rest, from there on the squares of the shares of the other half, summed; 1 at the end of one.</summary>
+    private float WristStrain(Quaternion local)
+    {
+        if (JointLimits.For(skeleton, Palm.Hand) is not { } limit)
+            return 0;
+        static float Share(JointRange range, float angle) => MathF.Max(0, 2 * angle / (angle < 0 ? range.Lo : range.Hi) - 1);
+        var angles = JointLimits.Angles(skeleton.Bones[Palm.Hand].Reference.Rotation, local);
+        return new Vector3(Share(limit.Twist, angles.X), Share(limit.SwingY, angles.Y), Share(limit.SwingZ, angles.Z)).LengthSquared();
     }
 
     /// <summary>
@@ -904,8 +939,9 @@ public sealed class HandContactDrag
             }
             if (depth > press + tolerance)
             {
+                // One no lifting brings out stays as it is, for the lift-out.
                 if (float.IsNaN(Curl(At, -1, MaxLift, false, press)))
-                    At(-MaxLift);
+                    At(0);
             }
             else if (depth < press - tolerance && float.IsNaN(Curl(At, 1, MaxCurl, true, press)))
                 At(0);
@@ -957,15 +993,22 @@ public sealed class HandContactDrag
     /// <summary>
     /// The free joints <paramref name="joints"/> of <paramref name="chain"/> turned by <paramref name="angle"/> degrees about their bend axes from
     /// <paramref name="from"/> (their turns before), each by its share (the thumb's root wholly), inside their ranges; <paramref name="locals"/> and
-    /// <paramref name="target"/> kept in step.
+    /// <paramref name="target"/> kept in step. A finger that lifts opens as one does: its joints all come straight together, and only a straight one bends back, each joint by its share of
+    /// <see cref="FingerBack"/>.
     /// </summary>
     private void Bend(HandChain chain, int[] joints, Quaternion[] from, float angle, MotionTransform[] target, MotionTransform[] locals, MotionTransform[] start)
     {
+        var lifts = angle < 0 && chain.Finger != HandFinger.Thumb;
+        Span<float> curls = stackalloc float[joints.Length];
+        var most = 0f;
+        for (var k = 0; k < joints.Length && lifts; k++)
+            most = MathF.Max(most, curls[k] = MathF.Max(0, -JointLimits.Angles(skeleton.Bones[chain.Bones[joints[k]]].Reference.Rotation, from[k]).Z));
         for (var k = 0; k < joints.Length; k++)
         {
             var (i, bone) = (joints[k], chain.Bones[joints[k]]);
             var share = chain.Finger == HandFinger.Thumb ? 1 : CurlShares[Math.Min(i, CurlShares.Length - 1)];
-            var turned = Quaternion.Normalize(from[k] * Quaternion.CreateFromAxisAngle(Vector3.Normalize(chain.BendAxes[i]), share * angle * Rad));
+            var by = !lifts ? share * angle : -angle <= most ? curls[k] * angle / most : -curls[k] + (angle + most) * FingerBack[i] / FingerBack[0];
+            var turned = Quaternion.Normalize(from[k] * Quaternion.CreateFromAxisAngle(Vector3.Normalize(chain.BendAxes[i]), by * Rad));
             locals[bone] = locals[bone] with { Rotation = Kept(bone, turned, start) };
         }
         PinSolver.Refresh(skeleton, locals, target, chain.Bones[0]);
@@ -1136,7 +1179,7 @@ public sealed class HandContactDrag
     /// arm's last stage it was solved with.
     /// </summary>
     private sealed record Candidate(Quaternion Rotation, Quaternion Turned, Vector3 Centre, Vector3 Aim, MotionTransform[] Target, Vector3 From, float Miss, bool Reached,
-        float Score, float Sunk, float Turn, float Tilt, ArmStage Cap);
+        float Score, float Sunk, float Turn, float Tilt, ArmStage Cap, float Dig = 0);
 
     /// <summary>A placement and the spot it is on. A class, as lists and sorts of structs are compiled when first used, 25 ms in the first release that needs them.</summary>
     private sealed class Other(Candidate by, ContactSpot on)
@@ -1158,11 +1201,11 @@ public sealed class HandContactDrag
 
         // What the last Best tried.
         private Candidate[] ranked = [];
-        // How the hand would lie on the spot in question if it went on as it did in the last frame; null when it didn't settle there.
-        private Quaternion? kept;
+        // How the hand would lie on the spot in question if it went on as it did in the last frame, and if it lay down flat there; null when it didn't settle there.
+        private (Quaternion On, Quaternion Flat)? kept;
 
-        // What turning the hand to a rotation costs.
-        private float Way(Quaternion rotation) => kept is { } from ? WayWeight * Angle(rotation, from) : 0;
+        // What turning the hand to a rotation costs. To lie down flat a tilted one pays nothing: else a drag that needed the tilt once would leave the palm off the skin wherever it goes after.
+        private float Way(Quaternion rotation, float tilt) => kept is { } from ? WayWeight * Angle(rotation, tilt > 0 ? from.On : from.Flat) : 0;
 
         public MotionTransform[] Start { get; } = MotionMath.LocalSpace(owner.skeleton, pose);
 
@@ -1251,11 +1294,11 @@ public sealed class HandContactDrag
             Candidate? best = null;
             void Try(float turn, float tilt)
             {
-                var (rotation, centre) = Lying(spot, turn = (turn % 360 + 360) % 360, tilt);
+                var (rotation, centre, dig) = Lying(spot, turn = (turn % 360 + 360) % 360, tilt);
                 // No other can win once the way there alone costs more than the best does.
-                if (best is { Reached: true } && Way(rotation) >= best.Score)
+                if (best is { Reached: true } && Way(rotation, tilt) >= best.Score)
                     return;
-                tried.Add(Ranked(rotation, centre, turn, tilt, cap));
+                tried.Add(Ranked(rotation, centre, turn, tilt, cap, dig));
                 if (best == null || tried[^1].Score < best.Score)
                     best = tried[^1];
             }
@@ -1264,7 +1307,7 @@ public sealed class HandContactDrag
             var (first, tilted) = carried ?? (0, 0);
             kept = null;
             if (carried != null)
-                kept = Lying(spot, first, tilted).Rotation;
+                kept = (Lying(spot, first, tilted).Rotation, Lying(spot, first, 0).Rotation);
             Try(first, tilted);
             if (carried != null)
                 foreach (var step in FineTurns)
@@ -1288,7 +1331,7 @@ public sealed class HandContactDrag
                 {
                     if (solved != null && (solved.Reached || Spent()))
                         break;
-                    if (Evaluate(next.Rotation, next.Centre, next.Turn, next.Tilt, cap) is var given && (solved == null || given.Score < solved.Score))
+                    if (Evaluate(next.Rotation, next.Centre, next.Turn, next.Tilt, cap, next.Dig) is var given && (solved == null || given.Score < solved.Score))
                         solved = given;
                 }
                 best = solved;
@@ -1302,7 +1345,7 @@ public sealed class HandContactDrag
         {
             if (was is not { On: { } on, Turned: { } turned })
                 return null;
-            var forward = Vector3.Transform(Vector3.Transform(Palm.Forward, turned.Rotation), PinSolver.Between(on.Normal, spot.Normal));
+            var forward = Vector3.Transform(turned.Toward, PinSolver.Between(on.Normal, spot.Normal));
             var heading = Heading(spot.Normal);
             return (MathF.Atan2(Vector3.Dot(Vector3.Cross(heading, forward), spot.Normal), Vector3.Dot(heading, forward)) / Rad, turned.Tilt);
         }
@@ -1316,6 +1359,9 @@ public sealed class HandContactDrag
                 heading = Vector3.Cross(normal, MathF.Abs(normal.X) < .9f ? Vector3.UnitX : Vector3.UnitY);
             return Vector3.Normalize(heading);
         }
+
+        /// <summary>The same turned by <paramref name="turn"/> degrees about the normal.</summary>
+        public Vector3 Toward(Vector3 normal, float turn) => Vector3.Transform(Heading(normal), Quaternion.CreateFromAxisAngle(normal, turn * Rad));
 
         /// <summary>
         /// <paramref name="wanted"/>, or a pose on the way there from the one shown last, every joint by the same share of its way: no farther than the mouse gives reason for, which is that neither the
@@ -1396,18 +1442,18 @@ public sealed class HandContactDrag
             {
                 var way = Vector3.Transform(across, Quaternion.CreateFromAxisAngle(spot.Normal, k * 45 * Rad));
                 if (surface.Closest(spot.Point + way * surface.Model(k < 8 ? .015f : .03f), snap) is { } next && next.Actor == spot.Actor && Vector3.Distance(next.Point, palm) <= snap)
-                    yield return new Other(Lying(next, best.Turn, best.Tilt) is var on ? Ranked(on.Rotation, on.Centre, best.Turn, best.Tilt, best.Cap) : null!, next);
+                    yield return new Other(Lying(next, best.Turn, best.Tilt) is var on ? Ranked(on.Rotation, on.Centre, best.Turn, best.Tilt, best.Cap, on.Dig) : null!, next);
             }
             foreach (var other in ranked)
                 if ((other.Turn, other.Tilt) != (best.Turn, best.Tilt))
                     yield return new Other(other, spot);
         }
 
-        /// <summary>The hand's turn with the palm on <paramref name="spot"/>, turned about its normal and tilted (degrees), and the palm's centre.</summary>
-        private (Quaternion Rotation, Vector3 Centre) Lying(ContactSpot spot, float turn, float tilt)
+        /// <summary>The hand's turn with the palm on <paramref name="spot"/>, turned about its normal and tilted (degrees) or leaned (<see cref="Leaned"/>), the palm's centre, and how deep straight fingers then dig in.</summary>
+        private (Quaternion Rotation, Vector3 Centre, float Dig) Lying(ContactSpot spot, float turn, float tilt)
         {
             var normal = spot.Normal;
-            var toward = Vector3.Transform(Heading(normal), Quaternion.CreateFromAxisAngle(normal, turn * Rad));
+            var toward = Toward(normal, turn);
             var rotation = Facing(-normal, toward);
             var centre = spot.Point + normal * gap;
             if (tilt > 0)
@@ -1416,7 +1462,43 @@ public sealed class HandContactDrag
                 rotation = Quaternion.Normalize(Quaternion.CreateFromAxisAngle(Vector3.Normalize(Vector3.Cross(toward, normal)), tilt * Rad) * rotation);
                 centre += normal * Lift(rotation, normal);
             }
-            return (rotation, centre);
+            (rotation, var dig) = Leaned(rotation, centre, normal, tilt > 0 ? 0 : MaxLean);
+            return (rotation, centre, dig);
+        }
+
+        /// <summary>
+        /// The hand turned <paramref name="rotation"/>, its palm's middle at <paramref name="centre"/> on skin that faces <paramref name="normal"/>, leaned about that middle for what lies under the whole of it: as
+        /// little as brings the heel, the knuckles and straight fingers out of the surface, or most of the way where one is in the way of the other, up to <paramref name="most"/> degrees; and how deep the
+        /// deepest of them then still digs in, model units. As steady as the depths under the hand: nothing is chosen.
+        /// </summary>
+        private (Quaternion Rotation, float Dig) Leaned(Quaternion rotation, Vector3 centre, Vector3 normal, float most)
+        {
+            var (knuckles, count, all) = (3, 3 + owner.straight.Length, 0f);
+            Span<(Vector3 Way, float Needs)> points = stackalloc (Vector3, float)[count];
+            var (palm, finger) = (gap - surface.Model(.005f), surface.Model(FingerRadius - ContactFits.Press(owner.Fit)));
+            for (var i = 0; i < count; i++)
+            {
+                var way = Vector3.Transform((i < knuckles ? Palm.Samples[i] : owner.straight[i - knuckles]) - Palm.Centre, rotation);
+                var clear = i < knuckles ? palm : finger;
+                points[i] = (way - Vector3.Dot(way, normal) * normal, clear + Depths.At(centre + way, -clear, float.MaxValue));
+                all += points[i].Way.LengthSquared();
+            }
+            // The slope that takes out of the squares of what is still in, summed, all it can: downhill in steps too short to overshoot.
+            var slope = Vector3.Zero;
+            for (var round = 0; round < 16 && most > 0; round++)
+            {
+                var down = Vector3.Zero;
+                foreach (var (way, needs) in points)
+                    down += MathF.Max(0, needs - Vector3.Dot(slope, way)) * way;
+                slope += down / all;
+            }
+            if (slope.Length() is var steep && steep > MathF.Tan(most * Rad))
+                slope *= MathF.Tan(most * Rad) / steep;
+            var dig = 0f;
+            foreach (var (way, needs) in points)
+                dig = MathF.Max(dig, needs - Vector3.Dot(slope, way));
+            return (slope.LengthSquared() < 1e-10f ? rotation
+                : Quaternion.Normalize(Quaternion.CreateFromAxisAngle(Vector3.Normalize(Vector3.Cross(slope, normal)), MathF.Atan(slope.Length())) * rotation), dig);
         }
 
         /// <summary>How far the palm must lift along <paramref name="normal"/> for none of its points to dip below the centre's plane, turned <paramref name="rotation"/>.</summary>
@@ -1443,23 +1525,23 @@ public sealed class HandContactDrag
         /// The placement of the hand turned <paramref name="rotation"/> with its drawn palm centre at <paramref name="centre"/>, solved by the drag's own solver (a whole arm up to
         /// <paramref name="cap"/>) and scored.
         /// </summary>
-        private Candidate Evaluate(Quaternion rotation, Vector3 centre, float turn, float tilt, ArmStage cap)
+        private Candidate Evaluate(Quaternion rotation, Vector3 centre, float turn, float tilt, ArmStage cap, float dig)
         {
             var aim = Aimed(rotation, centre);
             owner.drag.ArmCap = cap;
-            return Judge(owner.drag.MoveTo(pose, aim, bend), aim, rotation, centre, aim, turn, tilt, cap);
+            return Judge(owner.drag.MoveTo(pose, aim, bend), aim, rotation, centre, aim, turn, tilt, cap, dig);
         }
 
         /// <summary>
         /// The same as a whole arm's limb alone gets there from the plain drag's pose, which costs a hundredth and leaves the body as the drag has it; from the drag's start where the arm mustn't lean
         /// the back as the drag did.
         /// </summary>
-        private Candidate Ranked(Quaternion rotation, Vector3 centre, float turn, float tilt, ArmStage cap)
+        private Candidate Ranked(Quaternion rotation, Vector3 centre, float turn, float tilt, ArmStage cap, float dig)
         {
             if (owner.limb is not { } limb)
-                return Evaluate(rotation, centre, turn, tilt, cap);
+                return Evaluate(rotation, centre, turn, tilt, cap, dig);
             var aim = Aimed(rotation, centre);
-            return Judge(cap == ArmStage.Back ? limb.MoveTo(plain, aim, 0) : limb.MoveTo(pose, aim, bend), aim, rotation, centre, dragged, turn, tilt, cap);
+            return Judge(cap == ArmStage.Back ? limb.MoveTo(plain, aim, 0) : limb.MoveTo(pose, aim, bend), aim, rotation, centre, dragged, turn, tilt, cap, dig);
         }
 
         // Where the wrist goes for it, the drawn hand's shift taken off as the plain drag's forearm has it; the forearm the solve gives is close.
@@ -1483,9 +1565,9 @@ public sealed class HandContactDrag
 
         /// <summary>
         /// The pose <paramref name="target"/>, which the drag's own solver or the limb from one of its poses, solved for <paramref name="from"/>, gave for the wrist at <paramref name="aim"/>, as a
-        /// placement, scored.
+        /// placement, scored; straight fingers dig <paramref name="dig"/> in there (<see cref="Leaned"/>).
         /// </summary>
-        private Candidate Judge(MotionTransform[] target, Vector3 aim, Quaternion rotation, Vector3 centre, Vector3 from, float turn, float tilt, ArmStage cap)
+        private Candidate Judge(MotionTransform[] target, Vector3 aim, Quaternion rotation, Vector3 centre, Vector3 from, float turn, float tilt, ArmStage cap, float dig)
         {
             Tried++;
             var (shoulder, elbow, wrist) = (target[Palm.Upper].Position, target[Palm.Forearm].Position, target[Palm.Hand].Position);
@@ -1504,15 +1586,16 @@ public sealed class HandContactDrag
                 palm = MathF.Max(palm, floor - surface.Signed(middle + Vector3.Transform(Palm.Samples[i] - Palm.Centre, turned), reach, out _, noHair: true));
             var scale = surface.Scale;
             var score = past + rise * scale * RiseWeight + (arm + palm) * scale * SinkWeight + (reached ? 0 : Unreached + miss * scale * MissWeight) +
-                        Angle(rotation, plain[Palm.Hand].Rotation) * TurnWeight + tilt * TiltWeight + Way(rotation);
-            return new Candidate(rotation, turned, centre, aim, target, from, miss, reached, score, arm, turn, tilt, cap);
+                        Angle(rotation, plain[Palm.Hand].Rotation) * TurnWeight + tilt * TiltWeight + Way(rotation, tilt) +
+                        owner.WristStrain(local) * StrainWeight + dig * scale * DigWeight;
+            return new Candidate(rotation, turned, centre, aim, target, from, miss, reached, score, arm, turn, tilt, cap, dig);
         }
 
         /// <summary><paramref name="other"/>, a placement ranked by the limb, solved as the drag itself would: from <paramref name="near"/>, one it has solved, where that will do.</summary>
         private Candidate Near(Candidate near, Candidate other)
         {
             var (target, from) = Moved(near, near.Target, other.Aim);
-            return Judge(target, other.Aim, other.Rotation, other.Centre, from, other.Turn, other.Tilt, near.Cap);
+            return Judge(target, other.Aim, other.Rotation, other.Centre, from, other.Turn, other.Tilt, near.Cap, other.Dig);
         }
 
         /// <summary>

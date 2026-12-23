@@ -155,7 +155,7 @@ static class ContactBench
     }
 
     /// <summary>A finger from a third of the way to its first joint past the base on to its tip, in twelfths of the way from joint to joint.</summary>
-    static IEnumerable<Vector3> Along(HandChain chain, MotionTransform[] pose)
+    internal static IEnumerable<Vector3> Along(HandChain chain, MotionTransform[] pose)
     {
         Vector3[] joints = [pose[chain.Bones[0]].Position, .. PalmRig.Points(chain, pose)];
         return Enumerable.Range(4, 12 * (joints.Length - 1) - 3).Select(i => i / 12 is var k && k + 1 < joints.Length ? Vector3.Lerp(joints[k], joints[k + 1], i % 12 / 12f) : joints[^1]);

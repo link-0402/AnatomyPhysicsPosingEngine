@@ -73,6 +73,12 @@ if (args.Contains("posingtests")) {
     return failed;
 }
 
+if (args.Contains("steadytests")) {
+    SteadyTests.Run(Check);
+    Console.WriteLine(failed == 0 ? "all passed" : $"{failed} failed");
+    return failed;
+}
+
 if (args.Contains("contacttests")) {
     ContactTests.Run(Check);
     Console.WriteLine(failed == 0 ? "all passed" : $"{failed} failed");
@@ -155,6 +161,9 @@ if (args.Length >= 2 && args[0] == "palms")
 // "steady <folder> [name]" drags a hand onto and into a partner in small steps.
 if (args.Length >= 2 && args[0] == "steady")
     return ContactBench.Steady(args[1], args.Length > 2 ? args[2] : "") ? 0 : 1;
+// "rests <folder> [name] [timed]" lets hands go all over a character and a partner and measures how natural they look.
+if (args.Length >= 2 && args[0] == "rests")
+    return RestBench.Table(args[1], args.Length > 2 && args[2] != "timed" ? args[2] : "", args.Contains("timed")) ? 0 : 1;
 // "limbs <folder> [name]" checks sides, foot and hip drags and palms on a face against the exact winding number.
 if (args.Length >= 2 && args[0] == "limbs")
     return LimbBench.Table(args[1], args.Length > 2 ? args[2] : "") ? 0 : 1;
@@ -366,6 +375,7 @@ PartsTests.Run(Check);
 CrowdTests.Run(Check);
 PosingTests.Run(Check);
 ContactTests.Run(Check);
+SteadyTests.Run(Check);
 FixtureTests.Run(Check);
 HumanBench.Run(Check);
 

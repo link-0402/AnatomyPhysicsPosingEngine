@@ -182,6 +182,11 @@ drag.Keep();   // pose is the one shown
   letting go doesn't turn the hand away from where it was going.
 - **A whole arm solves only the drag itself.** From there its limb alone takes the palm to the skin, lifts it for a finger and backs it out, the elbow swung aside if need be; the whole arm solves again where
   that doesn't get there or the elbow would lie in a body.
+- **Fingers open as a hand's do** (`FingerBack`): a curled one comes straight first, all its joints together, and only a straight one bends back, the base joint up to 30°, the middle one 5
+  and the end one 10. The joint ranges (`JointLimits`) allow 40 at each and stay as they are, for poses. A joint the drag began further back with keeps that. While dragging it is the same.
+- **A flat palm leans for what lies under the whole hand** (up to 30°, `MaxLean`), not only under its middle: in a fold, or before a rise, it tips back as little as brings its heel, its knuckles
+  and straight fingers out. The gap is still the middle's.
+- **Of the turns a palm can take, one that strains the wrist or would dig straight fingers in loses.** A wrist costs nothing within half of each of its ranges.
 - A settled palm leaves no part of a finger more than 15 mm (`TipInside`) in a body: the finger is bent, lifted or, the
   thumb, swung aside. If that isn't enough the palm goes up from its gap, by at most 2 cm and only as far as needed
   (`Lifted`), unless a finger would then no longer touch. If that doesn't help either it goes to a spot up to 3 cm aside, still within 6 cm of the dragged
@@ -228,13 +233,20 @@ var body = new PosedSurface(surface, rig, start, chain.Bones, self, triangles: t
 var clear = LimbClear.For(rig, "j_asi_d_l", start, body, shape)!;
 // Each frame, after the solve. The same array when nothing touches.
 model = clear.Apply(model);
+// For a move made in one step, whose way nobody watches.
+model = clear.Apply(model, once: true);
 ```
 
 A limb deeper in a body than where the drag began (by more than 1 mm) turns about the line from its root to its end, as
 little as brings it out. The hand or foot keeps its place and turn, the elbow or knee its bend, and the joints stay in
-range; the very edge of the range is tried too. The side it goes to is kept until the limb is clear by itself, and on that side the turn, until another
-costs less than half. `Kept` is that turn, all a guard remembers: put it back after trying poses that aren't shown. When nothing clears the limb, it
-takes the turn it sinks least with, so a straight leg, or one at the end of its hip's range, may stay inside: look at `Last.After`.
+range; the very edge of the range is tried too. A turn costs the depth it leaves plus 4 mm for every 10 cm it takes the elbow or knee aside, and the
+cheapest one is taken: a graze of 4 mm doesn't send a knee 18 cm round and back. During a drag the last turn is followed as the body's surface moves, and
+any other costs the way there from it as well, at the same price. So a limb that is out never changes sides, and one that is still deep in a body does as
+soon as the other side is worth the way. `Kept` is that turn, all a guard remembers: put it back after trying poses that aren't shown.
+When nothing clears the limb it stays inside, as a straight leg may, or one at the end of its hip's range: look at `Last.After`.
+
+At the release the drag's own answer is the pose to leave behind: nothing has to be solved again. With `once: true` the way costs nothing and the last turn
+doesn't count: the limb comes out if any turn brings it out, however far. That is for moves made in one step.
 
 **A character that is drawn off its bones.** Customize+ scales, turns and shifts bones after the plugin has written them, and the surface is read as drawn.
 Hand both over as drawn, or the limb is looked for where it isn't seen:
@@ -267,10 +279,11 @@ jumped by up to 48 mm.
 The skin a limb grows out of is no obstacle to its upper part: a leg's own hips, buttocks and belly, an arm's own shoulder. Half way down the upper
 bone they don't count at all, from the middle joint on wholly, rising smoothly between. Everything else, the other leg included, counts everywhere.
 
-The knee can still step further than the drag, in one place: when the limb is clear by itself again it goes back to no swing at once. Mostly with the
-knees drawn up, where 3 mm of belly can take 18 degrees to get round.
-
-A limb pushed right through a body comes out on the far side in one step, as nothing touches it there any more.
+**The answer still jumps, so show it eased.** Where a limb is clear by itself again it goes back to no swing at once; one pushed right through a body
+comes out on the far side; and between two ways out every swing may lie in the body. Over 328 limbs in drags of feet, hands and hips the target went more than
+5 cm further than the plain drag in 526 of 73,898 steps of 6 mm, 53 cm at worst. Each answer hangs only on the drag's own path, so whoever shows it
+can take the joint there over time and never solve from an eased pose. `LimbEase` in Instant Pose does it: about the limb's line a joint goes as far as the
+drag moved the hand or foot in that frame, and half a metre a second besides, a frame counting for 25 ms at most. After the release it goes on until it is there.
 
 Each guard's `PosedSurface` shares the surface it was given: a second limb costs two bytes a triangle and its own actor's pieces.
 
@@ -279,6 +292,8 @@ Each guard's `PosedSurface` shares the surface it was given: a second limb costs
 `dotnet run --project LinkIk.Tests/LinkIk.Tests.csproj -c Debug -- posingtests` runs only these. They cover drags on a made
 body and on a real Miqo'te rig.
 
+`-- steadytests` runs what a swing has to be worth and when the one kept is left: a body whose depth is told by how far the knee has swung.
+
 `-- contacttests` runs the contact tests, on made shapes: the surface against brute force, trimming and skinning, a body
 that follows its pose, whole-arm drags against a surface, palms settling, limbs swung clear.
 
@@ -286,20 +301,20 @@ that follows its pose, whole-arm drags against a surface, palms settling, limbs 
 characters, 2026-12-22, each with itself at 0.9 in front:
 
 - A surface of both bodies takes 3 to 5 ms for a vanilla pair and 52 ms for a modded one (494,518 triangles), without the winding numbers.
-- 177 of 185 palms settled, 153 within 2 mm of their gap. 16 were lifted off it to bring a finger out, the others rest over
+- 175 of 185 palms settled, 148 within 2 mm of their gap. 29 were lifted off it to bring a finger out, the others rest over
   a hollow or an edge.
-- Whole fingers, before and after they were looked at whole, with the side told by the winding number, with the arm's way round a body, and with a palm that
-  goes elsewhere for a finger (bones looked at in six places instead of three, by the bench in twelve instead of six):
+- Whole fingers, before and after they were looked at whole, with the side told by the winding number, with the arm's way round a body, with a palm that
+  goes elsewhere for a finger, and with fingers that open as a hand's do (2026-12-23) (bones looked at in six places instead of three, by the bench in twelve instead of six):
 
-  | | only tips lifted out | whole fingers | winding number | the arm's way | elsewhere |
-  |---|---|---|---|---|---|
-  | Palms with a fingertip more than 15 mm inside | 3 | 0 | 0 | 0 | 0 |
-  | with any part more than 5 / 10 / 15 mm inside | 116 / 77 / 47 | 106 / 28 / 9 | 103 / 27 / 8 | 107 / 37 / 12 | 92 / 27 / 0 |
-  | the deepest part | 99 mm | 25 mm | 25 mm | 58 mm | 15 mm |
-  | more than 15 mm inside and not named | 44 | 1, by under 2 mm | 2, up to 18.5 mm | 4 | 0 |
-  | Palms within 2 mm of their gap | 167 | 157 | 149 | 150 | 153 |
-  | Fingers that touch, of 895 | 704 | 711 | 693 | 711 | 723 |
-  | A palm, on average / at most | 3.7 / 18.4 ms | 3.9 / 17.9 ms | 5.0 / 27.4 ms | 5.2 / 21.7 ms | 6.4 / 21.7 ms |
+  | | only tips lifted out | whole fingers | winding number | the arm's way | elsewhere | as a hand's |
+  |---|---|---|---|---|---|---|
+  | Palms with a fingertip more than 15 mm inside | 3 | 0 | 0 | 0 | 0 | 0 |
+  | with any part more than 5 / 10 / 15 mm inside | 116 / 77 / 47 | 106 / 28 / 9 | 103 / 27 / 8 | 107 / 37 / 12 | 92 / 27 / 0 | 93 / 28 / 4 |
+  | the deepest part | 99 mm | 25 mm | 25 mm | 58 mm | 15 mm | 16 mm |
+  | more than 15 mm inside and not named | 44 | 1, by under 2 mm | 2, up to 18.5 mm | 4 | 0 | 4, by about 1 mm |
+  | Palms within 2 mm of their gap | 167 | 157 | 149 | 150 | 153 | 148 |
+  | Fingers that touch, of 895 | 704 | 711 | 693 | 711 | 723 | 795 |
+  | A palm, on average / at most | 3.7 / 18.4 ms | 3.9 / 17.9 ms | 5.0 / 27.4 ms | 5.2 / 21.7 ms | 6.4 / 21.7 ms | 6.0 / 19.3 ms |
 
 - The bench ends sound on the 37 and on `reader-tops`. On `reader-builds` it ends "FAILED" for one line on `mens_overcoat`: with the ankle on the other knee the
   knee goes from a swing of 1.5 degrees to one of 9.3 in one step, 46 mm, as the nearer hollow closes. It was so before (51 mm).
@@ -354,6 +369,9 @@ and since a drag goes on from what it showed (2026-12-23):
 - **While dragging**, a palm shown inside 296 times on `reader`, 920 before and 1,536 before hands were backed out; a finger 7,011, 7,571 and 8,588 times.
 - Drags in steps of 1 mm from 3 cm outside to 12 cm under the skin, 333,000 steps on `reader`: the palm shown moves over 5 cm in one 2 times, before 1,255, and over 2 cm 19 times, before 4,234. The plain
   drag itself does so 1,410 times. With the palm over 6 cm deep the longest step is 9 mm, before 192. In the 324,000 with palm and hand nearly still a finger's joint turns 8 degrees at most, before 24.
+- **Since fingers open as a hand's do** the same drops still leave no palm inside. A finger is over 17 mm in 22, 1 and 0 times instead of 2, 0 and 0, 19 mm at most, 20 of them on the chest: the
+  solve, which looks at fewer places of a finger, has none of them over 15. Settled with nothing inside: 8,926, 2,864 and 1,386, 0.4 to 1.2% fewer; backed out by more than 2 cm 525, 234 and 105 instead of 443, 223 and 95. A finger's joint turns over 5 degrees under a nearly still palm 614
+  times instead of 787 on `reader`, over 20 never.
 
 `-- steady <folder> [name]` tells how steadily a hand is dragged: the left one, by its limb and by the whole arm, from the side to a partner's shoulder, chest and waist, 12 cm into them, and 20 cm along them
 3 cm under the skin, in steps of 1 and 5 mm. It is let go every 2 cm, and the drag goes on from the frame before. Nothing passes or fails. Before the drag went on from what it showed -> since (2026-12-23):
@@ -379,6 +397,31 @@ and since a drag goes on from what it showed (2026-12-23):
   skin then too, which moves their tips by 6 to 7 cm in the middle.
 - Contact takes 0.16 ms of a frame in the middle on `reader`, 95% under 2.1 and 99% under 3.6, before 0.24, 3.4 and 5.6; on `reader-builds` 0.52, 3.5 and 7.3, before 0.82, 5.4 and 8.7. It leaves 195 and
   573 KB of garbage, before 256 and 719.
+
+`-- rests <folder> [name] [timed]` tells how natural a hand let go looks: standing, striding and sitting, the arm hanging or held forward, the hand flat, relaxed, cupped and gripping, left and
+right, dragged to 1 to 5.5 cm off 13 places of the own body and 8 of a partner's and let go there, the limb and the whole arm in turn. Vanilla skeletons get the end joints body mods have. It fails when a
+finger is bent back past what a hand does. Before fingers opened as a hand's do, and now (2026-12-23), of the hands that settle:
+
+| | `reader` (37) | `reader-builds` (11) | `reader-tops` (6) |
+|---|---|---|---|
+| Hands let go | 37,296 | 11,088 | 6,048 |
+| that settle | 28,007 -> 28,041 | 8,594 -> 8,638 | 4,557 -> 4,571 |
+| a base joint over 30° back | 3.5% -> 0 | 3.7% -> 0 | 2.7% -> 0 |
+| a middle joint over 5° | 16.3% -> 0 | 24.7% -> 0 | 21.6% -> 0 |
+| an end joint over 10° | 5.8% -> 0 | 14.7% -> 0 | 13.3% -> 0 |
+| the worst of the three joints | 45 / 40 / 40° -> 30 / 5 / 10° | the same | the same |
+| the wrist off its rest, in the middle / 95% | 65 / 115° -> 64 / 112° | 68 / 114 -> 67 / 113 | 71 / 112 -> 71 / 111 |
+| the wrist within 15° of an end of its range | 29.0% -> 23.3% | 32.2% -> 25.9% | 30.8% -> 24.8% |
+| the hand turned by letting go, in the middle / 95% | 15 / 96° -> 15 / 96° | 30 / 97 -> 30 / 98 | 30 / 98 -> 16 / 96 |
+| within 2 mm of the gap | 24,610 -> 25,224 | 7,300 -> 7,553 | 3,558 -> 3,875 |
+| three fingers touch | 22,066 -> 25,729 | 6,660 -> 7,950 | 3,501 -> 4,147 |
+| fingers that touch | 98,609 -> 111,507 | 29,502 -> 34,504 | 15,495 -> 18,035 |
+| the palm's middle inside | 2 -> 0 | 0 -> 0 | 0 -> 0 |
+| a finger over 17 mm inside, settled or not | 42 -> 23 | 5 -> 8 | 0 -> 0 |
+
+- The wrist stays near an end of its range mostly on the partner's belly, hip and thigh fronts and the own lower back (68 to 88% of the hands there on `reader-builds`).
+- **Time**, the processor's, with the default budgets, before and after in turns on a PC at full load: a dragged frame 0.70 -> 0.75 ms on `vanilla_c0801`,
+  1.38 -> 1.55 on `hrbody_chubby` and 1.70 -> 1.92 on `cotton_kurta`; a release 4.3 -> 4.4, 10.6 -> 10.7 and 7.9 -> 8.0, 95% of them 17 -> 16, 32 -> 33 and 23 -> 23.
 
 `-- limbs <folder> [name]` checks the sides, legs and palms on the face against the exact winding number, triangle by triangle, of the body built
 in the pose asked about. On the same 37, before and after the side became the winding number's and a leg's own hips stopped counting:
