@@ -82,6 +82,7 @@ static class ContactTests
         ContactComesInSteadily();
         HandGetsThereAtRest();
         LettingGoCostsNoWholeArm();
+        ContactKeepsScales();
         PalmKeepsItsTurn();
         KneeOutOfTheOtherThigh();
         SwingKeepsItsSide();
@@ -1988,6 +1989,27 @@ static class ContactTests
                 $"{Mm(away)} to go, there after {frames} frames, {Mm(most)} a step at most, then let go {Mm(left)}");
         }
     }
+    static void ContactKeepsScales()
+    {
+        // A bone scaled to 0 hides itself alone.
+        foreach (string hidden in new[] { "j_hito_a_l", "j_te_l", "j_ude_b_l" })
+        {
+            var pose = (MotionTransform[])Whole.Pose.Clone();
+            pose[Whole.At(hidden)] = pose[Whole.At(hidden)] with { Scale = Vector3.Zero };
+            var (contact, drag) = Contact("j_te_l", Here(new Shell(Torso)));
+            bool kept = true;
+            for (int i = 0; i <= 20; i++)
+            {
+                var aim = OnChest + new Vector3(0, 0, .04f - i * .003f);
+                var plain = drag.MoveTo(pose, aim, 0);
+                var given = contact.Apply(pose, plain, aim, 0, i == 20);
+                if (i < 20) drag.Keep();
+                kept &= Enumerable.Range(0, pose.Length).All(b => given[b].Scale == pose[b].Scale);
+            }
+            Check($"contact with {hidden} scaled to 0 leaves every bone its scale", kept && contact.Last is { Snapped: true }, $"{contact.Last}");
+        }
+    }
+
     static void LettingGoCostsNoWholeArm()
     {
         // A whole arm's solve takes up to 10 ms on a heavy body: where the limb gets there from the drag's own pose, letting go asks for none but the drag's own once more.
@@ -2034,7 +2056,7 @@ static class ContactTests
                         if (i % 5 == 0 && contact.Last is { Snapped: true, OutOfReach: false })
                         {
                             var left = Solve(true);
-                            if (contact.Last is { OutOfReach: false, Tilt: 0 } result)
+                            if (contact.Last is { OutOfReach: false } result)
                             {
                                 releases++;
                                 float by = Degrees(shown[contact.Palm.Hand].Rotation, left[contact.Palm.Hand].Rotation) - going;
