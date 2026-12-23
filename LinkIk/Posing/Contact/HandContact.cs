@@ -160,11 +160,11 @@ public sealed record PalmRig(MotionSide Side, int Hand, int Forearm, int Upper, 
 /// out of reach, how far the palm centre of the pose given stops from where it was to rest on the spot (world metres); the finger with a part the full solve couldn't
 /// bring out (<see cref="HandContactDrag.TipInside"/>), with how deep that still lies (world metres), null for none; how far the palm was lifted
 /// off its gap to bring one out, or the hand moved to back it out of a body (world metres); and how deep the palm centre still lies in one past
-/// what the fit has it (world metres; 0 for not).
+/// what the fit has it (world metres; 0 for not); and whether the quick solve has the hand still on its way to where it goes (<see cref="HandContactDrag.LeastWay"/>).
 /// </summary>
 public sealed record HandContactResult(bool Snapped, bool Full, bool OutOfReach, float? Distance, float? Gap, float TargetGap, float? Turn, float? Tilt,
     int Slides, int Actor, string? Bone, string[] Touching, float WristExcess, int Candidates, double Milliseconds, Vector3? Aim = null, bool CutShort = false,
-    float? Miss = null, string? InsideFinger = null, float InsideDepth = 0, float Lifted = 0, float PalmInside = 0);
+    float? Miss = null, string? InsideFinger = null, float InsideDepth = 0, float Lifted = 0, float PalmInside = 0, bool Going = false);
 
 /// <summary>
 /// How a dragged hand was shown, which the next frame goes on from: the drag's <paramref name="Aim"/>, the pose (kept, not to be written to), the spot on a body the palm goes for, null for none, the
@@ -176,8 +176,8 @@ internal sealed record PalmPlace(Vector3 Aim, MotionTransform[] Pose, ContactSpo
 /// Hand contact for one hand drag: a dragged palm near a body settles on it.
 /// <list type="bullet">
 /// <item>Snap: the closest outer-layer spot to the palm centre where the plain drag leaves it (<see cref="PalmRig"/>), within
-/// <see cref="SnapRadius"/>, or however deep a palm inside a body lies (<see cref="MaxBack"/>), there sliding on from the spot before as long as the nearest isn't twice as near
-/// (<see cref="KeptPlace"/>); the palm is aimed onto it, the Fit's gap off along the patch normal, its normal opposing the surface's.</item>
+/// <see cref="SnapRadius"/>, or however deep a palm inside a body lies (<see cref="MaxBack"/>), there sliding on from the spot before until another is nearer by more than the
+/// way there costs (<see cref="WayShare"/>); the palm is aimed onto it, the Fit's gap off along the patch normal, its normal opposing the surface's.</item>
 /// <item>Search: the turn and tilt of the frame before, carried over the skin, the turns 15° (the full solve 30° too) either side of it, 8 palm turns about the normal, the nearest first, and palms
 /// tilted 35° and 70° with the fingers lifted (the heel kept at the gap) at the best turn, the full solve's best two while its time budget (<see cref="FullBudget"/>) lasts. What turning away from the
 /// kept one costs (<see cref="WayWeight"/>) counts, so what can't win any more isn't tried. The drag's own limb solves each; for a whole arm its limb does from the plain drag's pose, the body
@@ -275,8 +275,8 @@ public sealed class HandContactDrag
     private const float RiseWeight = 50, SinkWeight = 1000, MissWeight = 2000, Unreached = 100, TurnWeight = .02f, TiltWeight = .05f;
     // What it costs a dragged palm to turn away from how it went on last, per degree: another turn has to be better by more than the way there.
     private const float WayWeight = .2f;
-    // A dragged palm leaves its place on a body it is in for one under this share as far.
-    private const float KeptPlace = .5f;
+    // How much the way from its last spot counts for the place of a palm in a body, against the way from the palm. In the middle of a flat body it goes over to the other side once that is half as far.
+    private const float WayShare = .25f;
     // How far the palm, a fingertip or the elbow goes at most for each of the mouse's millimetres once contact has a say in where they are.
     private const float Pace = 8;
     private const float Rad = MathF.PI / 180;
@@ -335,6 +335,12 @@ public sealed class HandContactDrag
     /// </summary>
     public Vector3? Placed { get; set; }
 
+    /// <summary>
+    /// How far the mouse counts as having gone since the frame before at least, world metres: 0, as it begins, for its own way alone. With some for each frame a hand that is still on its way
+    /// (<see cref="HandContactResult.Going"/>) gets there with the mouse at rest too, as long as the quick solve is asked.
+    /// </summary>
+    public float LeastWay { get; set; }
+
     /// <summary>The last solve's result; null before the first, and when there was no surface.</summary>
     public HandContactResult? Last { get; private set; }
 
@@ -387,27 +393,32 @@ public sealed class HandContactDrag
         var snap = surface.Model(SnapRadius);
         var gap = surface.Model(ContactFits.Gap(Fit));
         var palm = Palm.CentreOf(plain[hand]) + Shift(plain);
-        var was = drag.Way.Palm ?? new PalmPlace(pose[hand].Position, pose, null, null, true);
-        var pace = Pace * Vector3.Distance(aim, was.Aim);
+        // A drag's first frame comes from its start. Where contact had no say in the frame before that showed the plain drag's pose, and the hand goes on from there.
+        var was = drag.Way.Palm ?? (drag.Way.Begun ? new PalmPlace(aim, plain, null, null, true) : new PalmPlace(pose[hand].Position, pose, null, null, true));
+        var pace = Pace * MathF.Max(Vector3.Distance(aim, was.Aim), surface.Model(LeastWay));
         PalmPlace Shown(MotionTransform[] target, ContactSpot? on, (Quaternion, float)? turned) => new(aim, target, on, turned, ReferenceEquals(target, plain));
         // Where the wrist of a hand that isn't settling is, when that isn't where the plain drag has it.
         Vector3? Wrist(MotionTransform[] target, Rested? left) => left?.Lift > 0 ? left.Aim : full || ReferenceEquals(target, plain) ? null : target[hand].Position;
         Search New() => new(this, surface, pose, plain, aim, bend, full, gap, watch, was, pace);
-        if ((Placed is { } placed ? surface.At(placed) : On(surface, palm, was, pace)) is not { } spot)
+        if ((Placed is { } placed ? surface.At(placed) : On(surface, palm, was.On)) is not { } spot)
         {
             var search0 = New();
             var left = full ? Left(surface, search0, aim, null) : null;
             var given = left?.Target ?? search0.Leaving();
             drag.Way.PalmTried = Shown(given, null, null);
             Last = new HandContactResult(false, full, false, null, null, ContactFits.Gap(Fit), null, null, 0, -1, null, [], 0, 0, watch.Elapsed.TotalMilliseconds,
-                Aim: Wrist(given, left), InsideFinger: left?.Inside?.Finger, InsideDepth: left?.Inside?.Depth ?? 0, Lifted: left?.Lift ?? 0, PalmInside: left?.Palm ?? 0);
+                Aim: Wrist(given, left), InsideFinger: left?.Inside?.Finger, InsideDepth: left?.Inside?.Depth ?? 0, Lifted: left?.Lift ?? 0, PalmInside: left?.Palm ?? 0,
+                Going: left == null && !ReferenceEquals(given, plain));
             return given;
         }
+        var search = New();
+        var best = search.Best(spot);
+        // A place slid to that the arm doesn't reach isn't kept: the nearest skin counts, as for a hand that comes new.
+        if (!best.Reached && Placed == null && was.On != null && On(surface, palm, null) is { } nearest && nearest.Point != spot.Point)
+            (spot, best) = (nearest, search.Best(nearest));
         // A picked spot may lie anywhere; the drag's own lies within the snap radius, or as far as the palm is deep.
         var distance = Placed != null ? Vector3.Distance(palm, spot.Point) : spot.Distance;
         float Missed(MotionTransform[] target) => Vector3.Distance(Palm.CentreOf(target[hand]) + Shift(target), spot.Point + spot.Normal * gap) * surface.Scale;
-        var search = New();
-        var best = search.Best(spot);
         var (contact, slides) = (spot, 0);
         while (full && Placed == null && !best.Reached && slides < MaxSlides && !search.Spent())
         {
@@ -425,11 +436,11 @@ public sealed class HandContactDrag
             if (left == null)
                 search.Solve(search.Dragged());
             var given = left?.Target ?? search.Leaving();
-            drag.Way.PalmTried = Shown(given, spot, null);
+            drag.Way.PalmTried = Shown(given, null, null);
             Last = new HandContactResult(true, full, true, distance * surface.Scale, null, ContactFits.Gap(Fit), best.Turn, best.Tilt, slides, contact.Actor,
                 contact.Bone, [], 0, search.Tried, watch.Elapsed.TotalMilliseconds, Aim: Wrist(given, left), CutShort: search.CutShort,
                 Miss: Missed(given), InsideFinger: left?.Inside?.Finger, InsideDepth: left?.Inside?.Depth ?? 0,
-                Lifted: left?.Lift ?? 0, PalmInside: left?.Palm ?? 0);
+                Lifted: left?.Lift ?? 0, PalmInside: left?.Palm ?? 0, Going: left == null && !ReferenceEquals(given, plain));
             return given;
         }
         var rested = Rest(surface, search, best, contact, full);
@@ -444,45 +455,37 @@ public sealed class HandContactDrag
         if (rested.Deep > 0)
             rested = BackOut(surface, search, [rested]);
         // Backed out by more than a palm is lifted, it rests on the spot no more.
-        var off = rested.Lift > MaxPalmLift;
+        var (off, going) = (rested.Lift > MaxPalmLift, false);
         if (full)
         {
             // The drag's last solve is the pose kept, or the one its limb went on from, not one tried in vain.
             search.Solve(rested.By);
         }
         else if (search.Paced(rested.Target) is var way && !ReferenceEquals(way, rested.Target))
-            rested = rested with { Target = way, Aim = way[hand].Position };
+            (rested, going) = (rested with { Target = way, Aim = way[hand].Position }, true);
         best = rested.By;
         var (target, inside) = (rested.Target, rested.Inside);
         var settled = surface.Signed(Palm.CentreOf(target[hand]) + Shift(target), snap) * surface.Scale;
         drag.Way.PalmTried = Shown(target, contact, off ? null : (best.Rotation, best.Tilt));
         Last = new HandContactResult(true, full, off, distance * surface.Scale, settled, ContactFits.Gap(Fit), best.Turn, best.Tilt, slides,
             contact.Actor, contact.Bone, rested.Touching, rested.Excess, search.Tried, watch.Elapsed.TotalMilliseconds, rested.Aim, search.CutShort,
-            Miss: off ? Missed(target) : null, InsideFinger: inside?.Finger, InsideDepth: inside?.Depth ?? 0, Lifted: rested.Lift, PalmInside: rested.Palm);
+            Miss: off ? Missed(target) : null, InsideFinger: inside?.Finger, InsideDepth: inside?.Depth ?? 0, Lifted: rested.Lift, PalmInside: rested.Palm, Going: going);
         return target;
     }
 
     /// <summary>
-    /// The spot the dragged <paramref name="palm"/> settles on, null for none: outside a body the nearest within <see cref="SnapRadius"/>. In one it slides on from the spot of the frame before along the
-    /// skin, as far as the palm went along it and no farther than <paramref name="most"/>, until the nearest skin is less than half as far away (<see cref="KeptPlace"/>): deep in a body the nearest skin alone
-    /// changes sides from one frame to the next.
+    /// The spot the dragged <paramref name="palm"/> settles on, null for none: outside a body the nearest within <see cref="SnapRadius"/>. In one the way there from <paramref name="last"/>, the spot of the frame
+    /// before, counts too: it is where the square of the way from the palm and that of the way from the last spot, by their shares (<see cref="WayShare"/>), add up to the least, which is the skin nearest to a
+    /// place between the two. So it slides along the skin with the palm, never past where it is nearest nor to and fro, and goes over to another side of the body once that is nearer by more than the way there
+    /// costs. The nearest skin of each frame alone changes sides from one to the next deep in a body.
     /// </summary>
-    private static ContactSpot? On(ContactSurface surface, Vector3 palm, PalmPlace was, float most)
+    private static ContactSpot? On(ContactSurface surface, Vector3 palm, ContactSpot? last)
     {
         var snap = surface.Model(SnapRadius);
-        var reach = was.On is { } last ? MathF.Max(snap, Vector3.Distance(palm, last.Point)) : snap;
-        var deep = -surface.Signed(palm, reach, out _, noHair: true);
-        if (deep <= 0)
+        if (surface.Signed(palm, surface.Model(1e-3f), out _, noHair: true) >= 0)
             return surface.Closest(palm, snap);
-        if (was.On is { } on)
-        {
-            var along = palm - on.Point;
-            along -= Vector3.Dot(along, on.Normal) * on.Normal;
-            if (along.Length() is var way && way > 1e-6f)
-                on = surface.Closest(on.Point + along * MathF.Min(1, most / way), snap) ?? on;
-            if (KeptPlace * Vector3.Distance(palm, on.Point) <= deep)
-                return on with { Distance = Vector3.Distance(palm, on.Point) };
-        }
+        if (last is { } on && Vector3.Lerp(palm, on.Point, WayShare) is var between && surface.Closest(between, Vector3.Distance(between, on.Point) + surface.Model(1e-3f)) is { } next)
+            return next with { Distance = Vector3.Distance(palm, next.Point) };
         return surface.Closest(palm, surface.Model(MaxBack));
     }
 

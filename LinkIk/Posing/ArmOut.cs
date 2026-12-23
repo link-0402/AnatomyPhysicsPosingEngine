@@ -33,8 +33,11 @@ public sealed class ReachWay
     /// <summary>The way to stay on: the settling hand's first solve goes the drag's own.</summary>
     internal (float Swing, Vector3 Lean, float Bend)? Stay => Settling ? hand.Kept ?? own.Tried : own.Kept;
 
-    /// <summary>Where <see cref="HandContactDrag"/> showed the palm in the pose last kept, and in the last one tried; null before the first.</summary>
+    /// <summary>Where <see cref="HandContactDrag"/> showed the palm in the pose last kept, and in the last one tried; null when it had no say in it.</summary>
     internal PalmPlace? Palm, PalmTried;
+
+    /// <summary>Whether a pose was kept yet.</summary>
+    internal bool Begun { get; private set; }
 
     /// <summary>A new frame's settling begins: nothing tried yet.</summary>
     internal void Settle() => (Settling, hand.Tried, hand.Answer, PalmTried) = (true, null, null, null);
@@ -44,7 +47,7 @@ public sealed class ReachWay
     {
         own.Keep();
         hand.Keep();
-        Palm = PalmTried;
+        (Palm, PalmTried, Begun) = (PalmTried, null, true);
     }
 }
 

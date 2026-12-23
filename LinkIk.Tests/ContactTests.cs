@@ -72,6 +72,10 @@ static class ContactTests
         LettingGoKeepsTheTurn();
         HandGoesWithTheMouse();
         DeepPalmKeepsItsSide();
+        DeepPalmStaysCalm();
+        SpotOutOfReachIsLeft();
+        ContactComesInSteadily();
+        HandGetsThereAtRest();
         LettingGoCostsNoWholeArm();
         PalmKeepsItsTurn();
         KneeOutOfTheOtherThigh();
@@ -1672,9 +1676,7 @@ static class ContactTests
                     bool holds = contact.Last is { Snapped: true, OutOfReach: false };
                     if (holds) on++;
                     if (holds != held) takes++;
-                    float Went(MotionTransform[] a, MotionTransform[] b) => palm.Fingers.Chains.Select(c => Vector3.Distance(PalmRig.Points(c, a)[^1], PalmRig.Points(c, b)[^1]))
-                        .Append(Vector3.Distance(palm.CentreOf(a[palm.Hand]), palm.CentreOf(b[palm.Hand]))).Append(Vector3.Distance(a[palm.Forearm].Position, b[palm.Forearm].Position)).Max();
-                    if (was != null) (most, plainly) = (MathF.Max(most, Went(was, pose)), MathF.Max(plainly, Went(before!, plain)));
+                    if (was != null) (most, plainly) = (MathF.Max(most, Went(palm, was, pose)), MathF.Max(plainly, Went(palm, before!, plain)));
                     (was, before, held) = (pose, plain, holds);
                 }
             Check($"contact takes hold and lets go only as fast as the mouse goes{(whole ? ", the whole arm's too" : "")}", on > 100 && takes > 1 && !held && plainly < APace && most < APace,
@@ -1711,6 +1713,137 @@ static class ContactTests
             $"{frames} frames on it, {Mm(front)} behind the middle just past it, {Mm(most)} a step at most");
     }
 
+    // How far the palm, the fingertip or the elbow that went farthest did from one pose to another.
+    static float Went(PalmRig palm, MotionTransform[] a, MotionTransform[] b) => palm.Fingers.Chains.Select(c => Vector3.Distance(PalmRig.Points(c, a)[^1], PalmRig.Points(c, b)[^1]))
+        .Append(Vector3.Distance(palm.CentreOf(a[palm.Hand]), palm.CentreOf(b[palm.Hand]))).Append(Vector3.Distance(a[palm.Forearm].Position, b[palm.Forearm].Position)).Max();
+
+    static void DeepPalmStaysCalm()
+    {
+        // Under a fold round a partner's middle, across it and along it: a whole step along the skin goes past the fold's bottom there, and from its other side back again.
+        Vector3 middle = new(.15f, 1.2f, .5f), fold = middle - Vector3.UnitZ * .105f;
+        static float Radius(float y) => .15f * MathF.Sqrt(1 - y * y / .04f) - .045f * MathF.Exp(-y * y / 9e-4f);
+        var round = Rings(Vector3.UnitY, [.. Enumerable.Range(-99, 199).Select(i => (middle + Vector3.UnitY * i * .002f, 0f, 1f))], 1, 192);
+        var (corners, normals) = ((Vector3[])round.Positions.Clone(), (Vector3[])round.Normals.Clone());
+        for (int i = 0; i < corners.Length; i++)
+        {
+            float y = corners[i].Y - middle.Y;
+            corners[i] += normals[i] * (Radius(y) - 1);
+            normals[i] = Vector3.Normalize(normals[i] - Vector3.UnitY * (Radius(y + 1e-4f) - Radius(y - 1e-4f)) / 2e-4f);
+        }
+        var partner = Here(new Shell(round with { Positions = corners, Normals = normals }, 1));
+        var (contact, drag) = Contact("j_te_l", partner);
+        var palm = contact.Palm;
+        Vector3[] stops = [fold - Vector3.UnitZ * .05f, fold + Vector3.UnitZ * .03f, fold + new Vector3(0, .012f, .03f), fold + new Vector3(.03f, .004f, .03f), fold + new Vector3(-.03f, -.01f, .03f)];
+        int frames = 0, back = 0;
+        float most = 0;
+        Vector3? was = null, by = null, plainWas = null, plainBy = null;
+        for (int leg = 1; leg < stops.Length; leg++)
+            for (int i = 1, n = (int)(Vector3.Distance(stops[leg - 1], stops[leg]) * 500); i <= n; i++)
+            {
+                var aim = Vector3.Lerp(stops[leg - 1], stops[leg], i / (float)n) - palm.CentreOf(Whole.Pose[palm.Hand]) + Whole.Pose[palm.Hand].Position;
+                var plain = drag.MoveTo(Whole.Pose, aim, 0);
+                Vector3 centre = palm.CentreOf(contact.Apply(Whole.Pose, plain, aim, 0, false)[palm.Hand]), dragged = palm.CentreOf(plain[palm.Hand]);
+                drag.Keep();
+                if (contact.Last is { Snapped: true, OutOfReach: false }) frames++;
+                var (went, plainly) = (centre - was, dragged - plainWas);
+                if (went is { } now && by is { } before && Vector3.Dot(now, before) < 0 && Vector3.Dot(plainly!.Value, plainBy!.Value) > 0 && MathF.Min(now.Length(), before.Length()) is var turn)
+                    (back, most) = (back + (turn > .002f ? 1 : 0), MathF.Max(most, turn));
+                (was, by, plainWas, plainBy) = (centre, went, dragged, plainly);
+            }
+        Check("a palm deep under a fold doesn't go to and fro while the mouse goes on", frames > 70 && back == 0, $"{frames} frames on it, {back} times back by over 2 mm, {Mm(most)} at most");
+    }
+
+    static void SpotOutOfReachIsLeft()
+    {
+        // A partner as far off as the arm goes: the skin in front is in reach, that at the back, where the palm was, isn't.
+        Vector3 middle = new(.15f, 1.2f, .5f), flat = new(1, 1, .45f);
+        var ball = Ball(Vector3.Zero, .2f, 96, 192);
+        var partner = Here(new Shell(ball.Moved(Matrix4x4.CreateScale(flat) * Matrix4x4.CreateTranslation(middle)) with { Normals = ball.Moved(Matrix4x4.CreateScale(Vector3.One / flat)).Normals }, 1));
+        foreach (bool full in new[] { false, true })
+        {
+            var (contact, drag) = Contact("j_te_l", partner);
+            var palm = contact.Palm;
+            var aim = AimFor(drag, palm, middle + new Vector3(0, 0, -.02f));
+            var plain = drag.MoveTo(Whole.Pose, aim, 0);
+            var back = partner.Closest(middle + Vector3.UnitZ * .1f, .1f)!.Value;
+            contact.Apply(Whole.Pose, plain, aim, 0, false);
+            drag.Keep();
+            drag.Way.Palm = drag.Way.Palm! with { On = back, Turned = null };
+            var pose = contact.Apply(Whole.Pose, plain, aim, 0, full);
+            var on = drag.Way.PalmTried!.On;
+            Check($"a spot the arm doesn't reach is left for the nearest skin{(full ? ", on release too" : "")}", back.Point.Z > middle.Z + .08f && contact.Last is { Snapped: true, OutOfReach: false, Lifted: < .02f } && on is { } at && at.Point.Z < middle.Z,
+                $"on {on?.Point}, {Mm(contact.Last!.Lifted)} lifted; {Describe(contact.Last)}");
+        }
+        // The stretched arm's palm 4 cm off the skin: nothing in reach, nothing to go on from.
+        var (far, stretched) = Contact("j_te_l", partner);
+        var beyond = middle + Vector3.UnitZ;
+        var reaching = stretched.MoveTo(Whole.Pose, beyond, 0);
+        far.Surface = Here(new Shell(ball.Moved(Matrix4x4.CreateTranslation(far.Palm.CentreOf(reaching[far.Palm.Hand]) + Vector3.UnitZ * .24f)), 1));
+        far.Apply(Whole.Pose, reaching, beyond, 0, false);
+        Check("a spot out of reach isn't kept", far.Last is { Snapped: true, OutOfReach: true } && stretched.Way.PalmTried!.On == null, Describe(far.Last));
+    }
+
+    static void ContactComesInSteadily()
+    {
+        // The bodies are read, or contact is switched on again, with the hand already near the skin. A program then keeps every frame, but asks the contact for none before.
+        Vector3 middle = new(.15f, 1.2f, .5f);
+        var partner = Here(new Shell(Ball(middle, .16f, 96, 192), 1));
+        foreach (bool again in new[] { false, true })
+            foreach (bool asked in new[] { false, true })
+            {
+                var (contact, drag) = Contact("j_te_l", null);
+                var palm = contact.Palm;
+                float most = 0;
+                int on = 0;
+                MotionTransform[]? was = null;
+                for (int i = 0; i <= 150; i++)
+                {
+                    var aim = middle + new Vector3(.02f, (MathF.Max(i, 90) - 90) * .001f, -.29f + MathF.Min(i, 90) * .001f) - palm.CentreOf(Whole.Pose[palm.Hand]) + Whole.Pose[palm.Hand].Position;
+                    bool with = i >= 95 || again && i < 80;
+                    contact.Surface = with ? partner : null;
+                    var plain = drag.MoveTo(Whole.Pose, aim, 0);
+                    var pose = with || asked ? contact.Apply(Whole.Pose, plain, aim, 0, false) : plain;
+                    drag.Keep();
+                    if (i >= 95) most = MathF.Max(most, Went(palm, was!, pose));
+                    if (i >= 95 && contact.Last is { Snapped: true, OutOfReach: false }) on++;
+                    was = pose;
+                }
+                Check($"contact that comes in during a drag{(again ? " again" : "")} takes hold only as fast as the mouse goes{(asked ? ", asked without bodies before" : "")}", on > 50 && most < APace, $"{on} frames on it, {Mm(most)} a step at most");
+            }
+    }
+
+    static void HandGetsThereAtRest()
+    {
+        // The mouse stops just after contact took hold.
+        Vector3 middle = new(.15f, 1.2f, .5f);
+        foreach (bool whole in new[] { false, true })
+        {
+            var (contact, drag) = Contact("j_te_l", Here(new Shell(Ball(middle, .16f, 96, 192), 1)), whole);
+            var palm = contact.Palm;
+            MotionTransform[] Shown(int i, bool full = false)
+            {
+                var aim = middle + new Vector3(.02f, 0, -.29f + i * .001f) - palm.CentreOf(Whole.Pose[palm.Hand]) + Whole.Pose[palm.Hand].Position;
+                var pose = contact.Apply(Whole.Pose, drag.MoveTo(Whole.Pose, aim, 0), aim, 0, full);
+                if (!full) drag.Keep();
+                return pose;
+            }
+            int stop = 0, frames = 0;
+            MotionTransform[] was = Shown(0);
+            for (; !contact.Last!.Going && stop < 150;) was = Shown(++stop);
+            for (int i = 0; i < 3; i++) was = Shown(++stop);
+            bool going = contact.Last.Going, still = Went(palm, was, Shown(stop)) < 1e-5f;
+            contact.LeastWay = .001f;
+            float most = 0, away = Went(palm, was, Shown(stop, true));
+            do
+            {
+                var next = Shown(stop);
+                (most, was) = (MathF.Max(most, Went(palm, was, next)), next);
+            } while (contact.Last.Going && ++frames < 300);
+            float left = Vector3.Distance(palm.CentreOf(was[palm.Hand]), palm.CentreOf(Shown(stop, true)[palm.Hand]));
+            Check($"a hand on its way gets there with the mouse at rest{(whole ? ", the whole arm's too" : "")}", going && still && away > .01f && frames is > 1 and < 100 && most < APace && left < .003f,
+                $"{Mm(away)} to go, there after {frames} frames, {Mm(most)} a step at most, then let go {Mm(left)}");
+        }
+    }
     static void LettingGoCostsNoWholeArm()
     {
         // A whole arm's solve takes up to 10 ms on a heavy body: where the limb gets there from the drag's own pose, letting go asks for none but the drag's own once more.

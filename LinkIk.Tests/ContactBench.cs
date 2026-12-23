@@ -287,13 +287,13 @@ static class ContactBench
         return true;
     }
 
-    /// <summary>One step of a dragged hand: how far its palm and the fingertip that went farthest came, the plain drag's palm and the elbow; how deep the plain palm lay, whether contact took hold or let go in it, and whether the hand was dragged along the skin.</summary>
-    sealed record Went(float Palm, float Tip, float Plain, float Elbow, float Deep, bool Changed, bool Along);
+    /// <summary>One step of a dragged hand: how far its palm and the fingertip that went farthest came, the plain drag's palm and the elbow; how deep the plain palm lay, whether contact took hold or let go in it, whether the hand was dragged along the skin, and how far the palm went back on its step before while the plain drag's went on.</summary>
+    sealed record Went(float Palm, float Tip, float Plain, float Elbow, float Deep, bool Changed, bool Along, float Back = 0);
 
     /// <summary>
     /// "steady &lt;folder&gt; [name]": how steadily a dragged hand moves. The left hand, by its limb and with the whole arm, is taken from hanging at the side to 10 cm off the shoulder, chest and waist of the
     /// folder's next character standing in front, then to 12 cm under the skin and half as far along it, and in 3 cm under the skin and 20 cm along it, either way, in steps of 1 and of 5 mm: how far palm and
-    /// fingertips go in one step, how far when let go every 2 cm (without time budgets), and what a frame takes of the processor and the heap.
+    /// fingertips go in one step, how often the palm goes to and fro, how far they go when let go every 2 cm (without time budgets), and what a frame takes of the processor and the heap.
     /// </summary>
     public static bool Steady(string folder, string only)
     {
@@ -336,6 +336,7 @@ static class ContactBench
                                     Vector3.Transform(PalmRig.Points(c, a)[^1] - a[palm.Hand].Position, Quaternion.Normalize(b[palm.Hand].Rotation) * Quaternion.Inverse(Quaternion.Normalize(a[palm.Hand].Rotation)))));
                                 var (steps, drops, times) = (new List<Went>(), new List<Went>(), new List<(double, long)>());
                                 MotionTransform[]? was = null, wasPlain = null;
+                                var (before, plainBefore) = (Vector3.Zero, Vector3.Zero);
                                 var (from, off, held, count) = (Centre(start), start[palm.Hand].Position - Centre(start), false, 0);
                                 for (int leg = 0; leg < turns.Length; from = turns[leg++])
                                     for (int i = 1, n = (int)MathF.Ceiling(Vector3.Distance(from, turns[leg]) / (.001f * (leg == 0 ? 5 : pace))); i <= n; i++)
@@ -352,7 +353,10 @@ static class ContactBench
                                         {
                                             times.Add((took, bytes));
                                             float deep = -surface.Signed(Centre(plain), .3f, out _, true);
-                                            steps.Add(new(Vector3.Distance(Centre(was!), Centre(pose)), Tips(was!, pose), Vector3.Distance(Centre(wasPlain!), Centre(plain)), Elbow(was!, pose), deep, holds != held, leg > 1));
+                                            var (now, plainly) = (Centre(pose) - Centre(was!), Centre(plain) - Centre(wasPlain!));
+                                            float back = Vector3.Dot(now, before) < 0 && Vector3.Dot(plainly, plainBefore) > 0 ? MathF.Min(now.Length(), before.Length()) : 0;
+                                            (before, plainBefore) = (now, plainly);
+                                            steps.Add(new(now.Length(), Tips(was!, pose), plainly.Length(), Elbow(was!, pose), deep, holds != held, leg > 1, back));
                                             if (count++ % (20 / pace) == 0)
                                             {
                                                 var left = contact.Apply(start, drag.MoveTo(start, aim, 0), aim, 0, true);
@@ -381,6 +385,7 @@ static class ContactBench
             Line($"{pace} mm, all", steps);
             foreach (var (name, low, high) in new[] { ("outside", -1f, 0f), ("up to 6 cm deep", 0, .06f), ("deeper", .06f, 1) }) Line($"{pace} mm, {name}", steps.Where(s => s.Deep >= low && s.Deep < high));
             Line($"{pace} mm, contact takes hold or ends", steps.Where(s => s.Changed));
+            Console.WriteLine($"{pace} mm: the palm goes back over 1.5 mm {steps.Count(s => s.Back > .0015f)} times, over 3 {steps.Count(s => s.Back > .003f)}, over 6 {steps.Count(s => s.Back > .006f)}, over 20 {steps.Count(s => s.Back > .02f)}, {steps.Max(s => s.Back) * 1000:F0} mm at most, while the plain drag goes on");
         }
         Line("let go", let);
         Line("let go, up to 6 cm deep", let.Where(s => s.Deep is >= 0 and < .06f));
