@@ -9,7 +9,7 @@ static class PairBench
     const float Tick = 1 / 60f;
 
     /// <summary>Where the other stands, seen from the one whose hand it is: how far and which way turned.</summary>
-    static Matrix4x4 Stand(string where, bool left) => where switch
+    internal static Matrix4x4 Stand(string where, bool left) => where switch
     {
         "front" => Matrix4x4.CreateRotationY(MathF.PI) * Matrix4x4.CreateTranslation(0, 0, .45f),
         "back" => Matrix4x4.CreateTranslation(0, 0, .45f),

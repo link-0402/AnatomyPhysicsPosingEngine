@@ -57,6 +57,9 @@ public sealed class PointSurface : IBodyClearance {
 
     public BodySnapshot Snapshot { get; }
 
+    /// <summary>What an anchor's samples count in, body by body. Two surfaces with the same ones, in the same order, share their anchors.</summary>
+    internal PointLayout[] Layouts { get; }
+
     /// <summary>Gaps are searched this far, world metres.</summary>
     public float Range { get; }
 
@@ -83,6 +86,7 @@ public sealed class PointSurface : IBodyClearance {
             balls += layout.Guards.Count;
             bones = Math.Max(bones, bodies[i].Body.Bones.Length);
         }
+        Layouts = Array.ConvertAll(actors, a => a.Layout);
         patches = [.. all];
         rows = new Vector4[bones * 4];
         stretch = new float[bones];
@@ -520,7 +524,7 @@ public sealed class PointSurface : IBodyClearance {
     }
 }
 
-/// <summary>A spot of skin by the samples nearest to it. From <see cref="PointSurface.Anchor"/>, for the same surface only.</summary>
+/// <summary>A spot of skin by the samples nearest to it. From <see cref="PointSurface.Anchor"/>, for that surface and any other of the same bodies in the same order.</summary>
 public struct SkinAnchor {
     internal const int Most = 8;
     [InlineArray(Most)]

@@ -101,6 +101,7 @@ public sealed partial class ArmSolver {
     /// <summary>Forget the spot. The next call searches anew.</summary>
     public void Release() {
         held = searching = refused = again = twice = false;
+        Turned = -1;
         State = ArmState.None;
     }
 
@@ -149,6 +150,24 @@ public sealed partial class ArmSolver {
         return false;
     }
 
+    /// <summary>The held arm with what <see cref="Stand"/> leaves out, for another solver to take over.</summary>
+    internal ((ArmSetting, Vector3, Grip, Grip, int, Vector3, Vector2) Stand, Vector3 Rooms, float Give, int Reaching, ArmPose Pose) Taken =>
+        (Stand, new(armRoom, palmRoom, fingerRoom), give, reaching, Pose);
+
+    /// <summary>Stands with another solver's arm on this frame's body, untested: it counts as held only once a <see cref="Try"/> says so.</summary>
+    internal void Begin(in ((ArmSetting, Vector3, Grip, Grip, int, Vector3, Vector2) Stand, Vector3 Rooms, float Give, int Reaching, ArmPose Pose) taken,
+        in ArmFrame frame, in ArmAsk ask) {
+        Release();
+        held = true;
+        (Stand, give, reaching) = (taken.Stand, taken.Give, taken.Reaching);
+        (armRoom, palmRoom, fingerRoom) = (taken.Rooms.X, taken.Rooms.Y, taken.Rooms.Z);
+        (looked, variant, wait, lieIn, sinking) = (0, 0, 0, 0, false);
+        // Nothing is shown of it yet, so what it may move by counts from the same arm on this frame's body. A stretched one may just not
+        // reach there any more: then from where it was.
+        Pose = taken.Pose;
+        if (Seated(frame, ask, out var seat, out _) && ArmPose.Build(rig, frame, seat, setting) is { Reaches: true } pose) Pose = pose.With(grip);
+    }
+
     // The spot in body space with a way for the fingers: the given one, the last one, or away from the elbow.
     bool Seated(in ArmFrame frame, in ArmAsk ask, out Seat seat, out float most) {
         seat = default;
@@ -181,6 +200,10 @@ public sealed partial class ArmSolver {
 
     // ---- searching
 
+    /// <summary>The only turns of the hand a search looks at, as <see cref="Reachable"/> gives them, until the next <see cref="Release"/>. Seating
+    /// a hand is most of what a search costs, and most turns are none the joints allow an arm for.</summary>
+    internal int Turned { get; set; } = -1;
+
     ArmState Search(in ArmFrame frame, in Seat seat, float most, IBodyClearance body, ReadOnlySpan<Part> own, int queries) {
         // The grid answers for one spot. A jump to another one begins again. One that drifts keeps going, as every
         // arm is tested where the spot is now, but the first time round it can't end in a refusal: what was tested early was
@@ -200,6 +223,9 @@ public sealed partial class ArmSolver {
         while (turn < Turns && Queries < queries) {
             float angle = (turn + 1) / 2 * (turn % 2 == 0 ? 1 : -1) * 360f / Turns;
             turn++;
+            // Both of Reachable's turns it lies between, or the one it is.
+            int at = ((int)MathF.Round(angle / 10) + 16 + Turns) % Turns;
+            if (((Turned >> at / 2 | Turned >> (at + 1) / 2 % CoarseTurns) & 1) == 0) continue;
             if (MathF.Abs(angle) > most + .01f || !SeatHand(frame, seat, new(angle, 0, 0, 0), body, own, out var hand)) continue;
             foreach (var c in collars)
                 for (int i = 0; i < Swings; i++) {
@@ -266,18 +292,33 @@ public sealed partial class ArmSolver {
         return ArmState.Refused;
     }
 
+    const int CoarseTurns = Turns / 2;
+
     /// <summary>Whether the joints alone allow any arm at a spot. A coarse look without the body: a few spots at the very limit are missed.</summary>
-    internal bool Reachable(in ArmFrame frame, in ArmAsk ask) {
-        if (!frame.IsValid || !Seated(frame, ask, out var seat, out float most)) return false;
-        for (int turn = -160; turn <= 180; turn += 20) {
+    internal bool Reachable(in ArmFrame frame, in ArmAsk ask) => Reachable(frame, ask, false) != 0;
+
+    /// <summary>
+    /// The turns of the hand at which they do, a bit for each 20 degrees from -160.
+    /// </summary>
+    /// <param name="all">False: the first one found will do.</param>
+    internal int Reachable(in ArmFrame frame, in ArmAsk ask, bool all) {
+        int turns = 0;
+        if (!frame.IsValid || !Seated(frame, ask, out var seat, out float most)) return 0;
+        for (int i = 0; i < CoarseTurns && (all || turns == 0); i++) {
+            int turn = i * 20 - 160;
             if (MathF.Abs(turn) > most + .01f) continue;
+            if (Any(frame, seat, turn)) turns |= 1 << i;
+        }
+        return turns;
+
+        bool Any(in ArmFrame frame, in Seat seat, int turn) {
             foreach (var c in collars)
                 for (int swing = -120; swing <= 120; swing += 20) {
                     var pose = ArmPose.Build(rig, frame, seat, new(turn, swing, c.X, c.Y));
                     if (pose.Reaches && ArmLimits.Take(pose.Angles).Most <= 1) return true;
                 }
+            return false;
         }
-        return false;
     }
 
     // Metres between two seats: the spot, and how far a hand's length swings with the rest.

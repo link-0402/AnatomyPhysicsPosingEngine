@@ -141,12 +141,29 @@ smoothed over 8 mm for the place and 20 mm for the way it faces, clothes include
   from one to the other with an `ArmWay` whose animated pose is the old arm, written.
 - **At rest** for 0.3 s with the palm lifted or the hand a little beside the asked spot, 8 mm or more together, it looks for an arm
   that gains at least 4 mm, on the asked spot or where it is. That is a change to another arm like any other.
-- **A first spot no arm can hold** is given up for the nearest one round it that can be, up to 5 cm away over the skin. Those the
-  joints rule out are skipped. It takes 25 to 60 frames at the median, 150 at most, and then it is Refused.
+- **A first spot no arm can hold** is given up for the nearest one round it that can be, up to `Reach` away over the skin: 5 cm
+  unless told, 15 at most. The places lie 1 cm apart up to 5, then at 7, 10 and 15 cm, twelve to each ring. Those the
+  joints rule out are skipped. It takes about 30 frames at the median and 175 at most, and then it is Refused. Once it holds, the hand slides on toward the asked
+  spot as far as it gets, so it is at rest only some seconds later. When `Reach` grows after a refusal, only the places further off are looked at.
   A refused spot is looked at again when it moves over the skin, and after a second when the body has moved it by 2 cm. It stays
   Refused meanwhile.
 
-`PointSurface.Anchor` and `Where` carry a spot with the skin round it, for as long as the surface lives.
+`PointSurface.Anchor` and `Where` carry a spot with the skin round it. An anchor is good for every surface over the same `BodyData` in the same order.
+
+An arm found on a worker thread, as for a preview, is handed over to the slide that is to hold it:
+
+```csharp
+ArmStart? found = worker.Start;                // null unless held. A plain value, the worker's surface may go
+
+// Later, in the bone update, with that frame's body and another surface over the same bodies:
+if (found is { } start && slide.Begin(start, frame, ask, points, own, seconds))
+    slide.Solver.Pose.Write(rig, frame, model, modelToWorld);
+```
+
+`Begin` puts the same arm on the body as it is now and tests it as any held one, with up to 200 queries to look for room. When the body has come into it since, the
+hand gives way to the nearest place that holds, 5 to 10 mm away, as a held hand does in `Update`. When there is none either, or a body was made anew, it says no,
+and `Update` searches as after a click. That no can cost 2,000 queries in one call.
+A spot the other slide has searched in vain is handed over too, so a hand that rests beside it is not followed by a search.
 
 ## Somebody else's skin
 
@@ -281,6 +298,7 @@ dotnet run --project LinkIk.Tests -c Release -- gripoutfits <folder> [names]
 dotnet run --project LinkIk.Tests -c Release -- way <recording> [frame]
 dotnet run --project LinkIk.Tests -c Release -- slide <recording> [frame] [right|left]
 dotnet run --project LinkIk.Tests -c Release -- slideoutfits <folder> [names]
+dotnet run --project LinkIk.Tests -c Release -- otherarm <recording> [frame] [outfits]
 dotnet run --project LinkIk.Tests -c Release -- pair <recording> [frame] [right|left] [front|back|beside]
 dotnet run --project LinkIk.Tests -c Release -- pairoutfits <recording> <folder> [names]
 dotnet run --project LinkIk.Tests -c Release -- lean <recording> [cm] [right|left]
@@ -300,7 +318,11 @@ arm, from an arm at the side and from hands elsewhere, and measures the arm agai
 straight over.
 
 `slide` drags hands up to 30 cm over the body and back, 5 mm a frame, with a rest at the far end, and compares where they get to with a
-solver alone at the same spot. It clicks all over the body, and leaves hands at edges while the recorded body moves on.
+solver alone at the same spot. It clicks all over the body with a `Reach` of 5, 10 and 15 cm, waits ten seconds and measures the arms against the mesh. It leaves
+hands at edges, and beside spots no arm holds, while the recorded body moves on. And it hands arms over to another slide, on a still body and to one that has moved
+for one and three frames, alone and with a second body in front.
+
+`otherarm` clicks along the own other arm, hanging and brought forward in several ways (shoulder, elbow, inward), and counts what a hand can hold of it there. It checks nothing.
 
 `pair` puts the hand on a second body: facing it 45 cm ahead, turned away, or beside it. The same checks, then hands left there while
 both bodies move. `pairoutfits` does it with a clothed one.
@@ -317,7 +339,22 @@ On the recording (both arms) and 16 bodies:
   the far end 428 are nearer to the asked spot than a solver alone and 96 further off, most of those on plate, bodysuits and
   other uneven clothes. 793 of 800 are back at the start, the palm
   lifted by 3 mm at the median before the drag and 5 mm after it, 13 mm at the worst tenth both times.
-- Of 2,222 clicks 800 are held, against 566 of the asked spots themselves.
+- Of 2,206 clicks (2026-12-23) an arm holds 555 on the asked spots themselves. With the nearest places around, by `Reach`:
+
+  | Reach | Held | Off the asked spot when it takes hold, median and 95 % | Ten seconds on | Frames to an answer, median, 95 %, most |
+  | --- | --- | --- | --- | --- |
+  | 5 cm | 793 | 2.2 and 5.0 cm | 0.5 and 3.6 cm | 27, 129, 152 |
+  | 10 cm | 1,035 | 4.9 and 10.0 cm | 2.3 and 8.4 cm | 31, 96, 172 |
+  | 15 cm | 1,203 | 7.0 and 15.0 cm | 3.9 and 12.3 cm | 33, 100, 174 |
+
+  The distances are of the hands beside their spot, 242, 484 and 652. None let go. At rest one crept on by 4 mm in two seconds, the others lay still. One hand of the
+  3,031 arms had a finger 5.5 mm further in the mesh than allowed, between the thighs, the next worst was 1.7 mm. The points had room there.
+- Of 155 hands beside spots no arm holds, 131 of them at an edge, none let go while the recorded body moved for 10 seconds. 20 were pushed back from their edge
+  more than once, 3 times at most, and 9 went over to another arm. Of the 228 on spots that can be held, 60 at an edge, it was 7 and 5.
+- Handed over with `Begin` after ten seconds at rest (`Reach` 15 cm, both arms): on a still body all of 269 arms are taken, and none is followed by a search. Of 76
+  hands at an edge of the own body all are taken one and three frames later, 9 and 15 of them by giving way. On a second body it is 69 and 68 of 69, 32 and 34 by giving way.
+  Those that give way have the elbow 4 to 12 mm and the wrist 5 to 7 mm from what was shown at the median, 23 and 14 mm at most. A handover costs up to 330 queries on
+  the own body and 420 on a second one, 1,200 once. The one that wasn't taken cost 2,160.
 - Fingers in reach of the body lie 0 to 0.5 mm off the mesh at the median and 1 to 4 mm at the worst tenth. The deepest place of a
   hand is 5.7 mm in, 3 mm for most bodies. Three of 16 bodies miss the bench's bounds (4 mm at the worst tenth, 5 mm deep) by up to 0.5 mm.
 - The way stays within 3 mm of what is allowed in 57 of 63 cases from an arm at the side and in 158 of 189 from a hand elsewhere;
@@ -333,6 +370,7 @@ On a second body, the recorded one from three sides (both arms) and 12 clothed o
 - Drags never let go on a bare second body. With clothes on, on one body and on two, 4 of 1,280 did: on plate and on a skirt. No limb was
   in either body.
 - Of 1,673 clicks 639 are held, against 411 of the asked spots themselves. Only spots within 75 cm of the shoulder are asked for.
+- On the recorded body from three sides 254 of 545 clicks are held within 5 cm, 330 within 10 and 392 within 15, with an answer after 32 frames at the median and 172 at most.
 - Of 530 clicks while both bodies move each one is answered: after 40 calls at the median, 198 at most. 251 are held, against 240 on bodies
   that stand still. Before a drifting search was made to end, half of them never got an answer.
 - Of 506 hands left there while both bodies move 7 let go. For one of them there was still an arm within a step.

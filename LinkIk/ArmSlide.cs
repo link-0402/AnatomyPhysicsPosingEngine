@@ -3,6 +3,20 @@ using System.Numerics;
 namespace LinkIk;
 
 /// <summary>
+/// Where and how an <see cref="ArmSlide"/> holds its hand, for another one to take hold the same way: over the same bodies in the same order, a
+/// little later and with a surface of its own. A plain value, for any thread.
+/// </summary>
+public readonly struct ArmStart {
+    internal readonly PointLayout[]? Of; // the bodies the spot is on
+    internal readonly SkinAnchor At;
+    internal readonly ((ArmSetting, Vector3, Grip, Grip, int, Vector3, Vector2) Stand, Vector3 Rooms, float Give, int Reaching, ArmPose Pose) Arm;
+    internal readonly ArmSlide.Mark Declined, Settled; // the asked spot, when no arm was found there, and where there was no better one
+
+    internal ArmStart(PointLayout[] of, in SkinAnchor at, ArmSolver solver, in ArmSlide.Mark declined, in ArmSlide.Mark settled) =>
+        (Of, At, Arm, Declined, Settled) = (of, at, solver.Taken, declined, settled);
+}
+
+/// <summary>
 /// A hand that is dragged over the body. It stays on the skin and goes toward the asked spot as far as an arm can
 /// follow: straight, along the edge of what can be held, or not at all until the asked spot is somewhere else.
 /// A step that no arm can make is taken back as if it had never been tried, so the hand never lets go over it.
@@ -38,13 +52,15 @@ public sealed class ArmSlide {
     // Metres a resting hand is off the asked spot, its lift and the way there together, for another arm to be looked for, metres
     // that one has to gain, and seconds it has to rest.
     const float Short = .008f, Gains = .004f, RestFor = .3f;
-    const int Rings = 5, Ways = 12;  // the skin round a spot that can't be held: rings a centimetre apart, up to 5 cm
-    const float Ring = .01f;
+    const float Ring = .01f;         // metres a step over the skin round a spot that can't be held
+    const int Ways = 12;             // from there
+    static ReadOnlySpan<int> Rings => [1, 2, 3, 4, 5, 7, 10, 15]; // at so many steps a place is tried. Further off a few do: the hand slides nearer from there
+    const int NearRings = 5;         // those within the least Reach
     const int NearQueries = 400, NearMost = 40000; // for all of that a frame, and in all
     const float LookAfter = 1;       // seconds after which a spot without an arm is looked at again, once the body has moved it by Off
 
     /// <summary>A spot as it was asked for: on the skin, and in body space, with the seconds since.</summary>
-    struct Mark {
+    internal struct Mark {
         public SkinAnchor At;
         public Vector3 Goal;
         public float For;
@@ -54,6 +70,7 @@ public sealed class ArmSlide {
 
     readonly ArmRig rig;
     SkinAnchor anchor;
+    PointLayout[] on = []; // the bodies it is an anchor on
     Mark asked;        // the asked spot, as of when it last moved over the skin
     float nearest;     // the least distance to it so far
     float speed, waited, shy, shyFor, sided;
@@ -70,8 +87,22 @@ public sealed class ArmSlide {
     Mark declined, refusedAt, settled; // where the scout found no arm, no search at all, and nothing better for a resting hand
     // The skin round a spot that can't be held.
     int near, spent;   // the next place, none when negative; the queries so far
+    int ruled;         // how many places round the refused spot are done with
     Mark nearOf;       // the spot they are round
     SkinAnchor nearAt;
+
+    /// <summary>
+    /// Metres round a spot no arm can hold in which another is looked for, .05 to .15 over the skin. When it grows after a refusal the
+    /// search goes on where it ended.
+    /// </summary>
+    public float Reach { get; set => field = Math.Clamp(value, .05f, .15f); } = .05f;
+    int Places {
+        get {
+            int rings = NearRings;
+            while (rings < Rings.Length && Rings[rings] * Ring < Reach + 1e-4f) rings++;
+            return rings * Ways;
+        }
+    }
 
     /// <summary>The solver that holds the hand. Not always the same one.</summary>
     public ArmSolver Solver { get; private set; }
@@ -91,6 +122,32 @@ public sealed class ArmSlide {
         scout = new(rig);
         Release();
     }
+
+    /// <summary>The hand as it is held now, null unless it is.</summary>
+    public ArmStart? Start => Solver.State == ArmState.Held ? new(on, anchor, Solver, declined, settled) : null;
+
+    /// <summary>
+    /// Takes hold at once with an arm found by another slide. Where the body has come into it since, the hand gives way as any held one does.
+    /// If nothing close by passes in this frame, all is as after <see cref="Release"/>. The spot asked for may be another than the held one, as in
+    /// <see cref="Update"/>.
+    /// </summary>
+    public bool Begin(in ArmStart start, in ArmFrame frame, in ArmAsk ask, PointSurface skin, ReadOnlySpan<Part> own, float seconds) {
+        Release();
+        Queries = 0;
+        Switched = false;
+        // Dressed anew or somebody else: its samples are others.
+        if (!Usable(frame, ask) || start.Of == null || !start.Of.AsSpan().SequenceEqual(skin.Layouts, null) || skin.Where(start.At) is not { } at) return false;
+        Solver.Begin(start.Arm, frame, ask with { Spot = at.At, Outward = at.Facing });
+        Held(skin, at.At, at.Facing);
+        (declined, settled) = (start.Declined, start.Settled); // what the other one has looked for in vain isn't looked for again
+        goalWas = frame.ToBody(ask.Spot);
+        if (Try(frame, ask, skin, own, Spot, Outward, seconds, ArmSolver.RepairMost) || Yield(frame, ask, skin, own, seconds, goalWas)) return true;
+        Release();
+        return false;
+    }
+
+    static bool Usable(in ArmFrame frame, in ArmAsk ask) => frame.IsValid && ask.Outward.LengthSquared() > 1e-12f &&
+        float.IsFinite(ask.Outward.LengthSquared() + ask.Spot.LengthSquared() + ask.Fingers.LengthSquared());
 
     /// <summary>Forget the spot. The next call searches anew.</summary>
     public void Release() {
@@ -120,8 +177,7 @@ public sealed class ArmSlide {
         Queries = 0;
         Switched = false;
         // Not usable: as if it had never been asked.
-        if (!frame.IsValid || !(ask.Outward.LengthSquared() > 1e-12f && float.IsFinite(ask.Outward.LengthSquared() + ask.Spot.LengthSquared() + ask.Fingers.LengthSquared())))
-            return ArmState.None;
+        if (!Usable(frame, ask)) return ArmState.None;
         seconds = Math.Clamp(seconds, 0, .1f);
         var goal = frame.ToBody(ask.Spot);
         if (Solver.State != ArmState.Held) {
@@ -154,7 +210,12 @@ public sealed class ArmSlide {
             Solver.Release();
         }
         if (near < 0) {
-            if (Settled(skin, ref refusedAt, ask, goal, seconds)) return ArmState.Refused;
+            if (Settled(skin, ref refusedAt, ask, goal, seconds)) {
+                if (ruled >= Places) return ArmState.Refused;
+                (near, spent, nearOf, refusedAt) = (ruled, 0, Marked(skin, ask, goal), Nowhere);
+                Solver.Release();
+                return ArmState.Searching;
+            }
             var there = Laid(skin, ask.Spot, ask.Outward) is { } spot ? ask with { Spot = spot.At, Outward = spot.Outward } : ask;
             var state = Solver.Update(frame, there, skin, own, seconds);
             Queries = Solver.Queries;
@@ -164,16 +225,25 @@ public sealed class ArmSlide {
             Solver.Release();
         }
         // Each is searched like a spot of its own, but not those the joints rule out.
-        while (near < Rings * Ways && spent < NearMost) {
+        int places = Places;
+        // With further ones among them, only the turns of the hand that the joints allow are searched: with all, one in twenty waits half as long again.
+        // Not with the least Reach, where now and then another place would come of it than before.
+        bool all = places > NearRings * Ways;
+        while (near < places && spent < NearMost) {
             if (Solver.State != ArmState.Searching) {
                 var place = Round(skin, ask, near);
-                if (place is not { } at || !Solver.Reachable(frame, ask with { Spot = at.At, Outward = at.Outward })) {
+                int turns = 0;
+                if (place is not { } at || (turns = Solver.Reachable(frame, ask with { Spot = at.At, Outward = at.Outward }, all)) == 0) {
                     near++;
                     Queries += place == null ? 20 : 90; // the time it took, as queries
                     if (Queries >= NearQueries) return ArmState.Searching;
                     continue;
                 }
                 nearAt = skin.Anchor(at.At, at.Outward);
+                if (all) {
+                    Solver.Turned = turns;
+                    Queries += 90;
+                }
             }
             if (skin.Where(nearAt) is not { } now) return ArmState.Searching;
             var state = Solver.Update(frame, ask with { Spot = now.At, Outward = now.Facing }, skin, own, seconds, NearQueries - Queries);
@@ -185,7 +255,7 @@ public sealed class ArmSlide {
             Solver.Release();
             if (Queries >= NearQueries) return ArmState.Searching;
         }
-        near = -1;
+        (near, ruled, Solver.Turned) = (-1, places, -1);
         refusedAt = Marked(skin, ask, goal);
         return ArmState.Refused;
     }
@@ -203,7 +273,7 @@ public sealed class ArmSlide {
         if (Laid(skin, ask.Spot, ask.Outward) is not { } at) return null;
         var way = Vector3.Transform(Vector3.Normalize(Vector3.Cross(at.Outward, MathF.Abs(at.Outward.Y) < .9f ? Vector3.UnitY : Vector3.UnitZ)),
             Quaternion.CreateFromAxisAngle(at.Outward, place % Ways * MathF.Tau / Ways));
-        for (int i = 0; i <= place / Ways; i++) {
+        for (int i = 0; i < Rings[place / Ways]; i++) {
             way -= at.Outward * Vector3.Dot(way, at.Outward);
             if (way.LengthSquared() < 1e-6f || Laid(skin, at.At + Vector3.Normalize(way) * Ring, at.Outward) is not { } next || Vector3.Distance(next.At, at.At) > Ring * 1.6f) return null;
             at = next;
@@ -413,7 +483,7 @@ public sealed class ArmSlide {
 
     void Stay(PointSurface skin, Vector3 at, Vector3 outward) {
         (Spot, Outward) = (at, outward);
-        anchor = skin.Anchor(at, outward);
+        (anchor, on) = (skin.Anchor(at, outward), skin.Layouts);
     }
 
     // On the smoothed skin nearest to a point, with the way a palm lies there.

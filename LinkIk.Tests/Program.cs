@@ -123,6 +123,9 @@ if (args.Length >= 2 && args[0] == "slide")
     return SlideBench.Table(args[1], args.Length > 2 ? int.Parse(args[2]) : 199, args.Length > 3 ? args[3] : "") ? 0 : 1;
 if (args.Length >= 2 && args[0] == "slideoutfits")
     return SlideBench.OutfitTable(args[1], args.Length > 2 ? args[2] : "") ? 0 : 1;
+// "otherarm <recording> [frame] [outfits]" measures what a hand can hold of the own other arm, hanging and swung forward to meet it.
+if (args.Length >= 2 && args[0] == "otherarm")
+    return OtherArmBench.Table(args[1], args.Length > 2 ? int.Parse(args[2]) : 199, args.Length > 3 ? args[3] : "bodysuit_c0201,midriff_c0201,minidress_c0201,robe_c0101,coat_c0101,plate_c0101") ? 0 : 1;
 // "pair <recording> [frame] [right|left] [front|back|beside]" and "pairoutfits <recording> <folder> [names]": a hand on somebody else.
 if (args.Length >= 2 && args[0] == "pair")
     return PairBench.Table(args[1], args.Length > 2 ? int.Parse(args[2]) : 199, args.Length > 3 ? args[3] : "", args.Length > 4 ? args[4] : "") ? 0 : 1;
