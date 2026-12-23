@@ -40,6 +40,10 @@ public sealed partial class ArmRig {
     readonly Vector3[] curlFirst = new Vector3[Fingers], curlSecond = new Vector3[Fingers];
     /// <summary>In the hand's frame, the turn that lays the thumb from its rest beside the palm.</summary>
     internal readonly Quaternion ThumbTurn;
+    // Likewise the turn that lays it opposed, straight out of the palm, and what its first joint then bends about: over the palm toward
+    // the knuckles, the other way round a tube than the fingers.
+    readonly Quaternion opposedTurn;
+    readonly Vector3 opposedCurl;
     /// <summary>Which way across the palm frame the thumb is.</summary>
     internal readonly float ThumbSide;
     internal const int PalmLimbs = 3;
@@ -153,6 +157,11 @@ public sealed partial class ArmRig {
             flat = Vector3.Normalize(flat);
             ThumbTurn = ArmPose.Shortest(Vector3.Normalize(tip.B - at), flat);
             curlFirst[i] = Vector3.Normalize(Vector3.Cross(flat, PalmSide));
+            // Opposed, it is rolled so that its second joint bends on the same way.
+            opposedCurl = Vector3.Normalize(Vector3.Cross(PalmSide, way));
+            var first = Vector3.Normalize(second - at);
+            var curled = Vector3.Normalize(curlSecond[i] - first * Vector3.Dot(curlSecond[i], first));
+            opposedTurn = Quaternion.Normalize(Basis(PalmSide, opposedCurl) * Quaternion.Inverse(Basis(first, curled)));
         }
         FingerParts = [.. from b in Enumerable.Range(0, Carrier.Length) let finger = Array.IndexOf(FingerBones, Carrier[b])
             where finger >= 0 select (b, finger, PastMiddle(b, finger), InHand(b))];
@@ -174,9 +183,12 @@ public sealed partial class ArmRig {
     }
 
     /// <summary>In the hand's frame: how a bend turns a finger about its first joint, and what its second joint adds.</summary>
-    internal (Quaternion First, Quaternion Second) Bent(int finger, Vector2 bend) {
-        var first = Quaternion.CreateFromAxisAngle(curlFirst[finger], bend.X * Degree);
-        return (finger == Fingers - 1 ? first * ThumbTurn : first, Quaternion.CreateFromAxisAngle(curlSecond[finger], bend.Y * Degree));
+    /// <param name="opposed">The thumb bends from where it stands out of the palm, not from beside it.</param>
+    internal (Quaternion First, Quaternion Second) Bent(int finger, Vector2 bend, bool opposed = false) {
+        bool thumb = finger == Fingers - 1;
+        opposed &= thumb;
+        var first = Quaternion.CreateFromAxisAngle(opposed ? opposedCurl : curlFirst[finger], bend.X * Degree);
+        return (thumb ? first * (opposed ? opposedTurn : ThumbTurn) : first, Quaternion.CreateFromAxisAngle(curlSecond[finger], bend.Y * Degree));
     }
 
     /// <summary>Whether a finger's bone moves with its second joint.</summary>

@@ -12,7 +12,8 @@ public readonly record struct ArmSetting(float Turn, float Swing, float Raise, f
 
 /// <summary>
 /// The fingers against a flat hand, in degrees: X bends one at its first joint and Y at its second, toward the
-/// palm. Index finger first, the thumb last: flat, it lies beside the palm.
+/// palm. Index finger first, the thumb last: flat, it lies beside the palm. Round a tube it is opposed (<see cref="ArmPose.Opposed"/>):
+/// at no bend it stands straight out of the palm, and bends toward the knuckles.
 /// </summary>
 [System.Runtime.CompilerServices.InlineArray(ArmRig.Fingers)]
 public struct Grip {
@@ -27,6 +28,8 @@ public readonly partial struct ArmPose {
     public ArmSetting Setting { get; }
     public ArmAngles Angles { get; }
     public Grip Grip { get; private init; }
+    /// <summary>The thumb's bends count from straight out of the palm, as round a tube, not from beside it.</summary>
+    public bool Opposed { get; private init; }
     // Body space.
     internal readonly Vector3 ShoulderAt, ElbowAt, WristAt;
     internal readonly Quaternion Collar, Upper, Fore, Hand;
@@ -50,7 +53,7 @@ public readonly partial struct ArmPose {
     }
 
     /// <summary>The same arm with its fingers bent so.</summary>
-    internal ArmPose With(in Grip grip) => this with { Grip = grip };
+    internal ArmPose With(in Grip grip, bool opposed = false) => this with { Grip = grip, Opposed = opposed };
 
     internal static Vector3 WristOf(ArmRig rig, in ArmFrame frame, in Seat seat, in ArmSetting s, Quaternion hand) {
         var palm = rig.PalmPoint;
@@ -156,10 +159,10 @@ public readonly partial struct ArmPose {
     }
 
     /// <param name="part">0 up to the finger's second joint, 1 from there to the tip.</param>
-    internal static Sweep FingerSweep(ArmRig rig, in ArmFrame f, int finger, int part, Vector2 bend, Vector3 wrist, Quaternion hand) {
+    internal static Sweep FingerSweep(ArmRig rig, in ArmFrame f, int finger, int part, Vector2 bend, Vector3 wrist, Quaternion hand, bool opposed = false) {
         var l = rig.FingerLimbs[finger * 2 + part];
         var (knuckle, middle) = (rig.Knuckles[finger], rig.Middles[finger]);
-        var (first, second) = rig.Bent(finger, bend);
+        var (first, second) = rig.Bent(finger, bend, opposed);
         if (part == 1) l = l with { A = middle + Vector3.Transform(l.A - middle, second), B = middle + Vector3.Transform(l.B - middle, second) };
         // The knuckle goes with the hand, the rest with the finger's own size.
         var size = f.Fingers[finger];
@@ -202,7 +205,7 @@ public readonly partial struct ArmPose {
         // The fingers from their rest, turned at both joints as they were tested.
         Span<Matrix4x4> turned = stackalloc Matrix4x4[ArmRig.Fingers * 2];
         for (int f = 0; f < ArmRig.Fingers; f++) {
-            var (first, second) = rig.Bent(f, Grip[f]);
+            var (first, second) = rig.Bent(f, Grip[f], Opposed);
             var middle = (rig.Middles[f] - rig.Knuckles[f]) * (frame.Fingers[f].X / frame.Size);
             turned[f * 2] = Matrix4x4.CreateFromQuaternion(first) * Matrix4x4.CreateTranslation(rig.Knuckles[f] * along) * hand;
             turned[f * 2 + 1] = Matrix4x4.CreateTranslation(-middle) * Matrix4x4.CreateFromQuaternion(second) * Matrix4x4.CreateTranslation(middle) * turned[f * 2];

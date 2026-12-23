@@ -19,6 +19,9 @@ static partial class ArmTests
         GraspOn(check, s, "own shaft", new(0, .86f, .1f), new(0, .9f, .28f));
         GraspOn(check, s, "a shaft ahead", new(0, .95f, .36f), new(0, .95f, .16f));
         GraspOn(check, s, "own shaft, the thumb to its root", new(0, .86f, .1f), new(0, .9f, .28f), false);
+        GraspOn(check, s, "a thin shaft ahead", new(0, .95f, .36f), new(0, .95f, .16f), true, -.006f);
+        GraspOn(check, s, "a thick shaft ahead", new(0, .95f, .36f), new(0, .95f, .16f), true, .017f);
+        GraspOn(check, s, "own thick shaft, the thumb to its root", new(0, .86f, .1f), new(0, .9f, .28f), false, .008f);
         FingerIn(check, s);
         ShaftRegion(check, s);
     }
@@ -41,27 +44,27 @@ static partial class ArmTests
             $"{string.Join(",", with[n..])}");
     }
 
-    static GraspTube TubeOf(Scene s, Vector3 root, Vector3 tip)
+    static GraspTube TubeOf(Scene s, Vector3 root, Vector3 tip, float more)
     {
         var tube = new GraspTube();
-        Fill(tube, s, root, tip, default);
+        Fill(tube, s, root, tip, default, more);
         return tube;
     }
 
-    // Thicker at the root, a little wider again before the tip; moved by offset, in the body's space.
-    static void Fill(GraspTube tube, Scene s, Vector3 root, Vector3 tip, Vector3 offset)
+    // Thicker at the root, a little wider again before the tip, and all of it by more; moved by offset, in the body's space.
+    static void Fill(GraspTube tube, Scene s, Vector3 root, Vector3 tip, Vector3 offset, float more)
     {
         tube.Clear();
         for (int i = 0; i <= 8; i++)
         {
             float t = i / 8f;
-            tube.Add(Vector3.Transform(Vector3.Lerp(root, tip, t) + offset, s.World), .02f - .005f * t + .002f * MathF.Max(0, t - .75f) * 4);
+            tube.Add(Vector3.Transform(Vector3.Lerp(root, tip, t) + offset, s.World), .02f - .005f * t + .002f * MathF.Max(0, t - .75f) * 4 + more);
         }
     }
 
-    static void GraspOn(Action<string, bool, string> check, Scene s, string what, Vector3 root, Vector3 tip, bool toTip = true)
+    static void GraspOn(Action<string, bool, string> check, Scene s, string what, Vector3 root, Vector3 tip, bool toTip = true, float more = 0)
     {
-        var tube = TubeOf(s, root, tip);
+        var tube = TubeOf(s, root, tip, more);
         var grasp = new ArmGrasp(s.Rig);
         ArmState state;
         int calls = 0;
@@ -79,8 +82,8 @@ static partial class ArmTests
         float deepest = 0, furthest = 0, thumb = 0;
         for (int f = 0; f < ArmRig.Fingers; f++)
         {
-            float tipGap = tube.Gap(ArmPose.FingerSweep(s.Rig, s.Frame, f, 1, p.Grip[f], p.WristAt, p.Hand));
-            float rootGap = tube.Gap(ArmPose.FingerSweep(s.Rig, s.Frame, f, 0, p.Grip[f], p.WristAt, p.Hand));
+            float tipGap = tube.Gap(ArmPose.FingerSweep(s.Rig, s.Frame, f, 1, p.Grip[f], p.WristAt, p.Hand, p.Opposed));
+            float rootGap = tube.Gap(ArmPose.FingerSweep(s.Rig, s.Frame, f, 0, p.Grip[f], p.WristAt, p.Hand, p.Opposed));
             float least = MathF.Min(tipGap, rootGap);
             deepest = MathF.Min(deepest, least);
             if (f == ArmRig.Fingers - 1)
@@ -92,8 +95,8 @@ static partial class ArmTests
             furthest = MathF.Max(furthest, least);
         }
         // The thumb's side of the hand toward the tip or the root, as asked.
-        var way = tube.At(grasp.Along).Way;
-        var thumbRoot = ArmPose.FingerSweep(s.Rig, s.Frame, ArmRig.Fingers - 1, 0, p.Grip[ArmRig.Fingers - 1], p.WristAt, p.Hand).A;
+        var (middle, way, radius) = tube.At(grasp.Along);
+        var thumbRoot = ArmPose.FingerSweep(s.Rig, s.Frame, ArmRig.Fingers - 1, 0, p.Grip[ArmRig.Fingers - 1], p.WristAt, p.Hand, p.Opposed).A;
         var littleRoot = ArmPose.FingerSweep(s.Rig, s.Frame, ArmRig.Fingers - 2, 0, p.Grip[ArmRig.Fingers - 2], p.WristAt, p.Hand).A;
         bool thumbWay = Vector3.Dot(thumbRoot - littleRoot, way) > 0 == toTip;
         float hand = float.PositiveInfinity;
@@ -101,6 +104,27 @@ static partial class ArmTests
         check($"{s} {what}: the palm on it, the fingers round it", MathF.Abs(palm + .001f) < .0015f && touching >= 3 && deepest > -.003f && hand > -.006f && thumbWay,
             $"palm {palm * 1000:F1} mm, {touching} of 4 fingers touch, deepest {deepest * 1000:F1}, furthest {furthest * 1000:F1}, thumb {thumb * 1000:F1}, " +
             $"thumb the way asked {thumbWay}, palm limbs {hand * 1000:F1} mm, {p.Grip[0]} {p.Grip[1]} {p.Grip[4]}");
+        // The thumb round it the other way than the fingers, and on it or on them: how far round each one's end is from the palm's contact,
+        // along the finger, and which way round its first part goes.
+        var round = new float[ArmRig.Fingers];
+        var begins = new float[ArmRig.Fingers];
+        var limbs = Enumerable.Range(0, ArmRig.Fingers * 2).Select(i => ArmPose.FingerSweep(s.Rig, s.Frame, i / 2, i % 2, p.Grip[i / 2], p.WristAt, p.Hand, p.Opposed)).ToArray();
+        for (int f = 0; f < ArmRig.Fingers; f++)
+        {
+            var (one, two) = (limbs[f * 2], limbs[f * 2 + 1]);
+            begins[f] = Vector3.Dot(way, Vector3.Cross(one.A - middle, one.B - one.A));
+            var from = contact;
+            foreach (var to in new[] { one.A, one.B, two.B })
+            {
+                var (a, b) = (from - middle, to - middle);
+                round[f] += MathF.Atan2(Vector3.Dot(way, Vector3.Cross(a, b)), Vector3.Dot(a - way * Vector3.Dot(a, way), b - way * Vector3.Dot(b, way))) * 57.29578f;
+                from = to;
+            }
+        }
+        bool opposite = round[..^1].All(r => r * round[^1] < 0) && begins[..^1].All(b => b * begins[^1] < 0);
+        float onFingers = limbs[^2..].Min(t => limbs[..^2].Min(l => GraspTube.Gap(t, l)));
+        check($"{s} {what}: the thumb round it against the fingers", opposite && (radius < .02f || MathF.Abs(round[^1]) >= 45) && MathF.Min(thumb, onFingers) <= .002f && onFingers >= -.0015f,
+            $"radius {radius * 1000:F1} mm, thumb {round[^1]:F0} degrees round, fingers {string.Join(" ", round[..^1].Select(r => $"{r:F0}"))}, bends {p.Grip[^1]:F0}, gap {thumb * 1000:F1} mm, to the fingers {onFingers * 1000:F1} mm");
         float clear = Clear(s, p);
         check($"{s} {what}: the arm stays out of the body", clear >= 0, $"{clear * 1000:F1} mm");
 
@@ -174,8 +198,8 @@ static partial class ArmTests
                 off = MathF.Max(off, Vector2.Distance(follows.Grip[f], mine.Grip[f]));
                 offStaying = MathF.Max(offStaying, Vector2.Distance(stays.Grip[f], mine.Grip[f]));
                 // On the mesh's own fingers, as the other screen draws them.
-                float gap = MathF.Min(tube.Gap(ArmPose.FingerSweep(s.Rig, s.Frame, f, 0, follows.Grip[f], follows.WristAt, follows.Hand)),
-                    tube.Gap(ArmPose.FingerSweep(s.Rig, s.Frame, f, 1, follows.Grip[f], follows.WristAt, follows.Hand)));
+                float gap = MathF.Min(tube.Gap(ArmPose.FingerSweep(s.Rig, s.Frame, f, 0, follows.Grip[f], follows.WristAt, follows.Hand, follows.Opposed)),
+                    tube.Gap(ArmPose.FingerSweep(s.Rig, s.Frame, f, 1, follows.Grip[f], follows.WristAt, follows.Hand, follows.Opposed)));
                 deep = MathF.Min(deep, gap);
                 if (f < ArmRig.Fingers - 1) far = MathF.Max(far, gap);
             }
@@ -192,7 +216,7 @@ static partial class ArmTests
             for (int i = 1; i <= 240; i++)
             {
                 float t = i / 60f;
-                Fill(tube, s, root, tip, new Vector3(.002f * MathF.Sin(t * MathF.Tau), .002f * MathF.Sin(t * MathF.Tau * 1.3f), .001f * MathF.Sin(t * MathF.Tau * .7f)));
+                Fill(tube, s, root, tip, new Vector3(.002f * MathF.Sin(t * MathF.Tau), .002f * MathF.Sin(t * MathF.Tau * 1.3f), .001f * MathF.Sin(t * MathF.Tau * .7f)), more);
                 var now = grasp.Tube(s.Frame, tube, at, toTip, s.Points, s.Own, default, 1 / 60f);
                 if (now != ArmState.Held)
                 {
@@ -203,7 +227,7 @@ static partial class ArmTests
                 if (i > 30) wrists = MathF.Max(wrists, Vector3.Distance(w, last));
                 last = w;
             }
-            Fill(tube, s, root, tip, default);
+            Fill(tube, s, root, tip, default, more);
             check($"{s} {what}: held at {at} while the tube sways 2 mm", gone == 0 && wrists < .01f,
                 $"not held {gone} of 240, at {grasp.Along:F2}, the wrist moved {wrists * 1000:F1} mm a frame at most");
             if (gone > 0) return;

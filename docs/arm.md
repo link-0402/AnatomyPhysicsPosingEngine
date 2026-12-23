@@ -259,8 +259,10 @@ if (grasp.State == ArmState.Held) grasp.Pose.Write(rig, frame, model, modelToWor
 ```
 
 - The hand follows from a few numbers exactly. Round a tube the palm lies on it across the fingers' roots, pressed in
-  1 mm, and each finger and the thumb close until they first touch the tube, measured on the tube itself, walked in 6 degree
-  steps so that none passes through it: none more than 1 mm in. Far round the tube the thumb may stay off it.
+  1 mm, and each finger closes until it first touches the tube, measured on the tube itself, walked in 6 degree
+  steps so that none passes through it: none more than 1 mm in. The thumb is opposed there (`ArmPose.Opposed`): it leaves the
+  palm, closes the other way round than the fingers, and stops on the tube or, round a thin one, on the fingers. In the palm
+  hold and with fingers in an opening it lies flat, beside the palm.
   In an opening the inserted fingers' tips are at the depth along the way in, to a hundredth of a millimetre.
 - Only the arm and the rest of the hand are searched: the way round the tube or about the way in (every 15 degrees), the
   knuckles of inserted fingers (0 to 90), and the arm's swing and collarbone, the most comfortable first.

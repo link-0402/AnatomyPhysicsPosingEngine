@@ -1267,7 +1267,7 @@ static partial class ArmTests
             yield return (p.ForeSweep(Rig, frame), ArmSolver.ForePress + give);
             yield return (p.WristSweep(Rig, frame), ArmSolver.WristPress + give);
             for (int i = 0; i < ArmRig.PalmLimbs; i++) yield return (ArmPose.PalmSweep(Rig, frame, i, p.WristAt, p.Hand), ArmSolver.HandPress);
-            for (int i = 0; i < ArmRig.Fingers * 2; i++) yield return (ArmPose.FingerSweep(Rig, frame, i / 2, i % 2, p.Grip[i / 2], p.WristAt, p.Hand), ArmSolver.HandPress);
+            for (int i = 0; i < ArmRig.Fingers * 2; i++) yield return (ArmPose.FingerSweep(Rig, frame, i / 2, i % 2, p.Grip[i / 2], p.WristAt, p.Hand, p.Opposed), ArmSolver.HandPress);
         }
 
         public override string ToString() => Rig.Left ? "left arm" : "right arm";

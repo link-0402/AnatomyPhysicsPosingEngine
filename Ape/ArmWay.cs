@@ -231,7 +231,7 @@ public sealed class ArmWay {
             4 => (p.UpperSweep(rig, frame), ArmSolver.UpperPress + ArmSolver.Soft),
             5 => (p.WristSweep(rig, frame), ArmSolver.WristPress + ArmSolver.Soft),
             6 => (ArmPose.PalmSweep(rig, frame, 1, p.WristAt, p.Hand), ArmSolver.HandPress),
-            _ => (ArmPose.FingerSweep(rig, frame, 4, 1, p.Grip[4], p.WristAt, p.Hand), ArmSolver.HandPress)
+            _ => (ArmPose.FingerSweep(rig, frame, 4, 1, p.Grip[4], p.WristAt, p.Hand, p.Opposed), ArmSolver.HandPress)
         };
         var c = body.Query(sweep, own, .1f);
         float room = c.Gap - c.Error + press;
@@ -249,7 +249,7 @@ public sealed class ArmWay {
         float leave = 6.75f * t * (1 - t) * (1 - t), land = 6.75f * t * t * (1 - t);
         var wrist = new Vector3(rig.Out * sin * at.X, at.Y, cos * at.X) +
             (new Vector3(rig.Out * MathF.Sin(a.Z), 0, MathF.Cos(a.Z)) * leave - Vector3.Transform(rig.PalmSide, to.Hand) * land) * Off + new Vector3(move.X, move.Y, move.Z);
-        return ArmPose.Between(rig, frame, from, to, wrist, move.W, round, turn, ref elbow, ref hand).With(Fingers(to.Grip, Smooth((t - .7f) / .3f)));
+        return ArmPose.Between(rig, frame, from, to, wrist, move.W, round, turn, ref elbow, ref hand).With(Fingers(to.Grip, Smooth((t - .7f) / .3f)), to.Opposed);
     }
 
     // Distance from the trunk's middle, height, and the turn from the front to the arm's own side. An arm goes from its own back to the
