@@ -17,6 +17,7 @@ public sealed record BodyRing(float Along, BodySpot Middle, float Radius, int Po
 /// A part along a row of bones: a shaft, a tail, an ear. Bones are indices into the body's, root first. Rings run from root to
 /// tip, without those where the skin isn't closed, as where the part leaves the body. Length: from the first bone to the tip
 /// along the middles. Radius: the usual one (the median by length). On is Cloth if a mesh labelled cloth makes up its end.
+/// Tip: the furthest skin - a shaft's on its middle there, where its slit is, which the skin may not reach by a few mm.
 /// </summary>
 public sealed record BodyTube(int[] Bones, BodyRing[] Rings, BodySpot Tip, float Length, float Radius, Ground On) {
     /// <summary>How far the tip is along the bones' line, at rest: a ring's Along times this is its distance from the first bone.</summary>
@@ -468,8 +469,16 @@ public sealed class BodyParts {
 
         // Of the corners at the very end the one that faces ahead the most.
         var last = line.At(end).Way;
-        var tipmost = Held(kept).Where(c => line.Near(c.At).Along >= end - .001f).MaxBy(c => Vector3.Dot(BodySpot.Facing(body, c.Face.A, c.Face.B, c.Face.C, c.Bary), last));
+        var atEnd = Held(kept).Where(c => line.Near(c.At).Along >= end - .001f).ToList();
+        var tipmost = atEnd.MaxBy(c => Vector3.Dot(BodySpot.Facing(body, c.Face.A, c.Face.B, c.Face.C, c.Bary), last));
         var tipSpot = BodySpot.On(body, tipmost.Face.Triangle, tipmost.Bary);
+        // A shaft's is on its middle, as its last ring has that, as far along as its skin goes, and goes with the skin at the very
+        // end. The furthest corner is beside it: a glans has a lobe each side of its slit, 7 mm off the middle on one body.
+        if (rooted) {
+            var carried = new SortedDictionary<int, float>();
+            foreach (var c in atEnd) Carry(body, carried, c.Face, c.Bary, 1f / atEnd.Count);
+            tipSpot = BodySpot.In(body, tipSpot.Area, tipSpot.Side, tipSpot.Cover, rings[^1].Ring.Middle.Rest + line.At(end).At - line.At(rings[^1].Along).At, last, carried);
+        }
         var middles = rings.Select(r => r.Ring.Middle.Rest).Append(tipSpot.Rest).ToArray();
         float run = rings[0].Along + middles.Zip(middles.Skip(1), Vector3.Distance).Sum();
         float usual = Share(source.Scratch, rings.Select((r, i) => (r.Ring.Radius, (i + 1 < rings.Count ? rings[i + 1].Along : end) - (i > 0 ? rings[i - 1].Along : 0))), .5f);

@@ -27,7 +27,7 @@ static class PartsCases
     {
         float bones = tube.Bones.Zip(tube.Bones.Skip(1), (a, b) => Vector3.Distance(body.Bones[a].Reference.Translation, body.Bones[b].Reference.Translation)).Sum();
         string root = tube.Root is { } r ? $"r{r.Radius * 1000:F1} {P(r.Middle.Rest)}, {r.Along * tube.Run * 1000:F1} along, the first ring r{tube.Rings[0].Radius * 1000:F1} {P(tube.Rings[0].Middle.Rest)} {(tube.Rings[0].Along - r.Along) * tube.Run * 1000:F1} further" : "-";
-        return $"\n    shaft: run {tube.Run * 1000:F1}, bones {bones * 1000:F1}, past them {tube.Run / bones - 1:F3}, root {root}";
+        return $"\n    shaft: run {tube.Run * 1000:F1}, bones {bones * 1000:F1}, past them {tube.Run / bones - 1:F3}, root {root}, the last rings {string.Join(" ", tube.Rings[^Math.Min(3, tube.Rings.Length)..].Select(r => P(r.Middle.Rest)))}";
     }
     /// <summary>The lips' middle against the middle of the bones at the middle of both lips.</summary>
     static string Joints(CharacterBody body, BodyLips lips)
