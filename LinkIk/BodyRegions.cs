@@ -1,25 +1,27 @@
 namespace LinkIk;
 
 public sealed partial class BodyData {
-    /// <summary>The regions <see cref="ArmRegions"/> gives, for a query to leave an arm out.</summary>
-    public const int Trunk = 0, LeftArm = 1, RightArm = 2;
+    /// <summary>The regions <see cref="ArmRegions"/> gives, for a query to leave an arm out, or the shaft.</summary>
+    public const int Trunk = 0, LeftArm = 1, RightArm = 2, Shaft = 3;
 
     /// <summary>
     /// Each arm as a region of its own: the upper arm, every bone below it, and the shoulder, elbow and wrist
-    /// helpers of that side. The collarbones stay with the trunk.
+    /// helpers of that side. The collarbones stay with the trunk. With <paramref name="shaft"/> the shaft's bones
+    /// (iv_ochinko_*, iv_funyachin_phy_*) too, for a hand round it (<see cref="ArmGrasp"/>) to leave out.
     /// </summary>
-    public static int[] ArmRegions(ReadOnlySpan<Bone> bones) {
+    public static int[] ArmRegions(ReadOnlySpan<Bone> bones, bool shaft = false) {
         var regions = new int[bones.Length];
         for (int b = 0; b < bones.Length; b++) {
-            regions[b] = Named(bones[b].Name);
+            regions[b] = Named(bones[b].Name, shaft);
             for (int a = bones[b].Parent, depth = 0; a >= 0 && regions[b] == Trunk && depth < bones.Length; a = bones[a].Parent, depth++)
-                if (bones[a].Name is "j_ude_a_l" or "j_ude_a_r") regions[b] = Named(bones[a].Name);
+                if (Named(bones[a].Name, shaft) is var by && (by == Shaft || bones[a].Name is "j_ude_a_l" or "j_ude_a_r")) regions[b] = by;
         }
         return regions;
 
-        static int Named(string bone) => bone switch {
+        static int Named(string bone, bool shaft) => bone switch {
             "j_ude_a_l" or "n_hkata_l" or "n_hhiji_l" or "n_hte_l" => LeftArm,
             "j_ude_a_r" or "n_hkata_r" or "n_hhiji_r" or "n_hte_r" => RightArm,
+            _ when shaft && (bone.StartsWith("iv_ochinko_", StringComparison.Ordinal) || bone.StartsWith("iv_funyachin_phy_", StringComparison.Ordinal)) => Shaft,
             _ => Trunk,
         };
     }

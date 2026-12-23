@@ -183,8 +183,8 @@ public sealed record HandContactResult(bool Snapped, bool Full, bool OutOfReach,
 /// <item>Out of reach, the full solve slides the spot along the surface toward the shoulder up to <see cref="MaxSlides"/> times while its budget
 /// lasts; failing that the hand stays where the plain drag left it, bit for bit, unless a part of it is inside a body.</item>
 /// <item>Drawn hand: the surface is the drawn bodies, the solve's pose the bones as built. <see cref="Surface"/> carries a body gaze's turn of
-/// the chest (<see cref="Gazed"/>), and <see cref="Offset"/> the drawn palm's offset from the built one in the forearm's frame (Customize+ scale,
-/// <see cref="DrawnOffset"/>); every query of the hand's points adds it.</item>
+/// the chest (<see cref="Gazed"/>), and <see cref="Draw"/> says where else the hand is drawn (Customize+): how far off its bones follows the pose
+/// (<see cref="Shift"/>), and every query of the hand's points adds it. The palm is as large as it is drawn, the fingers as their bones are built.</item>
 /// <item>Placed (Place on body): with <see cref="Placed"/> set the spot is that one, wherever the plain drag left the hand, and it never slides.</item>
 /// <item>Fingers (full solve): each finger's free joints curl together about their bend axes in steps then by halving, until its last joint or
 /// fingertip touches (closest-point depth of a <see cref="FingerRadius"/> ball, <see cref="FingerTolerance"/>), lifting instead when they start inside;
@@ -248,9 +248,6 @@ public sealed class HandContactDrag
     /// </summary>
     public double FullBudget { get; set; } = 8;
 
-    /// <summary>A drawn palm's offset from the built one past this is taken for a bad read and left out, model units.</summary>
-    public const float MaxOffset = .05f;
-
     /// <summary>The most the palm is lifted off its gap to bring a finger out, world metres.</summary>
     public const float MaxPalmLift = .02f;
 
@@ -295,7 +292,7 @@ public sealed class HandContactDrag
     public static HandContactDrag? For(PoseRig skeleton, string hand, IContactArm drag, IContactArm? limb = null, Func<int, bool>? locked = null) =>
         PalmRig.For(skeleton, hand) is { } palm ? new HandContactDrag(skeleton, palm, drag, limb, locked) : null;
 
-    public PalmRig Palm { get; }
+    public PalmRig Palm { get; private set; }
 
     /// <summary>The bodies near the hand, once their build is ready; nothing settles before.</summary>
     public ContactSurface? Surface { get; set; }
@@ -305,8 +302,20 @@ public sealed class HandContactDrag
     /// <summary>The posed actor's object index: a spot on its own body keeps a whole arm from leaning the back. -1 for none.</summary>
     public int OwnActor { get; set; } = -1;
 
-    /// <summary>The drawn palm centre's offset from the built one, in the forearm's frame, model units (<see cref="DrawnOffset"/>); zero for none.</summary>
-    public Vector3 Offset { get; set; }
+    // Where the bones are drawn, null when that is where they are built, and the way back out of a gaze's turn of the chest.
+    private DrawnPose? drawn;
+    private Matrix4x4 ungazed = Matrix4x4.Identity;
+
+    /// <summary>
+    /// Says where the bones are drawn (<paramref name="where"/>), once, before the first solve. <paramref name="gaze"/> is the gaze's turn of the chest in
+    /// it (<see cref="Gazed"/>), which <see cref="Surface"/> already carries; null without one.
+    /// </summary>
+    public void Draw(DrawnPose where, Matrix4x4? gaze = null)
+    {
+        (drawn, ungazed) = (where, gaze is { } turn && Matrix4x4.Invert(turn, out var back) ? back : Matrix4x4.Identity);
+        var size = where.Size(Palm.Hand);
+        Palm = Palm with { Centre = size * Palm.Centre, Samples = [.. Palm.Samples.Select(sample => size * sample)] };
+    }
 
     /// <summary>
     /// A spot picked on a body (Place on body), in the world as the surface has it: the palm settles there whatever lies near the plain drag's
@@ -317,9 +326,18 @@ public sealed class HandContactDrag
     /// <summary>The last solve's result; null before the first, and when there was no surface.</summary>
     public HandContactResult? Last { get; private set; }
 
-    /// <summary>Where the drawn hand lies from the built one in <paramref name="pose"/>: <see cref="Offset"/> turned with its forearm (model space).</summary>
-    public Vector3 Shift(ReadOnlySpan<MotionTransform> pose) =>
-        Offset == Vector3.Zero ? Vector3.Zero : Vector3.Transform(Offset, Quaternion.Normalize(pose[Palm.Forearm].Rotation));
+    /// <summary>
+    /// How far the palm of <paramref name="pose"/> is drawn from where its bones have it (model space, a gaze's turn aside); <paramref name="turned"/> is
+    /// the hand's turn when the pose hasn't got it yet.
+    /// </summary>
+    public Vector3 Shift(ReadOnlySpan<MotionTransform> pose, Quaternion? turned = null)
+    {
+        if (drawn == null)
+            return Vector3.Zero;
+        var model = pose.ToArray();
+        model[Palm.Hand] = model[Palm.Hand] with { Rotation = turned ?? model[Palm.Hand].Rotation };
+        return Vector3.Transform(Palm.CentreOf(drawn.At(model, Palm.Hand)), ungazed) - Palm.CentreOf(model[Palm.Hand]);
+    }
 
     /// <summary>
     /// A body gaze's turn of the chest as a matrix (row vectors, model space): from the chest as built (<paramref name="built"/>) to as shown
@@ -327,21 +345,6 @@ public sealed class HandContactDrag
     /// </summary>
     public static Matrix4x4 Gazed(MotionTransform built, MotionTransform shown) =>
         Matrix4x4.Invert(SkinMath.Matrix(built), out var back) ? back * SkinMath.Matrix(shown) : Matrix4x4.Identity;
-
-    /// <summary>
-    /// The drawn palm centre's offset from the built one, in the built forearm's frame (model units): <paramref name="drawn"/> the pose as drawn
-    /// (Customize+ scale and the gaze in it), taken back through <paramref name="gaze"/> (<see cref="Gazed"/>), against <paramref name="built"/>.
-    /// Zero when the poses don't hold the hand or the offset is past <see cref="MaxOffset"/>.
-    /// </summary>
-    public static Vector3 DrawnOffset(PalmRig palm, ReadOnlySpan<MotionTransform> drawn, ReadOnlySpan<MotionTransform> built, Matrix4x4 gaze)
-    {
-        if (drawn.Length <= palm.Hand || built.Length <= palm.Hand || !Matrix4x4.Invert(gaze, out var back))
-            return Vector3.Zero;
-        var offset = Vector3.Transform(palm.CentreOf(drawn[palm.Hand]), back) - palm.CentreOf(built[palm.Hand]);
-        if (!(offset.Length() <= MaxOffset))
-            return Vector3.Zero;
-        return Vector3.Transform(offset, Quaternion.Inverse(Quaternion.Normalize(built[palm.Forearm].Rotation)));
-    }
 
     /// <summary>
     /// <paramref name="plain"/>, the drag's own solve of <paramref name="aim"/> on <paramref name="pose"/> (model space, the gesture's start) with
@@ -1297,7 +1300,7 @@ public sealed class HandContactDrag
         /// </summary>
         private Candidate Evaluate(IContactArm solver, Quaternion rotation, Vector3 centre, float turn, float tilt, ArmStage cap)
         {
-            var aim = centre - Vector3.Transform(Palm.Centre, rotation) - owner.Shift(plain);
+            var aim = centre - Vector3.Transform(Palm.Centre, rotation) - owner.Shift(plain, rotation);
             solver.ArmCap = cap;
             var target = solver.MoveTo(pose, aim, bend);
             lastSolved = (solver, aim);
@@ -1318,7 +1321,7 @@ public sealed class HandContactDrag
             foreach (var point in along)
                 arm = MathF.Max(arm, surface.Depth(0, point, armRadius, target));
             // The palm's points lying deeper than the gap allows (5 mm of slack), where the hand is drawn; hair aside, whose inside no point is surely in.
-            var (floor, reach, palm, middle) = (gap - surface.Model(.005f), surface.Model(.05f), 0f, wrist + Vector3.Transform(Palm.Centre, rotation) + owner.Shift(target));
+            var (floor, reach, palm, middle) = (gap - surface.Model(.005f), surface.Model(.05f), 0f, wrist + Vector3.Transform(Palm.Centre, rotation) + owner.Shift(target, rotation));
             for (var i = 0; i < (full ? Palm.Samples.Length : 3); i++)
                 palm = MathF.Max(palm, floor - surface.Signed(middle + Vector3.Transform(Palm.Samples[i] - Palm.Centre, turned), reach, out _, noHair: true));
             var scale = surface.Scale;
@@ -1347,7 +1350,7 @@ public sealed class HandContactDrag
                 var local = Quaternion.Normalize(Quaternion.Inverse(parent) * rotation);
                 var kept = owner.Kept(hand, local, Start);
                 var turned = kept == local ? rotation : Quaternion.Normalize(parent * kept);
-                var wanted = best.Centre - Vector3.Transform(Palm.Centre, turned) - owner.Shift(target);
+                var wanted = best.Centre - Vector3.Transform(Palm.Centre, turned) - owner.Shift(target, turned);
                 if (kept == local && Vector3.DistanceSquared(wanted, aim) < 1e-10f || Vector3.Distance(target[hand].Position, aim) > surface.Model(5 * ReachTolerance))
                     break;
                 (rotation, aim) = (turned, wanted);

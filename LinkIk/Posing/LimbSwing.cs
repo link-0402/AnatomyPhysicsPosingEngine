@@ -5,8 +5,12 @@ namespace LinkIk.Posing;
 /// <summary>Which limb a pin's chain bends: an arm (a hand's) or a leg (a foot's).</summary>
 public enum LimbKind : byte { Arm, Leg }
 
-/// <summary>What a limb solve needs besides its chain. Frame is the bone the limb is measured against (-1: none, no turn).</summary>
-public readonly record struct LimbRest(Vector3 Normal, LimbKind Kind, bool Right, int Frame, Quaternion FrameRest, Quaternion? FixedTurn = null)
+/// <summary>
+/// What a limb solve needs besides its chain. Frame is the bone the limb is measured against (-1: none, no turn). Drag: the limb is dragged from
+/// the pose it is solved on, so its knee or elbow goes on from where that pose has it, a backward one too; without it (a pin over a moving clip) a
+/// backward one is bent forward at once.
+/// </summary>
+public readonly record struct LimbRest(Vector3 Normal, LimbKind Kind, bool Right, int Frame, Quaternion FrameRest, Quaternion? FixedTurn = null, bool Drag = false)
 {
     public static readonly LimbRest None = new(Vector3.Zero, LimbKind.Arm, false, -1, Quaternion.Identity);
 

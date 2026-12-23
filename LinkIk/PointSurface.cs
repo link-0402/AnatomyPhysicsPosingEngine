@@ -23,6 +23,8 @@ public sealed class PointSurface : IBodyClearance {
     /// <summary>The step along an axis that touches or enters the body, and the most steps.</summary>
     const float Step = .01f;
     const int MostSteps = 48;
+    /// <summary>Guard balls to a box. They lie patch by patch, so those of a box are mostly near each other.</summary>
+    const int Boxed = 16;
 
     struct Sample {
         public Vector3 At;
@@ -45,6 +47,7 @@ public sealed class PointSurface : IBodyClearance {
     readonly int[] start = new int[Buckets + 1];
     readonly Vector4[] guards;
     readonly int[] guardPatch;
+    readonly (Vector4 Low, Vector4 High)[] boxes; // round every so many guard balls
     readonly float allowance, cover;
     Part[] masked = [];
     int maskedCount, guardCount, revision;
@@ -90,6 +93,7 @@ public sealed class PointSurface : IBodyClearance {
         samples = new Sample[points];
         guards = new Vector4[balls];
         guardPatch = new int[balls];
+        boxes = new (Vector4, Vector4)[(balls + Boxed - 1) / Boxed];
         Rebind();
     }
 
@@ -131,6 +135,16 @@ public sealed class PointSurface : IBodyClearance {
                 PoseSamples(layout.Samples, layout.Depth, p.Sample, p.SampleEnd, patch, actor.Sample, ref count);
                 PoseGuards(layout, p.Guard, p.GuardEnd, patch);
             }
+        }
+        for (int b = 0; b * Boxed < guardCount; b++) {
+            Vector4 low = new(float.PositiveInfinity), high = new(float.NegativeInfinity);
+            foreach (var g in guards.AsSpan(b * Boxed, Math.Min(Boxed, guardCount - b * Boxed))) {
+                // A hair more for rounding.
+                var r = new Vector4(g.W + 1e-5f);
+                low = Vector4.Min(low, g - r);
+                high = Vector4.Max(high, g + r);
+            }
+            boxes[b] = (low with { W = 0 }, high with { W = 0 });
         }
         // Counting sort by bucket, so a cell's samples lie together.
         int total = 0;
@@ -489,13 +503,18 @@ public sealed class PointSurface : IBodyClearance {
         float best = 0;
         patch = -1;
         var at = new Vector4(p, 0);
-        for (int i = 0; i < guardCount; i++) {
-            var g = guards[i];
-            var w = at - g;
-            float squared = Vector4.Dot(w, w) - w.W * w.W, room = g.W - best;
-            if (!(room > 0) || !(squared < room * room)) continue;
-            if (!exclude.IsEmpty && exclude.Contains(patches[guardPatch[i]].Part)) continue;
-            (best, patch) = (g.W - MathF.Sqrt(squared), guardPatch[i]);
+        for (int b = 0; b * Boxed < guardCount; b++) {
+            ref readonly var box = ref boxes[b];
+            if (!Vector128.LessThanOrEqualAll(box.Low.AsVector128(), at.AsVector128()) ||
+                !Vector128.LessThanOrEqualAll(at.AsVector128(), box.High.AsVector128())) continue;
+            for (int i = b * Boxed, end = Math.Min(i + Boxed, guardCount); i < end; i++) {
+                var g = guards[i];
+                var w = at - g;
+                float squared = Vector4.Dot(w, w) - w.W * w.W, room = g.W - best;
+                if (!(room > 0) || !(squared < room * room)) continue;
+                if (!exclude.IsEmpty && exclude.Contains(patches[guardPatch[i]].Part)) continue;
+                (best, patch) = (g.W - MathF.Sqrt(squared), guardPatch[i]);
+            }
         }
         return best;
     }

@@ -58,6 +58,7 @@ public sealed class ReachWay
 /// least squares over the hand's miss and the depth left.</item>
 /// <item>The upper arm's range is held inside every try and what that costs the hand counts, so no answer has to be clamped afterwards.</item>
 /// </list>
+/// The arm is turned on its bones as built, the hand kept where they have it, and looked at where it is drawn (<see cref="IArmObstacle.Drawn"/>).
 /// (It replaced a free solve of the upper arm's turn and the elbow's bend. That had no single best answer: it gave another one every 0.05 mm of the aim,
 /// up to 133° apart; docs/posing.md.)
 /// </summary>
@@ -89,10 +90,15 @@ internal sealed class ArmOut
 
     private readonly IArmObstacle body;
     private readonly MotionTransform[] model;
+    // Where the bones are drawn when the body is measured so: the pose with the arm as it is tried, and that as drawn.
+    private readonly DrawnPose? drawn;
+    private readonly MotionTransform[] posed, seen;
+    private readonly int[] bones;
     // The points along the arm the body is tested at: on the upper arm or the forearm, and the share along; how deep each may lie in each part.
     private readonly (bool Upper, float T)[] samples;
     private readonly float[] allowed, deep;
-    private readonly float radius, clear, free;
+    private readonly float[] radii;
+    private readonly float clear, free;
     private readonly Vector3 aim, root, hand, line, axis, upper, lower, hinge;
     private readonly float bent, least, widest;
     private readonly Quaternion above, turn, rest;
@@ -101,13 +107,15 @@ internal sealed class ArmOut
 
     /// <param name="local">The pose to bring out, with its model space <paramref name="model"/>; the hand not on the shoulder. Neither is changed.</param>
     /// <param name="start">The upper arm's local turn where the drag began: its range takes that in, and where it stands now.</param>
-    /// <param name="radius">How thick the arm is.</param>
+    /// <param name="radii">How thick the arm is at each of the points.</param>
     /// <param name="clear">How far from the aim, which may lie on the body, the body counts wholly.</param>
     /// <param name="free">How much deeper than <paramref name="allowed"/> costs nothing.</param>
     public ArmOut(PoseRig skeleton, ArmChain arm, MotionTransform[] local, MotionTransform[] model, Quaternion start, IArmObstacle body,
-        (int From, int To, float T)[] samples, float[] allowed, float radius, float clear, float free, Vector3 aim)
+        (int From, int To, float T)[] samples, float[] allowed, float[] radii, float clear, float free, Vector3 aim)
     {
-        (this.body, this.model, this.allowed, this.radius, this.clear, this.free, this.aim) = (body, model, allowed, radius, clear, free, aim);
+        (this.body, this.model, this.allowed, this.radii, this.clear, this.free, this.aim) = (body, model, allowed, radii, clear, free, aim);
+        (drawn, bones) = (body.Drawn, [arm.Upper, arm.Forearm, arm.Hand]);
+        (posed, seen) = drawn != null ? ((MotionTransform[])model.Clone(), drawn.Of(model)) : (model, model);
         this.samples = [.. samples.Select(s => (s.From == arm.Upper, s.T))];
         deep = new float[allowed.Length];
         (root, hand) = (model[arm.Upper].Position, model[arm.Hand].Position);
@@ -147,24 +155,38 @@ internal sealed class ArmOut
         return (by, fold, root + Vector3.Transform(upper, by), root + Vector3.Transform(whole, by));
     }
 
+    /// <summary>Where the body meets an arm: its joints, and the aim as far off as the hand is, as drawn, <see cref="seen"/> then having it so.</summary>
+    private (Vector3 Root, Vector3 Elbow, Vector3 Hand, Vector3 Aim) See(in (Quaternion Turn, Quaternion Fold, Vector3 Elbow, Vector3 Hand) arm)
+    {
+        if (drawn == null)
+            return (root, arm.Elbow, arm.Hand, aim);
+        var fold = Quaternion.Normalize(arm.Turn * arm.Fold);
+        posed[bones[0]] = model[bones[0]] with { Rotation = Quaternion.Normalize(arm.Turn * turn) };
+        posed[bones[1]] = model[bones[1]] with { Position = arm.Elbow, Rotation = Quaternion.Normalize(fold * Quaternion.Normalize(model[bones[1]].Rotation)) };
+        posed[bones[2]] = model[bones[2]] with { Position = arm.Hand, Rotation = Quaternion.Normalize(fold * Quaternion.Normalize(model[bones[2]].Rotation)) };
+        drawn.Refresh(posed, seen, bones);
+        var end = seen[bones[2]].Position;
+        return (seen[bones[0]].Position, seen[bones[1]].Position, end, aim + (end - arm.Hand));
+    }
+
     /// <summary>How much deeper than it may each point of an arm lies in each part, past <paramref name="free"/>, into <see cref="deep"/>; the worst.</summary>
-    private float Deep(Vector3 elbow, Vector3 end, float free)
+    private float Deep(in (Vector3 Root, Vector3 Elbow, Vector3 Hand, Vector3 Aim) at, float free)
     {
         var worst = 0f;
         for (var s = 0; s < samples.Length; s++)
-            worst = MathF.Max(worst, Deep(s, elbow, end, free));
+            worst = MathF.Max(worst, Deep(s, at, free));
         return worst;
     }
 
     /// <summary>The same for one of the points.</summary>
-    private float Deep(int sample, Vector3 elbow, Vector3 end, float free)
+    private float Deep(int sample, in (Vector3 Root, Vector3 Elbow, Vector3 Hand, Vector3 Aim) at, float free)
     {
         var (upper, t) = samples[sample];
-        var point = upper ? Vector3.Lerp(root, elbow, t) : Vector3.Lerp(elbow, end, t);
-        var fade = MotionMath.SmoothStep(Math.Clamp(Vector3.Distance(point, aim) / clear, 0, 1));
+        var point = upper ? Vector3.Lerp(at.Root, at.Elbow, t) : Vector3.Lerp(at.Elbow, at.Hand, t);
+        var fade = MotionMath.SmoothStep(Math.Clamp(Vector3.Distance(point, at.Aim) / clear, 0, 1));
         var worst = 0f;
         for (int p = 0, k = sample * body.Parts; p < body.Parts; p++, k++)
-            worst = MathF.Max(worst, deep[k] = fade > 0 ? MathF.Max(0, fade * (body.Depth(p, point, radius, model) - allowed[k]) - free) : 0);
+            worst = MathF.Max(worst, deep[k] = fade > 0 ? MathF.Max(0, fade * (body.Depth(p, point, radii[sample], seen) - allowed[k]) - free) : 0);
         return worst;
     }
 
@@ -174,13 +196,13 @@ internal sealed class ArmOut
     /// </summary>
     private float Cost(float swing, float least = float.PositiveInfinity)
     {
-        var (_, _, elbow, end) = Arm(swing, default, 0);
-        var cost = swing * swing * SwingWeight * SwingWeight + Vector3.DistanceSquared(end, hand) / (BodyWeight * BodyWeight);
+        var arm = Arm(swing, default, 0);
+        var (at, cost) = (See(arm), swing * swing * SwingWeight * SwingWeight + Vector3.DistanceSquared(arm.Hand, hand) / (BodyWeight * BodyWeight));
         // The elbow first, which mostly tells.
         for (var n = 1; n <= samples.Length && cost <= least; n++)
         {
             var s = n % samples.Length;
-            Deep(s, elbow, end, free);
+            Deep(s, at, free);
             foreach (var depth in deep.AsSpan(s * body.Parts, body.Parts))
                 cost += depth * depth;
         }
@@ -216,10 +238,10 @@ internal sealed class ArmOut
     /// <summary><see cref="Cost"/> as residuals of the swing in <paramref name="x"/>.</summary>
     private double Residuals(double[] x, double[] r)
     {
-        var (_, _, elbow, end) = Arm((float)x[0], default, 0);
-        var miss = (end - hand) / BodyWeight;
+        var arm = Arm((float)x[0], default, 0);
+        var miss = (arm.Hand - hand) / BodyWeight;
         (r[0], r[1], r[2], r[3]) = (SwingWeight * x[0], miss.X, miss.Y, miss.Z);
-        Deep(elbow, end, free);
+        Deep(See(arm), free);
         var cost = 0d;
         for (var k = 0; k < r.Length; k++)
             cost += (k < 4 ? r[k] : r[k] = deep[k - 4]) * r[k];
@@ -260,7 +282,7 @@ internal sealed class ArmOut
         var swing = Swing(stay?.Swing, minimise);
         var (lean, bend) = (Vector3.Zero, 0f);
         var found = Arm(swing, lean, bend);
-        if (Deep(found.Elbow, found.Hand, free) is var worst && worst > Left)
+        if (Deep(See(found), free) is var worst && worst > Left)
         {
             // The lean about two axes square to the line, the bend and the swing.
             var side = Vector3.Normalize(Vector3.Cross(axis, MathF.Abs(axis.X) < .7f ? Vector3.UnitX : Vector3.UnitY));
@@ -269,10 +291,10 @@ internal sealed class ArmOut
             var rows = 5 + deep.Length;
             double Give(double[] x, double[] r)
             {
-                var (_, _, elbow, end) = Arm((float)x[3], side * (float)x[0] + other * (float)x[1], (float)x[2]);
-                var miss = end - hand;
+                var arm = Arm((float)x[3], side * (float)x[0] + other * (float)x[1], (float)x[2]);
+                var miss = arm.Hand - hand;
                 (r[0], r[1], r[2], r[3], r[4]) = (miss.X, miss.Y, miss.Z, BendWeight * x[2], MoveWeight * (x[3] - swing));
-                Deep(elbow, end, free + Left);
+                Deep(See(arm), free + Left);
                 for (var k = 0; k < deep.Length; k++)
                     r[5 + k] = BodyWeight * deep[k];
                 var cost = 0d;

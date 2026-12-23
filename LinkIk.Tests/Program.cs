@@ -79,6 +79,12 @@ if (args.Contains("contacttests")) {
     return failed;
 }
 
+if (args.Contains("grasptests")) {
+    ArmTests.RunGrasp(Check);
+    Console.WriteLine(failed == 0 ? "all passed" : $"{failed} failed");
+    return failed;
+}
+
 if (args.Contains("armtests")) {
     ArmTests.Run(Check);
     Console.WriteLine(failed == 0 ? "all passed" : $"{failed} failed");
@@ -149,6 +155,9 @@ if (args.Length >= 2 && args[0] == "palms")
 // "limbs <folder> [name]" checks sides, foot and hip drags and palms on a face against the exact winding number.
 if (args.Length >= 2 && args[0] == "limbs")
     return LimbBench.Table(args[1], args.Length > 2 ? args[2] : "") ? 0 : 1;
+// "drawn <folder> [name]" drags feet, hips and hands on characters that Customize+ draws off their bones.
+if (args.Length >= 2 && args[0] == "drawn")
+    return DrawnBench.Table(args[1], args.Length > 2 ? args[2] : "") ? 0 : 1;
 // "armdrags <folder> [name]" drags a whole arm past real bodies in very small steps.
 if (args.Length >= 2 && args[0] == "armdrags")
     return ContactBench.Drags(args[1], args.Length > 2 ? args[2] : "") ? 0 : 1;

@@ -20,8 +20,8 @@ body that are this arm, and a `PointSurface` must be bound to the same ones. Pas
 how far the hand may turn off it, or leave it out for any turn that suits the arm.
 
 `Update` allocates nothing. A hand at rest costs about 18 body queries a frame, 66 at most in 99 of 100 frames: 0.2 to
-0.6 ms. One that slides 5 mm a frame needs more where its arm has to give way: about 90 queries in one frame of ten,
-about 240 in one of a hundred, 2 to 4 ms at most. A search takes about 14 calls of 60 queries and 1 ms each, 53 calls
+0.3 ms. One that slides 5 mm a frame needs more where its arm has to give way: about 90 queries in one frame of ten,
+about 240 in one of a hundred, 2 to 3 ms. A search takes about 14 calls of 60 queries and 1 ms each, 53 calls
 at most so far.
 
 The arm is read as it is this frame: bones scaled with all that hangs on them are longer, and the limbs tested with
@@ -226,9 +226,49 @@ to the next counts too. What is written goes the same way round as what was test
 a hand elsewhere on the body about 250, 3,000 at most. `Excess` says how much deeper than allowed the way still goes.
 `Write` always goes along it, or along the best one so far while `Find` is still looking: a hand has to get back somehow.
 
+## Round a shaft, into an opening
+
+`ArmSolver` lays a hand on skin. `ArmGrasp` holds by the shape of what it holds instead: a hand round a tube, or fingers
+into an opening.
+
+```csharp
+var grasp = new ArmGrasp(rig);                     // one per hand
+var tube = new GraspTube();                        // filled every frame
+tube.Set(parts.Tube, model, modelToWorld);         // or tube.Add(middle, radius) ring by ring, root to tip
+
+grasp.Tube(frame, tube, share, thumbToTip, clearance, own, shaftParts, seconds);   // share: 0 the root, 1 the tip
+grasp.Finger(frame, GraspOpening.From(opening, model, modelToWorld), depth, 0b01, clearance, own, seconds);
+if (grasp.State == ArmState.Held) grasp.Pose.Write(rig, frame, model, modelToWorld);
+```
+
+- The hand follows from a few numbers exactly. Round a tube the palm lies on it across the fingers' roots, pressed in
+  1 mm, and each finger and the thumb close until they first touch the tube, measured on the tube itself, walked in 6 degree
+  steps so that none passes through it: none more than 1 mm in. Far round the tube the thumb may stay off it.
+  In an opening the inserted fingers' tips are at the depth along the way in, to a hundredth of a millimetre.
+- Only the arm and the rest of the hand are searched: the way round the tube or about the way in (every 15 degrees), the
+  knuckles of inserted fingers (0 to 90), and the arm's swing and collarbone, the most comfortable first.
+- The tube stands for the shaft against the arm and the palm. Pass the shaft's parts (`BodyData.ArmRegions(bones, shaft: true)`
+  gives it a region, `BodyData.Shaft`), so the mesh's shaft is left out of the queries.
+- In an opening the inserted fingers are tested only outside a channel 1 cm wider than the opening, from 15 mm outside it.
+  The channel widens by how far the inserted fingers lie apart. The other fingers curl, opened as far as they must be to stay out of the body.
+- The arm keeps the solver's 3 mm reserve when found. The hand only has to be clear, since it rests on what it holds.
+- The place along the tube or the depth may change every frame, and the hand goes along with its choices. Where they no
+  longer fit, the nearest ones that do are taken, also back from past the joints' limits for a search. Where none does, the hand goes as far as it can and waits there,
+  2 mm short, stepping back if the body sways in. `Along`
+  says where it is. A hand is about 8 cm wide, so on your own 18 cm shaft it reaches down to about a fifth of the way.
+
+`grasp.Tell()` gives the choices, the fingers and how the hand lies on what it holds. `ArmGrasp.Build(rig, frame, tube, share, told)`
+(or with the opening and depth) makes the same hand on a rig of bones alone, to a thousandth of a millimetre, at whatever
+place the stroke has there.
+
+On the made-up body a stroke of 11 cm twice a second holds every frame, at 0.18 ms a frame with the CPU fully busy, allocating
+nothing; so does a tube swaying 2 mm, held or waiting. A search takes 1 to 6 calls. A refused grasp is looked for again after a
+second, or at once when the ask moves 2 cm; meanwhile it says Refused, not Searching. On a shaft pointing at you the thumb
+toward its root needs the palm up, past that body's joints. Low on the front of the hips that body reaches no opening without leaning: the arm would lie in it.
+
 ## Tests
 
-`ArmTests` in the suite uses a made-up body. The rest needs game data that is not in the repository:
+`ArmTests` in the suite uses a made-up body, `grasptests` its grasps alone. The rest needs game data that is not in the repository:
 
 ```powershell
 dotnet run --project LinkIk.Tests -c Release -- arm <recording> [frame] [right|left|cost]

@@ -2,7 +2,7 @@ using LinkIk;
 using System.Numerics;
 
 // The arm on a made-up body with the game's bone names. The recorded bodies and outfits are in ArmBench.
-static class ArmTests
+static partial class ArmTests
 {
     static readonly (Vector3 At, Vector3 Size) Torso = (new(0, 1.1f, 0), new(.135f, .36f, .095f)), Hips = (new(0, .9f, 0), new(.16f, .17f, .11f)),
         Head = (new(0, 1.58f, 0), new(.08f, .12f, .1f));
@@ -25,6 +25,7 @@ static class ArmTests
             SomebodyElse(check, s);
             Leaning(check, s);
             Told(check, s);
+            Grasp(check, s);
         }
         Mirror(check, body);
         Limits(check, body);
