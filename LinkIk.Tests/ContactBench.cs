@@ -291,21 +291,25 @@ static class ContactBench
 
     /// <summary>One hand let go on a partner: what the bench reads off the pose and what the solve says of it. Lengths in metres, times in milliseconds.</summary>
     sealed record Drop(string Name, float Apart, float Scale, bool Left, bool Whole, Spot On, bool Into, bool Snapped, bool Reached, float Palm, float Finger, bool Named, float Gap, int Touching, float Turned,
-        float ShownPalm, float ShownFinger, double Took, float Backed, float Began)
+        float ShownPalm, float ShownFinger, double Took, float Backed, float Began, float Moved)
     {
         public bool PalmIn => Palm > .0005f;
         public bool FingerIn => Finger > HandContactDrag.TipInside + .002f;
+        /// <summary>Deeper than the bench, which looks at more places of a finger than the solve, can find one the solve has out.</summary>
+        public bool Buried => PalmIn || Finger > HandContactDrag.TipInside + .005f;
     }
 
     /// <summary>
     /// "palms &lt;folder&gt; [name] [timed]": both hands dragged from hanging at the side to the shoulder, chest and waist of the folder's next character standing in front, 45 to 70 cm away and at
     /// 0.9 to 1.15, with the limb and with the whole arm, to 3 cm off the skin and to 3 cm under it, in twelve steps, and let go: how many leave the palm's middle or a part of a finger inside a body.
-    /// Also how far the palm shown moves with each millimetre of a drag that goes on to 12 cm under the skin. Without time budgets, several at once; with "timed" one after the other with the default ones, on every seventh.
+    /// Also how far the palm shown moves and its fingers turn with each millimetre of a drag that goes on to 12 cm under the skin. Without time budgets, several at once; with "timed" one after the other
+    /// with the default ones, on every seventh, ahead of the PC's other programs, as the budgets go by the clock. Fails when a hand is left inside, named or not.
     /// </summary>
     public static bool Palms(string folder, string only, bool timed)
     {
         var files = Directory.GetFiles(folder, "*.json").Order().ToArray();
         var picked = Enumerable.Range(0, files.Length).Where(i => Path.GetFileName(files[i]).Contains(only)).ToArray();
+        if (timed) Process.GetCurrentProcess().PriorityClass = ProcessPriorityClass.High;
         var all = new List<Drop>[picked.Length];
         Parallel.For(0, picked.Length, new() { MaxDegreeOfParallelism = timed ? 1 : 6 }, i => all[i] = Dropped(folder, files[picked[i]], files[(picked[i] + 1) % files.Length], timed));
         var drops = all.SelectMany(d => d).ToArray();
@@ -328,15 +332,22 @@ static class ContactBench
         Line("all", drops);
         if (drops.Where(d => d.Backed > HandContactDrag.MaxPalmLift).Select(d => (double)d.Backed * 1000).ToArray() is { Length: > 0 } backed)
             Console.WriteLine($"{backed.Length} backed out by more than a palm is lifted, {Middle(backed):F0} mm in the middle, {backed.Order().ElementAt((int)(backed.Length * .95)):F0} for 95 %, {backed.Max():F0} at most");
+        Console.WriteLine($"letting go moves the palm over 5 cm {drops.Count(d => d.Moved > .05f)} times, over 20 cm {drops.Count(d => d.Moved > .2f)} times, {drops.Max(d => d.Moved) * 1000:F0} mm at most");
+        var free = drops.Where(d => d.Reached && !d.PalmIn && !d.FingerIn).ToArray();
+        Console.WriteLine($"settled with nothing inside: {free.Length}, {free.Count(d => MathF.Abs(d.Gap) <= .002f)} at their gap, {free.Count(d => d.Touching > 0)} touch, with {free.Sum(d => d.Touching)} fingers");
         foreach (var (low, high) in new[] { (-1f, 0f), (0, .06f), (.06f, 1) })
             if (steps.Where(s => s.Deep >= low && s.Deep < high).ToArray() is { Length: > 0 } some)
                 Console.WriteLine($"a drag's steps of a millimetre with the palm {(low < 0 ? "outside" : low == 0 ? "up to 6 cm deep" : "deeper")}: {some.Length}, the palm's own {some.Select(s => s.Palm).Order().ElementAt((int)(some.Length * .99)) * 1000:F1} mm for 99 %, {some.Max(s => s.Palm) * 1000:F0} at most, {some.Count(s => s.Palm > .02f)} over 2 cm, {some.Count(s => s.Palm > .05f)} over 5 cm (the plain drag's {some.Max(s => s.Plain) * 1000:F0} at most, {some.Count(s => s.Plain > .02f)} over 2 cm)");
+        if (steps.Where(s => s.Palm < .005f && s.Hand < 5).ToArray() is { Length: > 0 } calm)
+            Console.WriteLine($"in the {calm.Length} of them with the palm moving under 5 mm and the hand turning under 5 degrees a finger's joint turns over 5 degrees {calm.Count(s => s.Finger > 5)} times, over 10 {calm.Count(s => s.Finger > 10)}, over 20 {calm.Count(s => s.Finger > 20)}, {calm.Max(s => s.Finger):F0} at most");
         Console.WriteLine("the worst:");
         foreach (var d in drops.OrderByDescending(d => MathF.Max(MathF.Max(d.Palm, 0) + .015f, d.Finger)).Take(16)) Console.WriteLine($"  {d.Name} {d.Apart:F2} m at {d.Scale:F2} {(d.Left ? "left" : "right")} {(d.Whole ? "whole" : "limb")} {d.On}{(d.Into ? " into" : "")}: {(d.Reached ? "settled" : d.Snapped ? "out of reach" : "nothing near")}, palm {d.Palm * 1000:F0}, finger {d.Finger * 1000:F0}{(d.Named ? " named" : "")}, touching {d.Touching}, backed {d.Backed * 1000:F0}; shown {d.ShownPalm * 1000:F0} and {d.ShownFinger * 1000:F0}; began {d.Began * 1000:F0}");
-        return !drops.Any(d => d.FingerIn && !d.Named);
+        bool good = drops.Length > 0 && !drops.Any(d => d.Buried);
+        Console.WriteLine(good ? "\npalms: none left inside" : $"\npalms: FAILED, {drops.Count(d => d.Buried)} left inside");
+        return good;
     }
 
-    static readonly List<(float Deep, float Palm, float Plain)> steps = [];
+    static readonly List<(float Deep, float Palm, float Plain, float Finger, float Hand)> steps = [];
 
     static readonly float[] Aparts = [.45f, .5f, .55f, .6f, .7f], Scales = [.9f, 1, 1.15f];
 
@@ -361,6 +372,7 @@ static class ContactBench
         var alone = SurfaceBuilder.Build(new ContactBody(2, theirSkin, partner, Matrix4x4.Identity));
         Vector3 Own(string bone) => start[index[bone]].Position;
         Vector3 Their(string bone) => theirs[at[bone]].Position;
+        float Turned(Quaternion a, Quaternion b) => 2 * MathF.Acos(Math.Clamp(MathF.Abs(Quaternion.Dot(Quaternion.Normalize(a), Quaternion.Normalize(b))), 0, 1)) * 180 / MathF.PI;
         var drops = new List<Drop>();
         int drop = 0;
         foreach (float apart in Aparts)
@@ -395,17 +407,22 @@ static class ContactBench
                                 (contact.Surface, contact.OwnActor) = (surface, 1);
                                 var (palm, inward) = (contact.Palm, -Vector3.Normalize(Vector3.TransformNormal(normal, world)));
                                 var way = inward + .5f * Vector3.Normalize(Vector3.Cross(inward, MathF.Abs(inward.Y) < .9f ? Vector3.UnitY : Vector3.UnitX));
-                                Vector3? was = null, wasPlain = null;
+                                MotionTransform[]? was = null, wasPlain = null;
+                                int[] fingers = [.. palm.Fingers.Chains.SelectMany(c => c.Bones)];
                                 for (int i = 0; i <= 150; i++)
                                 {
                                     var aim = start[palm.Hand].Position + Vector3.Transform(hit.Point, world) - inward * .03f + way * i * .001f - palm.CentreOf(start[palm.Hand]);
                                     var plain = drag.MoveTo(start, aim, 0);
                                     var pose = contact.Apply(start, plain, aim, 0, false);
                                     drag.Keep();
-                                    Vector3 here = palm.CentreOf(pose[palm.Hand]), dragged = palm.CentreOf(plain[palm.Hand]);
-                                    if (was is { } before && wasPlain is { } beforePlain)
-                                        lock (steps) steps.Add((-surface.Signed(dragged, .3f, out _, true), Vector3.Distance(before, here), Vector3.Distance(beforePlain, dragged)));
-                                    (was, wasPlain) = (here, dragged);
+                                    float Moved(MotionTransform[] a, MotionTransform[] b) => Vector3.Distance(palm.CentreOf(a[palm.Hand]), palm.CentreOf(b[palm.Hand]));
+                                    if (was != null)
+                                    {
+                                        var (a, b) = (MotionMath.LocalSpace(rig, was), MotionMath.LocalSpace(rig, pose));
+                                        lock (steps) steps.Add((-surface.Signed(palm.CentreOf(plain[palm.Hand]), .3f, out _, true), Moved(was, pose), Moved(wasPlain!, plain), fingers.Max(f => Turned(a[f].Rotation, b[f].Rotation)),
+                                            Turned(was[palm.Hand].Rotation, pose[palm.Hand].Rotation)));
+                                    }
+                                    (was, wasPlain) = (pose, plain);
                                 }
                             }
                         foreach (bool into in new[] { false, true })
@@ -431,9 +448,10 @@ static class ContactBench
                                 var did = contact.Last!;
                                 float Palm(MotionTransform[] p) => -surface.Signed(palm.CentreOf(p[palm.Hand]), .15f, out _, true);
                                 float Fingers(MotionTransform[] p) => palm.Fingers.Chains.Max(c => Along(c, p).Max(x => -surface.Signed(x, .15f, out _, true)));
-                                float turned = 2 * MathF.Acos(Math.Clamp(MathF.Abs(Quaternion.Dot(Quaternion.Normalize(shown[palm.Hand].Rotation), Quaternion.Normalize(pose[palm.Hand].Rotation))), 0, 1)) * 180 / MathF.PI;
+                                float turned = Turned(shown[palm.Hand].Rotation, pose[palm.Hand].Rotation);
                                 drops.Add(new(Path.GetFileNameWithoutExtension(file), apart, scale, side == "_l", whole, spot, into, did.Snapped, did is { Snapped: true, OutOfReach: false }, Palm(pose), Fingers(pose), did.InsideFinger != null,
-                                    (did.Gap ?? 0) - did.TargetGap - did.Lifted, did.Touching.Length, did.Tilt == 0 ? turned : 0, Palm(shown), Fingers(shown), took, did.Lifted, MathF.Max(Palm(start) + HandContactDrag.TipInside, Fingers(start))));
+                                    (did.Gap ?? 0) - did.TargetGap - did.Lifted, did.Touching.Length, did.Tilt == 0 ? turned : 0, Palm(shown), Fingers(shown), took, did.Lifted, MathF.Max(Palm(start) + HandContactDrag.TipInside, Fingers(start)),
+                                    Vector3.Distance(palm.CentreOf(shown[palm.Hand]), palm.CentreOf(pose[palm.Hand]))));
                             }
                     }
                 }

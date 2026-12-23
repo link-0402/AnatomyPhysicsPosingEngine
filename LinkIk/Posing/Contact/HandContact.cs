@@ -152,11 +152,12 @@ public sealed record PalmRig(MotionSide Side, int Hand, int Forearm, int Upper, 
 
 /// <summary>
 /// What a hand-contact solve did: whether the palm snapped (a body within <see cref="HandContactDrag.SnapRadius"/>, or the palm inside one),
-/// the quick or the full solve, whether it was out of reach (the hand then stays as dragged, or is backed out of a body), how far the palm centre was from the body before
+/// the quick or the full solve, whether it was out of reach (the hand then stays as dragged, or is backed out of a body; so is one that settled but had to be backed out by more than
+/// <see cref="HandContactDrag.MaxPalmLift"/>), how far the palm centre was from the body before
 /// and is after (world metres) against the gap asked for, the chosen turn about the normal and tilt (degrees), how often it slid, the spot's
 /// actor and bone, the fingers that touch, how far the wrist is still past its range (degrees), how many palm placements it tried, and its time;
 /// where the solve aimed the wrist (model space; null unless the hand settled or was backed out), whether the full solve's time budget cut its search short, and
-/// out of reach, how far the palm centre stops from where it was to rest on the spot (world metres); the finger with a part the full solve couldn't
+/// out of reach, how far the palm centre of the pose given stops from where it was to rest on the spot (world metres); the finger with a part the full solve couldn't
 /// bring out (<see cref="HandContactDrag.TipInside"/>), with how deep that still lies (world metres), null for none; how far the palm was lifted
 /// off its gap to bring one out, or the hand moved to back it out of a body (world metres); and how deep the palm centre still lies in one past
 /// what the fit has it (world metres; 0 for not).
@@ -196,8 +197,8 @@ public sealed record HandContactResult(bool Snapped, bool Full, bool OutOfReach,
 /// goes up from its gap by what is missing, at most <see cref="MaxPalmLift"/>, unless a finger then no longer touches. If that doesn't bring it
 /// out either, the palm goes to a spot nearby or takes another turn that does, looked for as long as <see cref="OtherBudget"/> lasts.</item>
 /// <item>Last resort (full solve): a hand that still has a finger past <see cref="TipInside"/> or its palm's centre in a body, settled or not, is backed
-/// out of it (<see cref="BackOut"/>), though it then may touch nothing. What nothing brings out is named in the result.</item>
-/// <item>The quick solve doesn't settle the fingers, it only lifts those of a settled palm that lie past <see cref="TipInside"/> (<see cref="Open"/>).</item>
+/// out of it to the nearest place found (<see cref="BackOut"/>), though it then may touch nothing. What nothing brings out is named in the result.</item>
+/// <item>The quick solve doesn't settle the fingers, it only lifts those of a settled palm that lie past <see cref="TipInside"/>, by how deep they are (<see cref="Open"/>).</item>
 /// </list>
 /// Pure.
 /// </summary>
@@ -221,13 +222,13 @@ public sealed class HandContactDrag
     /// <summary>
     /// How long the lift-out may take, the palm's lift with it, milliseconds: past it the fingers left are named, not moved.
     /// </summary>
-    public double LiftBudget { get; set; } = 4;
+    public double LiftBudget { get; set; } = 3;
 
     /// <summary>
     /// How much longer than <see cref="FullBudget"/> and <see cref="LiftBudget"/> the full solve may have taken for it to try one more place for a palm
     /// that leaves a finger inside, or for a hand to be backed out, milliseconds; one begun is finished. 0 for no other place.
     /// </summary>
-    public double OtherBudget { get; set; } = 6;
+    public double OtherBudget { get; set; } = 4;
 
     /// <summary>The most a finger spreads away from a neighbour it touches, degrees.</summary>
     public const float MaxSpread = 6;
@@ -253,11 +254,16 @@ public sealed class HandContactDrag
     /// <summary>The most the palm is lifted off its gap to bring a finger out, world metres.</summary>
     public const float MaxPalmLift = .02f;
 
-    /// <summary>How deep a palm in a body may be to go to the nearest skin, and the farthest a hand is backed straight out of one, world metres.</summary>
+    /// <summary>How deep a palm in a body may be to go to the nearest skin, and about the farthest a hand is backed straight out of one, world metres.</summary>
     public const float MaxBack = .3f;
 
     private const float CurlStep = 8, MaxCurl = 100, MaxLift = 40, ThumbSwing = 40, SpreadStep = 1.5f;
     private const int Bisections = 9;
+    // How many places a hand is backed out to at least, whatever the budgets say. On a heavy body one can take a whole arm 10 ms.
+    private const int Tries = 2;
+    // How far the quick solve lifts a finger for each metre it is too deep, degrees, and how often it looks again.
+    private const float OpenTurn = 800;
+    private const int OpenRounds = 2;
     private const float ArmRadius = .03f;
     // The score's weights (a degree past the wrist's range costs one): per metre the elbow rises, per metre sunk, a miss (per metre) and its
     // flat cost, per degree turned from the plain drag's hand, and per degree tilted, so a flat palm wins unless the wrist or the arm needs a tilt.
@@ -377,6 +383,7 @@ public sealed class HandContactDrag
         }
         // A picked spot may lie anywhere; the drag's own lies within the snap radius, or as far as the palm is deep.
         var distance = Placed != null ? Vector3.Distance(palm, spot.Point) : spot.Distance;
+        float Missed(MotionTransform[] target) => Vector3.Distance(Palm.CentreOf(target[hand]) + Shift(target), spot.Point + spot.Normal * gap) * surface.Scale;
         var search = New();
         var best = search.Best(spot);
         var (contact, slides) = (spot, 0);
@@ -397,7 +404,7 @@ public sealed class HandContactDrag
                 search.Solve(aim, false);
             Last = new HandContactResult(true, full, true, distance * surface.Scale, null, ContactFits.Gap(Fit), best.Turn, best.Tilt, slides, contact.Actor,
                 contact.Bone, [], 0, search.Tried, watch.Elapsed.TotalMilliseconds, Aim: left?.Lift > 0 ? left.Aim : null, CutShort: search.CutShort,
-                Miss: Vector3.Distance(palm, spot.Point + spot.Normal * gap) * surface.Scale, InsideFinger: left?.Inside?.Finger, InsideDepth: left?.Inside?.Depth ?? 0,
+                Miss: Missed(left?.Target ?? plain), InsideFinger: left?.Inside?.Finger, InsideDepth: left?.Inside?.Depth ?? 0,
                 Lifted: left?.Lift ?? 0, PalmInside: left?.Palm ?? 0);
             return left?.Target ?? plain;
         }
@@ -411,7 +418,9 @@ public sealed class HandContactDrag
                     break;
             }
         if (rested.Deep > 0)
-            rested = BackOut(surface, search, [rested, Dragged(surface, search)]);
+            rested = BackOut(surface, search, [rested]);
+        // Backed out by more than a palm is lifted, it rests on the spot no more.
+        var off = rested.Lift > MaxPalmLift;
         if (full)
         {
             // The drag's last solve is the pose kept, not one tried in vain.
@@ -421,9 +430,9 @@ public sealed class HandContactDrag
         best = rested.By;
         var (target, inside) = (rested.Target, rested.Inside);
         var settled = surface.Signed(Palm.CentreOf(target[hand]) + Shift(target), snap) * surface.Scale;
-        Last = new HandContactResult(true, full, false, distance * surface.Scale, settled, ContactFits.Gap(Fit), best.Turn, best.Tilt, slides,
+        Last = new HandContactResult(true, full, off, distance * surface.Scale, settled, ContactFits.Gap(Fit), best.Turn, best.Tilt, slides,
             contact.Actor, contact.Bone, rested.Touching, rested.Excess, search.Tried, watch.Elapsed.TotalMilliseconds, rested.Aim, search.CutShort,
-            InsideFinger: inside?.Finger, InsideDepth: inside?.Depth ?? 0, Lifted: rested.Lift, PalmInside: rested.Palm);
+            Miss: off ? Missed(target) : null, InsideFinger: inside?.Finger, InsideDepth: inside?.Depth ?? 0, Lifted: rested.Lift, PalmInside: rested.Palm);
         return target;
     }
 
@@ -437,14 +446,71 @@ public sealed class HandContactDrag
         public float Deep => MathF.Max(Palm, (Inside?.Depth ?? TipInside) - TipInside);
     }
 
-    /// <summary>A way out of a body, unit, for the hand of <paramref name="From"/>: how far it goes and how far the palm then is from where it should stay near (model units).</summary>
-    private sealed record Way(Rested From, Vector3 Along, float Far, float Apart);
+    /// <summary>
+    /// A way out of a body for the hand of <paramref name="from"/>: where all that counts of it lies so far along (<paramref name="at"/>, model units; nothing of it moves farther than that),
+    /// straight <paramref name="along"/>, or null for the way back to the drag's start. <paramref name="depths"/> is how much too deep each part lies to begin with, 0 or less for not. A class, as lists
+    /// and sorts of structs are compiled when first used, which shows in the first release that needs them.
+    /// </summary>
+    private sealed class Way(Rested from, Vector3? along, Func<float, Vector3[]> at, float[] depths)
+    {
+        // How far along each part needn't be asked about again: as far as it was out of the body where it was asked.
+        private readonly float[] free = Array.ConvertAll(depths, deep => MathF.Max(0, -deep));
+        private int next, passed;
+
+        public Rested From => from;
+        public Vector3? Along => along;
+        public float Far { get; private set; }
+        public Vector3[] Points { get; private set; } = at(0);
+
+        /// <summary>Whether all of it is out here.</summary>
+        public bool Clear => passed >= free.Length;
+
+        /// <summary>How deep the hand was when it was last brought here, and how far the way went on for it.</summary>
+        public float Left { get; private set; } = float.MaxValue;
+        private float step;
+
+        /// <summary>On to where each part may be out: the deepest has to come that far at least.</summary>
+        public Way Begin()
+        {
+            for (var i = 0; i < depths.Length; i++)
+                if (depths[i] > depths[next])
+                    next = i;
+            Go(MathF.Max(0, depths[next]));
+            return this;
+        }
+
+        private void Go(float more) => (Far, Points, passed) = (Far + more, at(Far + more), 0);
+
+        /// <summary>On from a place where the hand was still <paramref name="deep"/> too deep, at least by <paramref name="more"/>; for an arm that follows less than it is asked to by twice as much each time.</summary>
+        public void On(float deep, float more)
+        {
+            step = MathF.Max(more, along == null ? 0 : 2 * step);
+            Left = deep;
+            Go(step);
+        }
+
+        /// <summary>One part looked at: on by as much as <paramref name="deep"/> has it too deep, at least <paramref name="least"/>, or on to the next part.</summary>
+        public void Look(Func<Vector3, bool, float> deep, float least)
+        {
+            if (free[next] <= Far)
+            {
+                var still = deep(Points[next], next == 0);
+                if (still > 0)
+                {
+                    Go(MathF.Max(still, least));
+                    return;
+                }
+                free[next] = Far - still + 1e-6f;
+            }
+            (next, passed) = ((next + 1) % free.Length, passed + 1);
+        }
+    }
 
     /// <summary>The placement <paramref name="by"/> written out and its fingers settled.</summary>
     private Rested Written(ContactSurface surface, Search search, Candidate by, Stopwatch clock)
     {
         var (target, locals, excess, wrist, reached) = search.Write(by);
-        var touching = Fingers(surface, target, locals, search.Start, clock, out var inside);
+        var touching = Fingers(surface, search, target, locals, clock, out var inside);
         return new Rested(by, target, excess, wrist, reached, touching, inside, PalmIn(surface, target), 0);
     }
 
@@ -484,7 +550,7 @@ public sealed class HandContactDrag
         if (PalmIn(surface, by.Target) > 0)
             return Lying(surface, by, by.Target);
         var target = (MotionTransform[])by.Target.Clone();
-        return LiftOut(surface, target, MotionMath.LocalSpace(skeleton, target), search.Start, _ => TipInside, new Stopwatch(), out _).Count > 0 ? Lying(surface, by, target) : Lying(surface, by, by.Target);
+        return LiftOut(surface, search, target, MotionMath.LocalSpace(skeleton, target), _ => TipInside, new Stopwatch(), out _).Count > 0 ? Lying(surface, by, target) : Lying(surface, by, by.Target);
     }
 
     /// <summary>The hand of <paramref name="by"/> as it lies in <paramref name="target"/>, touching nothing it says so of.</summary>
@@ -511,87 +577,119 @@ public sealed class HandContactDrag
     private float PalmMay => MathF.Max(0, ReachTolerance - ContactFits.Gap(Fit));
 
     /// <summary>
-    /// The last resort for a hand that is still too deep in a body, at the price of not touching: the palm backed straight out of the nearest skin, its turn and its fingers kept, by
-    /// as little as brings out all that counts; where the arm can't do that, the way it came (<see cref="Returned"/>). <paramref name="from"/> are the hands to begin with, the one it
-    /// should stay near first; one that is clear is taken as it is. The least deep when nothing leads out. One place is always tried, more only until <see cref="Search.Late"/>.
+    /// The last resort for a hand that is still too deep in a body, at the price of not touching: the nearest place the arm holds it at with all that counts out, its turn and its fingers kept.
+    /// Straight ways all round (<see cref="Fan"/>) and the one it came (<see cref="Back"/>) are followed together, always the one on which the hand is nearest to where it should stay, and the
+    /// first that leads out is taken. <paramref name="from"/> are the hands to begin with, the one it should stay near first; one that is clear is taken as it is when no way out ends nearer.
+    /// <see cref="Tries"/> places are tried with the arm if need be, more only until <see cref="Search.Late"/>; then it goes back the way it came, which takes no solve. The least deep when
+    /// nothing leads out.
     /// </summary>
     private Rested BackOut(ContactSurface surface, Search search, Rested[] from)
     {
         Vector3 Centre(Rested hand) => Palm.CentreOf(hand.Target[Palm.Hand]) + Shift(hand.Target);
         var near = Centre(from[0]);
         Rested Moved(Rested hand) => hand with { Lift = Vector3.Distance(Centre(hand), near) * surface.Scale, Touching = Touching(surface, hand.Target) };
-        if (Array.Find(from, hand => hand.Deep <= 0) is { } clear)
-            return Moved(clear);
+        var clear = Array.Find(from, hand => hand.Deep <= 0);
         var (most, least) = (surface.Model(MaxBack), surface.Model(.001f));
         var ways = new List<Way>();
+        Way? back = null;
         foreach (var raw in from)
         {
+            if (ReferenceEquals(raw, clear))
+                continue;
             var hand = raw with { Target = search.Held(raw.Target) };
             var points = Counted(hand.Target);
-            var (deepest, depth) = (0, float.MinValue);
+            var depths = new float[points.Length];
             for (var i = 0; i < points.Length; i++)
-                if (Deep(surface, points, i) is var deep && deep > depth)
-                    (deepest, depth) = (i, deep);
-            if (surface.Closest(points[deepest], most) is { } skin && Far(surface, far => Counted(hand.Target, skin.Normal * far), most) is var far && far <= most)
-                ways.Add(new Way(hand, skin.Normal, far, Vector3.Distance(Centre(hand) + skin.Normal * far, near)));
+                depths[i] = search.Depths.Past(points[i], i == 0);
+            foreach (var along in Fan)
+                ways.Add(new Way(hand, along, far => search.Within(hand.Target, along * far) is var by ? Array.ConvertAll(points, point => point + by) : points, depths).Begin());
+            if (back == null)
+                ways.Add(back = new Way(hand, null, far => Counted(Back(surface, search, hand.Target, far)), depths).Begin());
         }
-        ways.Sort((a, b) => a.Apart.CompareTo(b.Apart));
-        var (best, tried) = (from[0], 0);
-        foreach (var way in ways)
+        var (best, tried, length) = (from[0], 0, BackLength(surface, search, back!.From.Target));
+        Rested Returned()
         {
-            // Again a little farther where the arm, which goes round the bodies itself, brings the hand not quite there, as long as that helps.
-            var (hand, back, before) = (way.From, way.Far + least, float.MaxValue);
-            for (var round = 0; round < 3 && (tried == 0 || !search.Late()); round++, tried++)
+            var target = Back(surface, search, back.From.Target, back.Far);
+            return Lying(surface, back.From.By with { Aim = target[Palm.Hand].Position }, target);
+        }
+        while (back.Far < length)
+        {
+            var late = tried >= Tries && search.Late();
+            var way = late ? back : ways.MinBy(way => Vector3.Distance(way.Points[0], near))!;
+            if (clear != null && (late || Vector3.Distance(way.Points[0], near) >= Vector3.Distance(Centre(clear), near)))
+                return Moved(clear);
+            if (!way.Clear)
             {
-                var (target, locals, excess, wrist, reached) = search.Write(hand.By with { Centre = Centre(hand) + way.Along * back, Aim = hand.Target[Palm.Hand].Position + way.Along * back });
+                way.Look(search.Depths.Past, least);
+                if (way != back && way.Far > most)
+                    ways.Remove(way);
+                continue;
+            }
+            Rested next;
+            if (way.Along is { } along)
+            {
+                var hand = way.From;
+                var by = search.Within(hand.Target, along * (way.Far + .2f * least));
+                var (target, locals, excess, wrist, reached) = search.Write(hand.By with { Centre = Centre(hand) + by, Aim = hand.Target[Palm.Hand].Position + by });
                 Hold(hand.Target, target, locals);
-                var next = Lying(surface, hand.By, target) with { Excess = excess, Aim = wrist, Reached = reached };
-                if (next.Deep < best.Deep)
-                    best = next;
-                if (next.Deep <= 0 || next.Deep >= before)
-                    break;
-                (back, before) = (back + surface.Model(next.Deep) + least, next.Deep);
+                next = Lying(surface, hand.By, target) with { Excess = excess, Aim = wrist, Reached = reached };
+                tried++;
             }
-            if (best.Deep <= 0)
-                return Moved(best);
+            else
+                next = Returned();
+            if (next.Deep <= 0)
+                return Moved(next);
+            if (next.Deep < best.Deep)
+                best = next;
+            // Again a little farther where the arm, which goes round the bodies itself, brings the hand not quite there, as long as that helps.
+            if (way != back && next.Deep > .9f * way.Left)
+                ways.Remove(way);
+            else
+                way.On(next.Deep, surface.Model(next.Deep) + least);
         }
-        return Returned(surface, search, from[0]) is var returned && returned.Deep < best.Deep ? Moved(returned) : ReferenceEquals(best, from[0]) ? best : Moved(best);
+        // Not even where the drag began.
+        if (Returned() is var began && began.Deep < best.Deep)
+            best = began;
+        return ReferenceEquals(best, from[0]) ? best : Moved(best);
     }
 
+    // The straight ways a hand is backed out along: to the sides and the corners of a cube.
+    private static readonly Vector3[] Fan =
+    [
+        Vector3.UnitX, -Vector3.UnitX, Vector3.UnitY, -Vector3.UnitY, Vector3.UnitZ, -Vector3.UnitZ,
+        .. Enumerable.Range(0, 8).Select(k => Vector3.Normalize(new Vector3((k & 1) * 2 - 1, (k & 2) - 1, (k & 4) / 2 - 1))),
+    ];
+
+    /// <summary>About as far as any part of the hand goes on the whole way back to where the drag began, round its bends (model units).</summary>
+    private float BackLength(ContactSurface surface, Search search, MotionTransform[] target) =>
+        1.5f * (Vector3.Distance(target[Palm.Hand].Position, search.Began.Position) + surface.Model(HandDepth.Reach));
+
     /// <summary>
-    /// The hand of <paramref name="from"/> taken back toward where the drag began, every joint by the same share of its way and by as little as brings the hand out. The arm came
-    /// from there, so nothing has to be reached; it is only as clear as the drag's start was.
+    /// <paramref name="target"/> taken back toward where the drag began by <paramref name="far"/> of <see cref="BackLength"/>, every joint by the same share of its way. The arm came from there,
+    /// so nothing has to be reached; the end is only as clear as the drag's start was.
     /// </summary>
-    private Rested Returned(ContactSurface surface, Search search, Rested from)
+    private MotionTransform[] Back(ContactSurface surface, Search search, MotionTransform[] target, float far)
     {
-        var (now, start) = (MotionMath.LocalSpace(skeleton, from.Target), search.Start);
-        MotionTransform[] At(float share)
+        var (now, start, share) = (MotionMath.LocalSpace(skeleton, target), search.Start, MathF.Min(1, far / BackLength(surface, search, target)));
+        var back = (MotionTransform[])target.Clone();
+        var moved = new bool[back.Length];
+        for (var b = 0; b < back.Length; b++)
         {
-            var target = (MotionTransform[])from.Target.Clone();
-            var moved = new bool[target.Length];
-            for (var b = 0; b < target.Length; b++)
-            {
-                var parent = skeleton.Bones[b].Parent;
-                if (!(moved[b] = now[b] != start[b] || parent >= 0 && moved[parent]))
-                    continue;
-                var local = MotionMath.Lerp(now[b], start[b], share);
-                target[b] = parent < 0 ? local : MotionMath.Compose(target[parent], local);
-            }
-            return target;
+            var parent = skeleton.Bones[b].Parent;
+            if (!(moved[b] = now[b] != start[b] || parent >= 0 && moved[parent]))
+                continue;
+            var local = MotionMath.Lerp(now[b], start[b], share);
+            back[b] = parent < 0 ? local : MotionMath.Compose(back[parent], local);
         }
-        // About as far as any part of the hand goes on the whole way, round its bends.
-        var way = 1.5f * (Vector3.Distance(from.Target[Palm.Hand].Position, search.Began.Position) + surface.Model(HandDepth.Reach));
-        var back = At(MathF.Min(1, Far(surface, far => Counted(At(MathF.Min(1, far / way))), way) / way));
-        return Lying(surface, from.By with { Aim = back[Palm.Hand].Position }, back);
+        return back;
     }
 
     /// <summary>
-    /// What counts of the hand in <paramref name="target"/>, where it is drawn: the palm's middle, then the fingers' parts (<see cref="PalmRig.Parts"/>), all moved by
-    /// <paramref name="by"/>.
+    /// What counts of the hand in <paramref name="target"/>, where it is drawn: the palm's middle, then the fingers' parts (<see cref="PalmRig.Parts"/>).
     /// </summary>
-    private Vector3[] Counted(MotionTransform[] target, Vector3 by = default)
+    private Vector3[] Counted(MotionTransform[] target)
     {
-        by += Shift(target);
+        var by = Shift(target);
         var points = new List<Vector3> { Palm.CentreOf(target[Palm.Hand]) + by };
         foreach (var chain in Palm.Fingers.Chains)
             foreach (var part in PalmRig.Parts(chain, target))
@@ -600,34 +698,46 @@ public sealed class HandContactDrag
     }
 
     /// <summary>
-    /// How much deeper than it may be one of the <see cref="Counted"/> lies in a body, model units; 0 or less for not. One twice as deep as a finger may lie is only told to be that
-    /// deep, as finding its skin costs most.
+    /// How deep the many places a hand is tried in lie in a body, hair aside. The depth changes by no more than the way from one place to another, so those asked about before tell the most and the
+    /// least it can be nearby; the surface, which costs far more, is only asked where that doesn't settle it.
     /// </summary>
-    private float Deep(ContactSurface surface, Vector3[] points, int i) =>
-        -surface.Signed(points[i], surface.Model(2 * TipInside), out _, noHair: true) - surface.Model(i == 0 ? PalmMay : TipInside);
-
-    /// <summary>
-    /// How far along a way all that counts of a hand is out (model units), <paramref name="at"/> giving it so far along, where nothing of it has moved farther than that: a point goes on by
-    /// as much as it is still too deep, and one that is out needn't be asked again for as far as it is. Infinite when that is past <paramref name="most"/>.
-    /// </summary>
-    private float Far(ContactSurface surface, Func<float, Vector3[]> at, float most)
+    private sealed class Depths(ContactSurface surface, float palmMay)
     {
-        var (far, points) = (0f, at(0));
-        var free = new float[points.Length];
-        for (int i = 0, passed = 0; passed < points.Length; i = (i + 1) % points.Length, passed++)
-            while (free[i] <= far)
+        // The places asked about and their depths.
+        private Vector4[] asked = new Vector4[256];
+        private int count;
+        private readonly float reach = surface.Model(HandDepth.Reach), step = surface.Model(.003f);
+
+        /// <summary>
+        /// How deep <paramref name="point"/> lies, model units, negative outside; when it is no deeper than <paramref name="above"/> or at least <paramref name="until"/> deep, only a depth that says so.
+        /// </summary>
+        public float At(Vector3 point, float above, float until)
+        {
+            for (var i = count - 1; i >= 0; i--)
             {
-                if (Deep(surface, points, i) is var deep && deep <= 0)
-                {
-                    free[i] = far - deep + 1e-6f;
-                    break;
-                }
-                (far, passed) = (far + MathF.Max(deep, surface.Model(.001f)), 0);
-                if (far > most)
-                    return float.PositiveInfinity;
-                points = at(far);
+                var known = asked[i];
+                var apart = Vector3.Distance(point, new(known.X, known.Y, known.Z));
+                if (known.W + apart <= above)
+                    return known.W + apart;
+                if (known.W - apart >= until)
+                    return known.W - apart;
             }
-        return far;
+            var deep = -surface.Signed(point, reach, out _, noHair: true);
+            if (count == asked.Length)
+                Array.Resize(ref asked, 2 * count);
+            asked[count++] = new(point, deep);
+            return deep;
+        }
+
+        /// <summary>
+        /// How much deeper than it may be a finger's part at <paramref name="point"/>, or with <paramref name="palm"/> the palm's middle, lies in a body, model units; 0 or less for not. Not exact, but
+        /// never too much where it is too deep and never too little where it isn't.
+        /// </summary>
+        public float Past(Vector3 point, bool palm)
+        {
+            var may = surface.Model(palm ? palmMay : TipInside);
+            return At(point, may, may + step) - may;
+        }
     }
 
     /// <summary>The fingers of <paramref name="from"/> put on the hand in <paramref name="target"/> and <paramref name="locals"/> as they are.</summary>
@@ -677,12 +787,12 @@ public sealed class HandContactDrag
     /// The fingers settled on the surface, in place in <paramref name="target"/> and <paramref name="locals"/> (kept in step), as the class says; the
     /// names of the fingers that touch, after the lift-out (<see cref="LiftOut"/>, whose finger still inside is <paramref name="inside"/>).
     /// </summary>
-    private string[] Fingers(ContactSurface surface, MotionTransform[] target, MotionTransform[] locals, MotionTransform[] start, Stopwatch clock,
-        out (string Finger, float Depth)? inside)
+    private string[] Fingers(ContactSurface surface, Search search, MotionTransform[] target, MotionTransform[] locals, Stopwatch clock, out (string Finger, float Depth)? inside)
     {
+        var start = search.Start;
         var (radius, tolerance, press) = (surface.Model(FingerRadius), surface.Model(FingerTolerance), surface.Model(ContactFits.Press(Fit)));
-        float Depth(HandChain chain) => Pressed(surface, target, PalmRig.Points(chain, target));
-        float Whole(HandChain chain) => Pressed(surface, target, PalmRig.Parts(chain, target));
+        float Depth(HandChain chain, float until) => Pressed(surface, target, PalmRig.Points(chain, target), until);
+        float Whole(HandChain chain, float until) => Pressed(surface, target, PalmRig.Parts(chain, target), until);
         var chains = Palm.Fingers.Chains;
         foreach (var chain in chains)
         {
@@ -695,9 +805,9 @@ public sealed class HandContactDrag
             float At(float angle)
             {
                 Bend(chain, joints, from, angle, target, locals, start);
-                return Depth(chain);
+                return Depth(chain, press);
             }
-            var depth = Depth(chain);
+            var depth = Depth(chain, press + tolerance);
             if (chain.Finger == HandFinger.Thumb)
             {
                 // The thumb only swings out of the surface, never curls onto it.
@@ -714,21 +824,21 @@ public sealed class HandContactDrag
                 At(0);
         }
         Spread(chains, target, locals, start, radius);
-        bool Touches(HandChain chain) => MathF.Abs(Depth(chain) - press) <= tolerance;
+        bool Touches(HandChain chain) => MathF.Abs(Depth(chain, press + tolerance) - press) <= tolerance;
         var touched = chains.Where(Touches).ToArray();
-        foreach (var chain in LiftOut(surface, target, locals, start, chain => touched.Contains(chain) ? TipInside : ContactFits.Sinks(Fit), clock, out inside))
+        foreach (var chain in LiftOut(surface, search, target, locals, chain => touched.Contains(chain) ? TipInside : ContactFits.Sinks(Fit), clock, out inside))
         {
             // Opened too far it comes back until a part touches; then the joints past its base reach for the surface, the thumb's only if it touched before.
             var (thumb, free) = (chain.Finger == HandFinger.Thumb, Enumerable.Range(0, chain.Bones.Length).Where(i => locked?.Invoke(chain.Bones[i]) != true).ToArray());
-            void Close(int[] joints, float most, Func<HandChain, float> depth)
+            void Close(int[] joints, float most, Func<HandChain, float, float> depth)
             {
-                if (joints.Length == 0 || depth(chain) >= press - tolerance)
+                if (joints.Length == 0 || depth(chain, press - tolerance) >= press - tolerance)
                     return;
                 var from = joints.Select(i => locals[chain.Bones[i]].Rotation).ToArray();
                 float At(float angle)
                 {
                     Bend(chain, joints, from, angle, target, locals, start);
-                    return depth(chain);
+                    return depth(chain, press);
                 }
                 if (float.IsNaN(Curl(At, 1, most, true, press)))
                     At(0);
@@ -745,12 +855,15 @@ public sealed class HandContactDrag
         [.. Palm.Fingers.Chains.Where(chain => MathF.Abs(Pressed(surface, target, PalmRig.Points(chain, target)) - surface.Model(ContactFits.Press(Fit))) <= surface.Model(FingerTolerance))
             .Select(chain => chain.Finger.ToString().ToLowerInvariant())];
 
-    /// <summary>How deep a ball of <see cref="FingerRadius"/> at the deepest of <paramref name="points"/> on the hand in <paramref name="target"/> lies under the surface, model units.</summary>
-    private float Pressed(ContactSurface surface, MotionTransform[] target, ReadOnlySpan<Vector3> points)
+    /// <summary>
+    /// How deep a ball of <see cref="FingerRadius"/> at the deepest of <paramref name="points"/> on the hand in <paramref name="target"/> lies under the surface, model units; from the last one on
+    /// and no further than to the first that lies deeper than <paramref name="until"/>.
+    /// </summary>
+    private float Pressed(ContactSurface surface, MotionTransform[] target, ReadOnlySpan<Vector3> points, float until = float.MaxValue)
     {
         var (deepest, shift) = (float.MinValue, Shift(target));
-        foreach (var point in points)
-            deepest = MathF.Max(deepest, surface.Model(FingerRadius) - surface.Signed(point + shift, surface.Model(.03f)));
+        for (var i = points.Length - 1; i >= 0 && deepest <= until; i--)
+            deepest = MathF.Max(deepest, surface.Model(FingerRadius) - surface.Signed(points[i] + shift, surface.Model(.03f)));
         return deepest;
     }
 
@@ -781,16 +894,19 @@ public sealed class HandContactDrag
     /// <paramref name="still"/> the one with a part then deepest past <see cref="TipInside"/>, with that depth (world
     /// metres), null for none.
     /// </summary>
-    private List<HandChain> LiftOut(ContactSurface surface, MotionTransform[] target, MotionTransform[] locals, MotionTransform[] start, Func<HandChain, float> from, Stopwatch clock,
+    private List<HandChain> LiftOut(ContactSurface surface, Search search, MotionTransform[] target, MotionTransform[] locals, Func<HandChain, float> from, Stopwatch clock,
         out (string Finger, float Depth)? still)
     {
-        var (reach, limit) = (surface.Model(HandDepth.Reach), surface.Model(ContactFits.Sinks(Fit)));
+        var (start, limit) = (search.Start, surface.Model(ContactFits.Sinks(Fit)));
         var shift = Shift(target);
-        float Deepest(HandChain chain)
+        // No further than to the first part that lies at least `until` deep, the one that did last time asked first.
+        var last = 0;
+        float Deepest(HandChain chain, float until = float.MaxValue)
         {
-            var deepest = float.MinValue;
-            foreach (var point in PalmRig.Parts(chain, target))
-                deepest = MathF.Max(deepest, -surface.Signed(point + shift, reach, out _, noHair: true));
+            var (deepest, parts) = (float.MinValue, PalmRig.Parts(chain, target));
+            for (int k = 0, first = Math.Min(last, parts.Length - 1); k < parts.Length && deepest < until; k++)
+                if (search.Depths.At(parts[(first + k) % parts.Length] + shift, deepest, until) is var deep && deep > deepest)
+                    (deepest, last) = (deep, (first + k) % parts.Length);
             return deepest;
         }
         clock.Start();
@@ -823,7 +939,7 @@ public sealed class HandContactDrag
                         if (angle < -back - 1e-3f || angle > on + 1e-3f)
                             continue;
                         At(middle + way * angle);
-                        if (Deepest(chain) is var found && found < bestDepth - 1e-6f)
+                        if (Deepest(chain, bestDepth - 1e-6f) is var found && found < bestDepth - 1e-6f)
                             (best, bestDepth) = (middle + way * angle, found);
                     }
             }
@@ -843,8 +959,8 @@ public sealed class HandContactDrag
 
     /// <summary>
     /// The quick solve's care for the fingers, in place in <paramref name="target"/> and <paramref name="locals"/>: each one with a joint or its tip more than
-    /// <see cref="TipInside"/> in a body is lifted, by as little as brings it there and at most <see cref="MaxLift"/>. It never curls one and has no two ways to choose from, so the
-    /// fingers move as steadily as the palm does.
+    /// <see cref="TipInside"/> in a body is lifted by <see cref="OpenTurn"/> for what it is too deep, <see cref="OpenRounds"/> times over, up to <see cref="MaxLift"/>; as far as lifting it has
+    /// it less deep. Each step is a steady function of where the palm is, nothing is searched for or chosen, so the fingers move as steadily as the palm does.
     /// </summary>
     private void Open(ContactSurface surface, MotionTransform[] target, MotionTransform[] locals, MotionTransform[] start)
     {
@@ -863,21 +979,16 @@ public sealed class HandContactDrag
                 continue;
             var joints = Enumerable.Range(0, chain.Finger == HandFinger.Thumb ? 1 : chain.Bones.Length).Where(i => locked?.Invoke(chain.Bones[i]) != true).ToArray();
             var from = joints.Select(i => locals[chain.Bones[i]].Rotation).ToArray();
-            float At(float angle)
+            var (angle, left) = (0f, depth);
+            for (var round = 0; round < OpenRounds; round++)
             {
+                angle = Math.Clamp(angle + (left - limit) * surface.Scale * OpenTurn, 0, MaxLift);
                 Bend(chain, joints, from, -angle, target, locals, start);
-                return Depth();
+                left = Depth();
             }
-            var (low, high) = (0f, MaxLift);
-            if (At(high) is var least && least > limit)
-            {
-                if (least >= depth)
-                    At(0);
-                continue;
-            }
-            for (var i = 0; i < Bisections; i++)
-                (low, high) = (low + high) / 2 is var middle && At(middle) > limit ? (middle, high) : (low, middle);
-            At(high);
+            // Where lifting doesn't help it is taken back, the more the less it does.
+            if (Math.Clamp((depth - left) / (depth - limit), 0, 1) is var helps && helps < 1)
+                Bend(chain, joints, from, -angle * helps, target, locals, start);
         }
     }
 
@@ -963,6 +1074,9 @@ public sealed class HandContactDrag
 
         public MotionTransform Began => pose[Palm.Hand];
 
+        /// <summary>How deep the places looked at for another place of the hand lie.</summary>
+        public Depths Depths { get; } = new(surface, owner.PalmMay);
+
         /// <summary><paramref name="target"/> with the wrist brought into its range, as <see cref="Write"/> does it.</summary>
         public MotionTransform[] Held(MotionTransform[] target)
         {
@@ -976,6 +1090,18 @@ public sealed class HandContactDrag
             var turned = (MotionTransform[])target.Clone();
             PinSolver.HoldTurn(owner.skeleton, MotionMath.LocalSpace(owner.skeleton, turned), turned, Palm.Hand, Quaternion.Normalize(rotation));
             return turned;
+        }
+
+        /// <summary>
+        /// The move <paramref name="by"/> of the hand in <paramref name="target"/>, kept within the arm's reach: the stretched limb's from where the shoulder was, or as far as the hand is already.
+        /// No longer than <paramref name="by"/> itself.
+        /// </summary>
+        public Vector3 Within(MotionTransform[] target, Vector3 by)
+        {
+            var (shoulder, from) = (pose[Palm.Upper].Position, target[Palm.Hand].Position);
+            var reach = MathF.Max(Vector3.Distance(shoulder, pose[Palm.Forearm].Position) + Vector3.Distance(pose[Palm.Forearm].Position, pose[Palm.Hand].Position), Vector3.Distance(shoulder, from));
+            var to = from + by - shoulder;
+            return to.Length() <= reach ? by : shoulder + Vector3.Normalize(to) * reach - from;
         }
 
         /// <summary>The drag's last solve: a hand's on a body, or its own once more.</summary>
@@ -1065,50 +1191,62 @@ public sealed class HandContactDrag
 
         /// <summary>
         /// Where else than at <paramref name="best"/> on <paramref name="spot"/> the palm could rest, solved by the drag's own solver: on the same body around
-        /// the spot, as near the dragged <paramref name="palm"/> as one that settles, and with the other turns and tilts tried on it. A picked spot stays.
-        /// First those where the fingers, held as they are, lie least past <see cref="TipInside"/> in a body, then by score; no more of them once the
-        /// search, the lift and this have used their budgets together.
+        /// the spot, as near the dragged <paramref name="palm"/> as one that settles, and with the other turns and tilts tried on it, by score. A picked spot stays.
+        /// First, as they come, those where no fingertip or joint, held as it is, lies more than <see cref="TipInside"/> in a body, then the others, the least deep first; no more of
+        /// them once the search, the lift and this have used their budgets together.
         /// </summary>
         public IEnumerable<Other> Others(Candidate best, ContactSpot spot, Vector3 palm)
         {
-            if (Late())
-                yield break;
-            var across = Vector3.Normalize(Vector3.Cross(spot.Normal, MathF.Abs(spot.Normal.X) < .9f ? Vector3.UnitX : Vector3.UnitY));
-            // Of a palm dragged deeper than it snaps every spot lies farther off.
-            var snap = MathF.Max(surface.Model(SnapRadius), Vector3.Distance(spot.Point, palm) + surface.Model(.015f));
-            var others = new List<Other>();
-            foreach (var other in ranked)
-                if ((other.Turn, other.Tilt) != (best.Turn, best.Tilt))
-                    others.Add(new Other(other, spot));
-            for (var k = 0; k < 16 && owner.Placed == null; k++)
-            {
-                var way = Vector3.Transform(across, Quaternion.CreateFromAxisAngle(spot.Normal, k * 45 * Rad));
-                if (surface.Closest(spot.Point + way * surface.Model(k < 8 ? .015f : .03f), snap) is { } next && next.Actor == spot.Actor && Vector3.Distance(next.Point, palm) <= snap)
-                    others.Add(new Other(Place(owner.limb ?? owner.drag, next, best.Turn, best.Tilt, best.Cap), next));
-            }
             var back = Quaternion.Inverse(Quaternion.Normalize(plain[Palm.Hand].Rotation));
             Vector3[] tips = [.. Palm.Fingers.Chains.SelectMany(chain => PalmRig.Points(chain, plain)).Select(point => Vector3.Transform(point - plain[Palm.Hand].Position, back))];
-            // Those the budget leaves unread come last.
-            float Inside(Candidate other)
+            var last = 0;
+            // How deep the deepest lies past the limit, or the first that does, asked first of the next place too: what was in is mostly in again.
+            float Inside(Candidate other, bool first)
             {
-                var deepest = surface.Model(TipInside);
-                foreach (var tip in tips)
-                    if (Late())
-                        return float.MaxValue;
-                    else
-                        deepest = MathF.Max(deepest, -surface.Signed(other.Centre + Vector3.Transform(tip - Palm.Centre, other.Turned), surface.Model(HandDepth.Reach), out _, noHair: true));
+                var deepest = 0f;
+                for (int k = 0, from = last; k < tips.Length && !(first && deepest > 0); k++)
+                    if (Depths.Past(other.Centre + Vector3.Transform(tips[(from + k) % tips.Length] - Palm.Centre, other.Turned), false) is var deep && deep > deepest)
+                        (deepest, last) = (deep, (from + k) % tips.Length);
                 return deepest;
             }
+            Other? Solved(Other other) => Place(owner.drag, other.On, other.By.Turn, other.By.Tilt, best.Cap) is { Reached: true } solved ? new Other(solved, other.On) : null;
+            var others = new List<Other>();
+            foreach (var other in Around(best, spot, palm))
+            {
+                if (Late())
+                    yield break;
+                if (Inside(other.By, true) > 0)
+                    others.Add(other);
+                else if (Solved(other) is { } solved)
+                    yield return solved;
+            }
             foreach (var other in others)
-                other.Inside = Inside(other.By);
+                other.Inside = Late() ? float.MaxValue : Inside(other.By, false);
             others.Sort((a, b) => a.Inside.CompareTo(b.Inside) is var order and not 0 ? order : a.By.Score.CompareTo(b.By.Score));
             foreach (var other in others)
             {
                 if (Late())
                     yield break;
-                if (Place(owner.drag, other.On, other.By.Turn, other.By.Tilt, best.Cap) is { Reached: true } solved)
-                    yield return new Other(solved, other.On);
+                if (Solved(other) is { } solved)
+                    yield return solved;
             }
+        }
+
+        // The spots 1.5 and 3 cm round about, then the other turns and tilts tried on this one.
+        private IEnumerable<Other> Around(Candidate best, ContactSpot spot, Vector3 palm)
+        {
+            var across = Vector3.Normalize(Vector3.Cross(spot.Normal, MathF.Abs(spot.Normal.X) < .9f ? Vector3.UnitX : Vector3.UnitY));
+            // Of a palm dragged deeper than it snaps every spot lies farther off.
+            var snap = MathF.Max(surface.Model(SnapRadius), Vector3.Distance(spot.Point, palm) + surface.Model(.015f));
+            for (var k = 0; k < 16 && owner.Placed == null; k++)
+            {
+                var way = Vector3.Transform(across, Quaternion.CreateFromAxisAngle(spot.Normal, k * 45 * Rad));
+                if (surface.Closest(spot.Point + way * surface.Model(k < 8 ? .015f : .03f), snap) is { } next && next.Actor == spot.Actor && Vector3.Distance(next.Point, palm) <= snap)
+                    yield return new Other(Place(owner.limb ?? owner.drag, next, best.Turn, best.Tilt, best.Cap), next);
+            }
+            foreach (var other in ranked)
+                if ((other.Turn, other.Tilt) != (best.Turn, best.Tilt))
+                    yield return new Other(other, spot);
         }
 
         /// <summary>The palm on <paramref name="spot"/>, turned about its normal and tilted (degrees), solved by <paramref name="solver"/> and scored.</summary>
@@ -1192,7 +1330,7 @@ public sealed class HandContactDrag
         /// <summary>
         /// The chosen placement written out: the drag's own solve of it (solved again when another placement came after it), the wrist brought into
         /// its range and the drawn hand's shift taken off as the solved forearm has it, the arm solved again each time so the palm keeps its
-        /// centre, then the hand turned and its wrist helper rolled by half the hand's roll. The pose, its locals in step, how far past its range
+        /// centre (not where the arm ends well off it: asked again it would too), then the hand turned and its wrist helper rolled by half the hand's roll. The pose, its locals in step, how far past its range
         /// the wrist still is, and where the last solve aimed the wrist.
         /// </summary>
         public (MotionTransform[] Target, MotionTransform[] Locals, float Excess, Vector3 Aim, bool Reached) Write(Candidate best)
@@ -1210,7 +1348,7 @@ public sealed class HandContactDrag
                 var kept = owner.Kept(hand, local, Start);
                 var turned = kept == local ? rotation : Quaternion.Normalize(parent * kept);
                 var wanted = best.Centre - Vector3.Transform(Palm.Centre, turned) - owner.Shift(target);
-                if (kept == local && Vector3.DistanceSquared(wanted, aim) < 1e-10f)
+                if (kept == local && Vector3.DistanceSquared(wanted, aim) < 1e-10f || Vector3.Distance(target[hand].Position, aim) > surface.Model(5 * ReachTolerance))
                     break;
                 (rotation, aim) = (turned, wanted);
                 target = solver.MoveTo(pose, aim, bend);

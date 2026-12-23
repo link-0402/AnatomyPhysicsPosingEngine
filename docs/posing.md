@@ -107,8 +107,9 @@ drag.Keep();   // pose is the one shown
   side changes. A layer under cloth is left out, as it is still inside there. A palm still settles only on the outer layer (`IsOuter`, a ray of 8 cm):
   skin that close to other skin has no room for a hand.
 - `HandContactDrag` never blocks for long: `FullBudget`, `LiftBudget` and `OtherBudget` (ms) cut the full solve's search. The quick one has no limit in time.
-  A release takes about 25 to 34 ms at worst on the heaviest bodies here (processor time, on a PC under full load; 14 to 30 before hands were backed out of
-  bodies), and some more the first time in a game, when .NET compiles it.
+  Half of the releases take under 8 to 27 ms, by character. The slowest are whole arms that can't hold the hand anywhere near a heavy body, where one solve alone can take 10 ms: at least two
+  places are tried whatever the budgets say, and 95% take under 27 to 41 ms on most bodies and 82 on `hrbody_chubby` (before hands were backed out 20 to 36), all on a PC other
+  programs kept at full load. The first release in a game takes some more, when .NET compiles it.
 - `IContactArm` is what it drags with; `ContactArm` is the plain one, a plugin's own drag can stand in. It hands over the drag's `ReachWay` as `Way`: the
   hand settles on a way of its own in there, so that the drag's own solve and the settling one never swap theirs. One `Keep` a frame keeps both,
   whether a hand settled or not.
@@ -121,9 +122,12 @@ drag.Keep();   // pose is the one shown
 - **A palm inside a body goes to the nearest skin however deep it was dragged** (up to 30 cm, `MaxBack`), while dragging too. Outside it still settles only
   within 6 cm. Deep in the middle of a body the nearest skin can change sides, and the palm then goes over in one step.
 - **A hand let go isn't left inside a body**, settled or out of reach. When nothing above has the fingers no deeper than 15 mm and the palm's middle outside, the
-  hand is backed straight out of the nearest skin, by as little as that takes (`Lifted` says how far), and then may touch nothing. Where the arm can't do that it
-  goes back the way it came. What even that leaves in is told: `InsideFinger`, `InsideDepth`, and `PalmInside` for the palm's middle.
-- While dragging, only a settled palm's fingers are lifted for it, and only as far as they open by themselves; a hand out of reach stays as dragged until it is let go.
+  hand is backed out, to the nearest place found on fourteen straight ways all round and the way it came (`Lifted` says how far), and then may touch nothing. When the budgets are used up only
+  the way it came is left, and the hand may go much farther than it had to. What even that leaves in is told: `InsideFinger`, `InsideDepth`, and `PalmInside` for the palm's middle.
+- **A settled hand backed out by more than 2 cm counts as out of reach** (`OutOfReach`): it isn't on its spot any more. `Miss` is how far the palm ends from its place there, in every
+  out of reach result, `Aim` where the hand was backed out to, null when it stayed as dragged.
+- While dragging, only a settled palm's fingers are lifted for it, by how deep they are, so they move as steadily as the palm; deep ones can still show inside. A hand out of reach stays as
+  dragged until it is let go.
 - `HandDepth` looks at the palm and at whole fingers. Both leave out a finger's base joint: the thumb's lies 10 to 15 mm in
   the skin under any palm that rests well.
 
@@ -221,30 +225,34 @@ characters, 2026-12-22, each with itself at 0.9 in front:
 
 `-- palms <folder> [name] [timed]` lets hands go on a partner: the folder's next character in front at 45, 50, 55, 60 and 70 cm and at 0.9, 1 and 1.15, both hands,
 the limb and the whole arm, dragged to 3 cm off and 3 cm under the skin of shoulder, chest and waist. Without time budgets; `timed` has them. A finger counts as
-inside past 17 mm, as the bench looks at more places of it than the solve. 2026-12-22, before and after hands were backed out:
+inside past 17 mm, as the bench looks at more places of it than the solve. It fails when a palm's middle or a finger past 20 mm is left in, named or not. Before hands were backed out, and now
+(2026-12-23):
 
 | | `reader` (37) | `reader-builds` (11) | `reader-tops` (6) |
 |---|---|---|---|
 | Hands let go | 13,320 | 3,960 | 2,160 |
 | with the palm's middle inside | 1,023 -> 0 | 305 -> 0 | 140 -> 0 |
 | its deepest | 98 -> 0 mm | 82 -> 0 | 63 -> 0 |
-| with a finger inside | 1,925 -> 6 | 544 -> 0 | 207 -> 0 |
+| with a finger inside | 1,925 -> 2 | 544 -> 0 | 207 -> 0 |
 | its deepest | 150 -> 18 mm | 150 -> 16 | 94 -> 17 |
-| of those not named | 1,404 -> 6 | 269 -> 0 | 74 -> 0 |
-| Palms that settle | 8,227 -> 9,107 | 2,730 -> 2,907 | 1,362 -> 1,401 |
-| within 2 mm of their gap | 7,105 -> 7,813 | 2,228 -> 2,351 | 920 -> 940 |
-| with a finger that touches | 7,905 -> 8,726 | 2,660 -> 2,826 | 1,279 -> 1,324 |
-| turned over 35 degrees by letting go, a quarter to a third of those that settle | 2,171 -> 2,405 | 886 -> 882 | 494 -> 497 |
-| Hands backed out by more than 2 cm | 491 | 241 | 108 |
-| how far, in the middle / 95 % / at most | 60 / 450 / 592 mm | 115 / 283 / 438 | 81 / 131 / 172 |
+| of those not named | 1,404 -> 2 | 269 -> 0 | 74 -> 0 |
+| Palms that settle, with nothing inside | 8,119 -> 9,031 | 2,670 -> 2,876 | 1,305 -> 1,400 |
+| within 2 mm of their gap | 6,999 -> 7,802 | 2,205 -> 2,348 | 919 -> 942 |
+| with a finger that touches | 7,805 -> 8,713 | 2,619 -> 2,816 | 1,240 -> 1,318 |
+| turned over 35 degrees by letting go, a quarter to a third of those that settle | 2,171 -> 2,322 | 886 -> 879 | 494 -> 495 |
+| Hands backed out by more than 2 cm | 443 | 223 | 95 |
+| how far, in the middle / 95 % / at most | 46 / 177 / 288 mm | 78 / 181 / 318 | 47 / 97 / 101 |
 
 - Most of what was inside came from hands that never settled: all of the palms on `reader` and 1,817 of the 1,925 fingers. A palm over 6 cm deep found no skin near enough and stayed where it was
   dragged, unnamed; one out of reach had only its fingers lifted. A settled palm could lie up to 11 mm in, in a hollow or behind a thin layer.
-- With the default budgets, on `hrbody_chubby` and `cotton_kurta`, none of 104 was left inside (before: 24 palms, 52 fingers), but hands go back farther when time runs out.
-- **While dragging**, a palm shown inside 920 times instead of 1,536 on `reader`, a finger 6,657 instead of 8,588. A hand out of reach still shows as dragged.
-- Drags in steps of 1 mm from 3 cm outside to 12 cm under the skin, 333,000 steps on `reader`: the palm shown moves over 5 cm in one 1,255 times instead of 1,472, over 2 cm 4,235
+- **With the default budgets**, 52 hands on each of four characters, on a PC at full load, before and after. None is left in (one finger at 18 mm in one of two runs), where 6 to 13 palms and 15 to 30
+  fingers were. Palms settled with nothing inside: 15 -> 15 on `hrbody_chubby`, 18 -> 24 on `cotton_kurta`, 20 -> 22 to 24 on `cotton_tabard`, 28 -> 28 on `vanilla_c0901`; about as many of
+  them at their gap (2 -> 3, 16 -> 18, 13 -> 15, 17 -> 18). The price is that letting go moves more hands far: over 5 cm 3 -> 25, 0 -> 5, 3 -> 5 and 3 -> 12, over 20 cm 0 -> 6, 0 -> 1, 0 and
+  0 -> 6, up to 61 cm when time runs out.
+- **While dragging**, a palm shown inside 920 times instead of 1,536 on `reader`, a finger 7,571 instead of 8,588. A hand out of reach still shows as dragged.
+- Drags in steps of 1 mm from 3 cm outside to 12 cm under the skin, 333,000 steps on `reader`: the palm shown moves over 5 cm in one 1,255 times instead of 1,472, over 2 cm 4,234
   instead of 4,191. The few more come from over 6 cm deep, where the palm used to stay in the body and now follows the nearest skin; its longest step there is 192 mm, over to the
-  body's other side, before 96, the fall into the body.
+  body's other side, before 96, the fall into the body. In the 315,000 with palm and hand nearly still a finger's joint turns over 5 degrees 787 times, over 10 137 and over 20 6 times, 24 at most.
 
 `-- limbs <folder> [name]` checks the sides, legs and palms on the face against the exact winding number, triangle by triangle, of the body built
 in the pose asked about. On the same 37, before and after the side became the winding number's and a leg's own hips stopped counting:

@@ -66,6 +66,8 @@ static class ContactTests
         PalmElsewhereForAFinger();
         PalmDraggedDeepComesOut();
         HandOutOfReachIsBackedOut();
+        BackedOutTheNearestWay();
+        FingersOpenSteadily();
         ContactLeavesTheDragsOwnWay();
         LettingGoKeepsTheTurn();
         PalmKeepsItsTurn();
@@ -1360,6 +1362,14 @@ static class ContactTests
         var (off, _, left) = OnChestWith(Here(new Shell(Hilly(at + aside * .03f - up * .012f, .12f, .03f))), thumb.Contains);
         Check("a thumb no lift brings out takes the palm off the body, as little as that needs", off is { InsideFinger: null, OutOfReach: false, Lifted: > .002f } && left.Max() <= HandContactDrag.TipInside + 1e-4f &&
             left[0] > HandContactDrag.TipInside - .003f && off.Touching.Length < 3, $"{Mm(left[0])}, lifted {Mm(off.Lifted)}, {Describe(off)}");
+        // In a pit too narrow for a stiff hand: farther off than a palm is ever lifted it isn't on its spot any more, and the result says by how much.
+        var spot = Here(new Shell(Torso)).Closest(OnChest, .1f)!.Value;
+        var side = Vector3.Normalize(Vector3.Cross(spot.Normal, Vector3.UnitY));
+        Shell[] pit = [new Shell(Torso), .. Enumerable.Range(0, 4).Select(k => new Shell(Ball(spot.Point + spot.Normal * .04f + Vector3.Transform(side, Quaternion.CreateFromAxisAngle(spot.Normal, k * MathF.PI / 2)) * .08f, .06f)))];
+        int[] stiff = [.. PalmRig.For(Whole.Rig, "j_te_l")!.Fingers.Chains.SelectMany(c => c.Bones)];
+        var away = OnChestWith(Here(pit), stiff.Contains).Result;
+        Check("a palm taken off by more than it is ever lifted counts as short of its spot, by as much", away is { Snapped: true, InsideFinger: null, OutOfReach: true, Lifted: > HandContactDrag.MaxPalmLift, Miss: { } miss } &&
+            MathF.Abs(miss - away.Lifted) <= .002f, $"lifted {Mm(away.Lifted)}, {Mm(away.Miss ?? 0)} short, {Describe(away)}");
     }
 
     /// <summary>A drag that remembers where its last solve left the hand, and those before it.</summary>
@@ -1483,6 +1493,10 @@ static class ContactTests
                 var pose = contact.Apply(Whole.Pose, plain, aim, 0, true);
                 var (dragged, (centre, finger)) = (Deep(partner, plain), Deep(partner, pose));
                 var hand = contact.Palm.Hand;
+                float gap = ContactFits.Gap(ContactFit.Natural), scale = scaled ? partner.Scale : 1;
+                var spot = middle + Vector3.UnitZ * (.13f + gap / scale);
+                float missed = MathF.Abs(contact.Last!.Miss!.Value - Vector3.Distance(contact.Palm.CentreOf(pose[hand]), spot) * scale);
+                Check($"how far a hand backed out stops short is told from where it ends{(scaled ? " at 0.85" : "")}{(whole ? ", the whole arm" : "")}", missed < .003f, $"{Mm(missed)} off");
                 Check($"a hand out of reach isn't left inside a partner{(scaled ? " at 0.85" : "")}{(whole ? ", the whole arm" : "")}", contact.Last is { OutOfReach: true, InsideFinger: null, PalmInside: 0, Aim: not null } result && dragged.Palm > .05f &&
                     centre <= 1e-4f && finger <= HandContactDrag.TipInside + 1e-4f && MathF.Max(centre, finger - HandContactDrag.TipInside) > -.02f && result.Lifted > .05f && Vector3.Distance(result.Aim.Value, pose[hand].Position) < .003f,
                     $"{Mm(dragged.Palm)} and {Mm(dragged.Finger)} deep before, {Mm(centre)} and {Mm(finger)} after, {Mm(contact.Last!.Lifted)} back; {Describe(contact.Last)}");
@@ -1492,6 +1506,60 @@ static class ContactTests
         var (buried, _, stays) = Drop(all, new(.35f, 1.25f, .2f));
         var deep = Deep(all, stays);
         Check("a hand nothing brings out is named with its depth, the palm's too", buried is { InsideFinger: not null, InsideDepth: > .03f, PalmInside: > .03f } && deep.Palm > .1f, $"{buried!.InsideFinger} {Mm(buried.InsideDepth)}, palm {Mm(buried.PalmInside)}");
+    }
+
+    static void BackedOutTheNearestWay()
+    {
+        // A thin body with a thick one on the side its nearest skin is on: straight out of that skin is on through the thick one.
+        foreach (bool whole in new[] { false, true })
+        {
+            var middle = new Vector3(.3f, 1.25f, whole ? .68f : .45f);
+            var bodies = Here(new Shell(Capsule(middle - Vector3.UnitY * .5f, middle + Vector3.UnitY * .5f, .06f), 1), new Shell(Ball(middle - Vector3.UnitZ * .15f, .11f), 0));
+            var (contact, drag) = Contact("j_te_l", bodies, whole);
+            contact.Placed = middle + Vector3.UnitZ * .06f;
+            var aim = AimFor(drag, contact.Palm, middle - Vector3.UnitZ * .035f);
+            var plain = drag.MoveTo(Whole.Pose, aim, 0);
+            var pose = contact.Apply(Whole.Pose, plain, aim, 0, true);
+            var (dragged, (centre, finger), result) = (Deep(bodies, plain), Deep(bodies, pose), contact.Last!);
+            Check($"a hand is backed out the nearest way, not out of the nearest skin{(whole ? ", the whole arm" : "")}", dragged.Palm > .01f && result is { OutOfReach: true, InsideFinger: null, PalmInside: 0 } && centre <= 1e-4f &&
+                finger <= HandContactDrag.TipInside + 1e-4f && result.Lifted < .1f, $"{Mm(dragged.Palm)} and {Mm(dragged.Finger)} deep before, {Mm(centre)} and {Mm(finger)} after, {Mm(result.Lifted)} back; {Describe(result)}");
+        }
+    }
+
+    static void FingersOpenSteadily()
+    {
+        // Along a partner's front, over a knob the fingers go into: from its one side they come out by lifting, from its middle lifting helps as little as not.
+        Vector3 middle = new(.15f, 1.2f, .5f);
+        float most = 0, lifted = 0, deepest = 0;
+        int steps = 0, inside = 0;
+        for (int side = 0; side < 4; side++)
+        {
+            var partner = Here(new Shell(Ball(middle, .16f, 96, 192), 1), new Shell(Ball(middle + new Vector3(-.01f, .06f, -.17f), .025f + .01f * side, 48, 96), 1));
+            var (contact, drag) = Contact("j_te_l", partner);
+            var palm = contact.Palm;
+            int[] bones = [.. palm.Fingers.Chains.SelectMany(c => c.Bones)];
+            MotionTransform[]? was = null;
+            for (int i = 0; i <= 400; i++)
+            {
+                var aim = middle + new Vector3(.02f, -.12f + i * .0004f, -.175f) - palm.CentreOf(Whole.Pose[palm.Hand]) + Whole.Pose[palm.Hand].Position;
+                var pose = contact.Apply(Whole.Pose, drag.MoveTo(Whole.Pose, aim, 0), aim, 0, false);
+                drag.Keep();
+                if (contact.Last is not { Snapped: true, OutOfReach: false }) { was = null; continue; }
+                var now = MotionMath.LocalSpace(Whole.Rig, pose);
+                float open = bones.Max(b => Degrees(Whole.Rig.Bones[b].Reference.Rotation, now[b].Rotation));
+                lifted = MathF.Max(lifted, bones.Max(b => Degrees(MotionMath.LocalSpace(Whole.Rig, Whole.Pose)[b].Rotation, now[b].Rotation)));
+                if (Deep(partner, pose).Finger > HandContactDrag.TipInside) inside++;
+                deepest = MathF.Max(deepest, Deep(partner, pose).Finger);
+                if (was != null && Vector3.Distance(palm.CentreOf(pose[palm.Hand]), palm.CentreOf(was[palm.Hand])) < .002f && Degrees(pose[palm.Hand].Rotation, was[palm.Hand].Rotation) < 2)
+                {
+                    steps++;
+                    var before = MotionMath.LocalSpace(Whole.Rig, was);
+                    most = MathF.Max(most, bones.Max(b => Degrees(before[b].Rotation, now[b].Rotation)));
+                }
+                was = pose;
+            }
+        }
+        Check("a dragged hand's fingers open and close steadily", steps > 1000 && lifted > 10 && most < 5, $"{steps} steps of the palm under 2 mm, {most:F1} degrees a step at most, {lifted:F0} open at most, {inside} frames with one inside, {Mm(deepest)} at most");
     }
 
     static void ContactLeavesTheDragsOwnWay()
