@@ -179,7 +179,7 @@ drag.Keep();   // pose is the one shown
 - **Contact can come in at any time of a drag**, when the bodies are read or it is switched on again: the hand goes on from the plain drag's pose, as that is what was shown. For that `Keep` has to be called
   for every pose shown, those without an `Apply` too.
 - The palm keeps the last frame's turn and tilt, carried over the skin, until another scores better by more than turning there costs (a point for 5°). The full solve on release goes by the same rule, so
-  letting go doesn't turn the hand away from where it was going.
+  letting go rarely turns a hand that lay still (about 1 in 100 by over 20 degrees), but for a finger or the palm that would stay in a body.
 - **A whole arm solves only the drag itself.** From there its limb alone takes the palm to the skin, lifts it for a finger and backs it out, the elbow swung aside if need be; the whole arm solves again where
   that doesn't get there or the elbow would lie in a body.
 - **Fingers open as a hand's do** (`FingerBack`): a curled one comes straight first, all its joints together, and only a straight one bends back, the base joint up to 30°, the middle one 5
@@ -333,25 +333,25 @@ characters, 2026-12-22, each with itself at 0.9 in front:
 
 `-- palms <folder> [name] [timed]` lets hands go on a partner: the folder's next character in front at 45, 50, 55, 60 and 70 cm and at 0.9, 1 and 1.15, both hands,
 the limb and the whole arm, dragged to 3 cm off and 3 cm under the skin of shoulder, chest and waist. Without time budgets; `timed` has them. A finger counts as
-inside past 17 mm, as the bench looks at more places of it than the solve. It fails when a palm's middle or a finger past 20 mm is left in, named or not. Before hands were backed out, when they first were,
-and since a drag goes on from what it showed (2026-12-23):
+inside past 17 mm, as the bench looks at more places of it than the solve. It fails when a palm's middle or a finger past 20 mm is left in, named or not. Before hands were backed out, when they first were, and
+now (2026-12-23):
 
 | | `reader` (37) | `reader-builds` (11) | `reader-tops` (6) |
 |---|---|---|---|
 | Hands let go | 13,320 | 3,960 | 2,160 |
-| with the palm's middle inside | 1,023 -> 0 | 305 -> 0 | 140 -> 0 |
+| with the palm's middle inside | 1,023 -> 0 -> 0 | 305 -> 0 -> 0 | 140 -> 0 -> 0 |
 | its deepest | 98 -> 0 mm | 82 -> 0 | 63 -> 0 |
 | with a finger inside | 1,925 -> 2 -> 0 | 544 -> 0 -> 0 | 207 -> 0 -> 0 |
 | its deepest | 150 -> 18 -> 15 mm | 150 -> 16 -> 15 | 94 -> 17 -> 15 |
 | of those not named | 1,404 -> 2 -> 0 | 269 -> 0 -> 0 | 74 -> 0 -> 0 |
-| Palms that settle, with nothing inside | 8,119 -> 9,031 -> 9,338 | 2,670 -> 2,876 -> 3,124 | 1,305 -> 1,400 -> 1,606 |
-| within 2 mm of their gap | 6,999 -> 7,802 -> 8,158 | 2,205 -> 2,348 -> 2,520 | 919 -> 942 -> 1,057 |
-| with a finger that touches | 7,805 -> 8,713 -> 8,952 | 2,619 -> 2,816 -> 3,057 | 1,240 -> 1,318 -> 1,504 |
-| turned over 35 degrees by letting go | 2,171 -> 2,322 -> 1,786 | 886 -> 879 -> 757 | 494 -> 495 -> 544 |
-| Letting go moves the palm over 5 cm | - -> 1,528 -> 864 | - -> 669 -> 471 | - -> 261 -> 223 |
-| over 20 cm | - -> 27 -> 10 | - -> 13 -> 1 | 0 |
-| Hands backed out by more than 2 cm | - -> 443 -> 254 | - -> 223 -> 103 | - -> 95 -> 22 |
-| how far, in the middle / 95 % / at most | 46 / 177 / 288 -> 44 / 114 / 298 mm | 78 / 181 / 318 -> 57 / 146 / 198 | 47 / 97 / 101 -> 29 / 45 / 46 |
+| Palms that settle, with nothing inside | 8,119 -> 9,031 -> 9,312 | 2,670 -> 2,876 -> 3,142 | 1,305 -> 1,400 -> 1,597 |
+| within 2 mm of their gap | 6,999 -> 7,802 -> 8,323 | 2,205 -> 2,348 -> 2,551 | 919 -> 942 -> 1,081 |
+| with a finger that touches | 7,805 -> 8,713 -> 9,021 | 2,619 -> 2,816 -> 3,075 | 1,240 -> 1,318 -> 1,541 |
+| turned over 35 degrees by letting go | 2,171 -> 2,322 -> 1,727 | 886 -> 879 -> 756 | 494 -> 495 -> 576 |
+| Letting go moves the palm over 5 cm | - -> 1,528 -> 799 | - -> 669 -> 400 | - -> 261 -> 229 |
+| over 20 cm | - -> 27 -> 2 | - -> 13 -> 7 | 0 |
+| Hands backed out by more than 2 cm | - -> 443 -> 283 | - -> 223 -> 91 | - -> 95 -> 26 |
+| how far, in the middle / 95 % / at most | 46 / 177 / 288 -> 37 / 84 / 227 mm | 78 / 181 / 318 -> 46 / 155 / 256 | 47 / 97 / 101 -> 29 / 49 / 72 |
 
 - Most of what was inside came from hands that never settled: all of the palms on `reader` and 1,817 of the 1,925 fingers. A palm over 6 cm deep found no skin near enough and stayed where it was
   dragged, unnamed; one out of reach had only its fingers lifted. A settled palm could lie up to 11 mm in, in a hollow or behind a thin layer.
@@ -366,37 +366,34 @@ and since a drag goes on from what it showed (2026-12-23):
   | over 20 cm | 5 or 6 -> 1 | 1 or 2 -> 1 | 0 -> 0 | 0 -> 0 | 5 or 6 -> 1 |
   | the farthest | 389 -> 301 mm | 256 -> 211 | 184 -> 104 | 86 -> 91 | 606 -> 362 |
   | Settled with nothing inside | 15 or 17 -> 25 or 26 | 24 -> 27 | 26 -> 31 | 24 or 26 -> 31 | 29 or 30 -> 41 |
-- **While dragging**, a palm shown inside 296 times on `reader`, 920 before and 1,536 before hands were backed out; a finger 7,011, 7,571 and 8,588 times.
-- Drags in steps of 1 mm from 3 cm outside to 12 cm under the skin, 333,000 steps on `reader`: the palm shown moves over 5 cm in one 2 times, before 1,255, and over 2 cm 19 times, before 4,234. The plain
-  drag itself does so 1,410 times. With the palm over 6 cm deep the longest step is 9 mm, before 192. In the 324,000 with palm and hand nearly still a finger's joint turns 8 degrees at most, before 24.
-- **Since fingers open as a hand's do** the same drops still leave no palm inside. A finger is over 17 mm in 22, 1 and 0 times instead of 2, 0 and 0, 19 mm at most, 20 of them on the chest: the
-  solve, which looks at fewer places of a finger, has none of them over 15. Settled with nothing inside: 8,926, 2,864 and 1,386, 0.4 to 1.2% fewer; backed out by more than 2 cm 525, 234 and 105 instead of 443, 223 and 95. A finger's joint turns over 5 degrees under a nearly still palm 614
-  times instead of 787 on `reader`, over 20 never.
+- **While dragging**, a palm shown inside 248 times on `reader`, 920 before and 1,536 before hands were backed out; a finger 6,905, 7,571 and 8,588 times.
+- Drags in steps of 1 mm from 3 cm outside to 12 cm under the skin, 333,000 steps on `reader`: the palm shown moves over 5 cm in one 2 times, before 1,255, and over 2 cm 15 times, before 4,234. The plain
+  drag itself does the latter 1,410 times. With the palm over 6 cm deep the longest step is 9 mm, before 192. In the 324,740 with palm and hand nearly still a finger's joint turns 8 degrees at most, before 24.
 
 `-- steady <folder> [name]` tells how steadily a hand is dragged: the left one, by its limb and by the whole arm, from the side to a partner's shoulder, chest and waist, 12 cm into them, and 20 cm along them
-3 cm under the skin, in steps of 1 and 5 mm. It is let go every 2 cm, and the drag goes on from the frame before. Nothing passes or fails. Before the drag went on from what it showed -> since (2026-12-23):
+3 cm under the skin, in steps of 1 and 5 mm. It is let go every 2 cm, and the drag goes on from the frame before. Nothing passes or fails. Before the drag went on from what it showed -> now (2026-12-23):
 
 | On `reader`, mm | in the middle | 99 % within | longest | over 2 cm / 5 cm, of 1,000 |
 |---|---|---|---|---|
-| the palm in 1 mm of mouse | 0.8 -> 0.8 | 13.9 -> 4.9 | 192 -> 63 | 7.5 / 1.4 -> 0 / 0 |
-| the fingertip that goes farthest | 1.0 -> 1.1 | 80 -> 8 | 507 -> 74 | 24 / 12 -> 0.1 / 0 |
+| the palm in 1 mm of mouse | 0.8 -> 0.8 | 13.9 -> 4.9 | 192 -> 24 | 7.5 / 1.4 -> 0 / 0 |
+| the fingertip that goes farthest | 1.0 -> 1.1 | 80 -> 8 | 507 -> 37 | 24 / 12 -> 0.1 / 0 |
 | the palm, more than 6 cm deep | 1.0 -> 1.0 | 75 -> 7.8 | 192 -> 8 | 22 / 14 -> 0 / 0 |
-| the palm as contact takes hold or ends | 39 -> 2.2 | 98 -> 7.0 | 120 -> 8 | 768 / 165 -> 0 / 0 |
-| a fingertip then | 170 -> 8 | 433 -> 8.3 | 507 -> 9 | 994 / 914 -> 0 / 0 |
-| the palm in 5 mm of mouse | 3.8 -> 4.1 | 50 -> 21 | 192 -> 41 | 34 / 9.2 -> 11 / 0 |
-| the fingertip that goes farthest | 5.4 -> 5.6 | 227 -> 41 | 507 -> 63 | 114 / 57 -> 247 / 0 |
-| the elbow in 5 mm | 2.2 -> 2.6 | 63 -> 29 | 314 -> 94 | 50 / 16 -> 32 / 0 |
-| the palm when let go | 0 -> 0.2 | 132 -> 118 | 441 -> 400 | 281 / 129 -> 261 / 106 |
-| the same, sliding along with contact on before and after | 0 -> 0 | 61 -> 110 | 307 -> 400 | 103 / 23 -> 156 / 45 |
-| a fingertip then, the fingers as they were | 0 -> 0 | 327 -> 394 | 769 -> 632 | 426 / 249 -> 271 / 208 |
+| the palm as contact takes hold or ends | 39 -> 2.1 | 98 -> 7.4 | 120 -> 8 | 768 / 165 -> 0 / 0 |
+| a fingertip then | 170 -> 8 | 433 -> 8.2 | 507 -> 9 | 994 / 914 -> 0 / 0 |
+| the palm in 5 mm of mouse | 3.8 -> 4.1 | 50 -> 21 | 192 -> 40 | 34 / 9.2 -> 12 / 0 |
+| the fingertip that goes farthest | 5.4 -> 5.6 | 227 -> 41 | 507 -> 46 | 114 / 57 -> 249 / 0 |
+| the elbow in 5 mm | 2.2 -> 2.6 | 63 -> 30 | 314 -> 41 | 50 / 16 -> 33 / 0 |
+| the palm when let go | 0 -> 0.1 | 132 -> 116 | 441 -> 296 | 281 / 129 -> 239 / 98 |
+| the same, sliding along with contact on before and after | 0 -> 0 | 61 -> 80 | 307 -> 296 | 103 / 23 -> 133 / 33 |
+| a fingertip then, the fingers as they were | 0 -> 0 | 327 -> 386 | 769 -> 713 | 426 / 249 -> 231 / 171 |
 
-- The longest steps left are the plain drag's own, which goes up to 124 mm in one there. On `reader-builds` a palm goes 55 mm at most for 1 mm of mouse, before 187, on `reader-tops` 47, before 126.
-- **To and fro**: a palm goes back over 3 mm on its step before, while the plain drag goes on, 116 times in the 403,000 steps of 1 mm (196 before the drag went on from what it showed, 210 while the spot was
-  moved by the whole way), over 6 mm once (153, 3). Most of the rest looked at closely was a whole arm whose spot is in reach in one frame and not in the next, which it did before too.
+- The plain drag goes up to 124 mm in one there. On `reader-builds` a palm goes 44 mm at most for 1 mm of mouse, before 187, on `reader-tops` 59, before 126.
+- **To and fro**: a palm goes back over 3 mm on its step before, while the plain drag goes on, 115 times in the 403,000 steps of 1 mm (196 before the drag went on from what it showed, 210 while the spot was
+  moved by the whole way), over 6 mm 7 times (153, 3). Most of the rest looked at closely was a whole arm whose spot is in reach in one frame and not in the next, which it did before too.
 - **What letting go still moves** is mostly the rest of a way: a hand that contact turns round is let go before it got there. Before, it had made that way in one step while dragged. The fingers curl onto the
   skin then too, which moves their tips by 6 to 7 cm in the middle.
-- Contact takes 0.16 ms of a frame in the middle on `reader`, 95% under 2.1 and 99% under 3.6, before 0.24, 3.4 and 5.6; on `reader-builds` 0.52, 3.5 and 7.3, before 0.82, 5.4 and 8.7. It leaves 195 and
-  573 KB of garbage, before 256 and 719.
+- Contact takes 0.28 ms of a frame in the middle on `reader`, 95% under 2.1 and 99% under 3.4, before 0.24, 3.4 and 5.6; on `reader-builds` 0.89, 3.7 and 6.3, before 0.82, 5.4 and 8.7. It leaves 235 and
+  697 KB of garbage, before 256 and 719.
 
 `-- rests <folder> [name] [timed]` tells how natural a hand let go looks: standing, striding and sitting, the arm hanging or held forward, the hand flat, relaxed, cupped and gripping, left and
 right, dragged to 1 to 5.5 cm off 13 places of the own body and 8 of a partner's and let go there, the limb and the whole arm in turn. Vanilla skeletons get the end joints body mods have. It fails when a
@@ -405,20 +402,22 @@ finger is bent back past what a hand does. Before fingers opened as a hand's do,
 | | `reader` (37) | `reader-builds` (11) | `reader-tops` (6) |
 |---|---|---|---|
 | Hands let go | 37,296 | 11,088 | 6,048 |
-| that settle | 28,007 -> 28,041 | 8,594 -> 8,638 | 4,557 -> 4,571 |
+| that settle | 28,007 -> 29,237 | 8,594 -> 9,111 | 4,557 -> 4,734 |
 | a base joint over 30° back | 3.5% -> 0 | 3.7% -> 0 | 2.7% -> 0 |
 | a middle joint over 5° | 16.3% -> 0 | 24.7% -> 0 | 21.6% -> 0 |
 | an end joint over 10° | 5.8% -> 0 | 14.7% -> 0 | 13.3% -> 0 |
 | the worst of the three joints | 45 / 40 / 40° -> 30 / 5 / 10° | the same | the same |
-| the wrist off its rest, in the middle / 95% | 65 / 115° -> 64 / 112° | 68 / 114 -> 67 / 113 | 71 / 112 -> 71 / 111 |
-| the wrist within 15° of an end of its range | 29.0% -> 23.3% | 32.2% -> 25.9% | 30.8% -> 24.8% |
-| the hand turned by letting go, in the middle / 95% | 15 / 96° -> 15 / 96° | 30 / 97 -> 30 / 98 | 30 / 98 -> 16 / 96 |
-| within 2 mm of the gap | 24,610 -> 25,224 | 7,300 -> 7,553 | 3,558 -> 3,875 |
-| three fingers touch | 22,066 -> 25,729 | 6,660 -> 7,950 | 3,501 -> 4,147 |
-| fingers that touch | 98,609 -> 111,507 | 29,502 -> 34,504 | 15,495 -> 18,035 |
+| the wrist off its rest, in the middle / 95% | 65 / 115° -> 70 / 115° | 68 / 114 -> 72 / 116 | 71 / 112 -> 75 / 112 |
+| the wrist within 15° of an end of its range | 29.0% -> 26.4% | 32.2% -> 29.0% | 30.8% -> 28.9% |
+| the hand turned by letting go, in the middle / 95% | 15 / 96° -> 0 / 96° | 30 / 97 -> 0 / 95 | 30 / 98 -> 0 / 95 |
+| within 2 mm of the gap | 24,610 -> 26,717 | 7,300 -> 8,230 | 3,558 -> 3,975 |
+| three fingers touch | 22,066 -> 27,220 | 6,660 -> 8,519 | 3,501 -> 4,235 |
+| fingers that touch | 98,609 -> 118,142 | 29,502 -> 36,871 | 15,495 -> 18,549 |
 | the palm's middle inside | 2 -> 0 | 0 -> 0 | 0 -> 0 |
-| a finger over 17 mm inside, settled or not | 42 -> 23 | 5 -> 8 | 0 -> 0 |
+| a finger over 17 mm inside, settled or not | 42 -> 10 | 5 -> 3 | 0 -> 0 |
+| the deepest | 26 mm | 55 mm | 15 mm |
 
+- Two of the three on `reader-builds` are let go on the inner thigh of `hrbody_chubby` with a gripping hand, 55 mm in: no way tried leads out there.
 - The wrist stays near an end of its range mostly on the partner's belly, hip and thigh fronts and the own lower back (68 to 88% of the hands there on `reader-builds`).
 - **Time**, the processor's, with the default budgets, before and after in turns on a PC at full load: a dragged frame 0.70 -> 0.75 ms on `vanilla_c0801`,
   1.38 -> 1.55 on `hrbody_chubby` and 1.70 -> 1.92 on `cotton_kurta`; a release 4.3 -> 4.4, 10.6 -> 10.7 and 7.9 -> 8.0, 95% of them 17 -> 16, 32 -> 33 and 23 -> 23.
