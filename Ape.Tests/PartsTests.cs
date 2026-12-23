@@ -12,7 +12,7 @@ static class PartsTests
     static readonly bool[] Both = [true, false];
 
     // Bones by their place in the body, metres. The hard shaft runs forward, the soft one down, the tail back and down.
-    static readonly Vector3 TailRoot = new(0, 1, -.1f), TailWay = Vector3.Normalize(new(0, -.5f, -.87f)), Hole = new(0, .85f, 0), Mouth = new(0, 1.42f, .1f);
+    static readonly Vector3 TailRoot = new(0, 1, -.1f), TailWay = Vector3.Normalize(new(0, -.5f, -.87f)), Hole = new(0, .85f, 0), Mouth = new(0, 1.42f, .1f), Tongue = Mouth + new Vector3(0, -.004f, -.06f);
     static Vector3 HardAt(int i) => new(0, .9f, .1f + i * .03f);
     static Vector3 SoftAt(int i) => new(0, .88f - i * .025f, .1f);
     static Vector3 TailAt(int i) => TailRoot + TailWay * i * .15f;
@@ -23,7 +23,7 @@ static class PartsTests
 
     static SkeletonInput Bones(Func<string, bool>? has = null, BoneTransform? root = null, Func<int, Vector3>? tail = null)
     {
-        var all = new List<(string Name, Vector3 At)> { ("n_root", default), ("j_kosi", new(0, 1, 0)), ("j_kao", new(0, 1.45f, 0)), ("iv_omanko", Hole + new Vector3(0, .03f, 0)), ("iv_koumon", Hole + new Vector3(0, .03f, -.05f)) };
+        var all = new List<(string Name, Vector3 At)> { ("n_root", default), ("j_kosi", new(0, 1, 0)), ("j_kao", new(0, 1.45f, 0)), ("j_f_bero_01", Tongue), ("iv_omanko", Hole + new Vector3(0, .03f, 0)), ("iv_koumon", Hole + new Vector3(0, .03f, -.05f)) };
         for (int i = 0; i < 6; i++) all.Add((Hard[i], HardAt(i)));
         for (int i = 0; i < 4; i++) all.Add((Soft[i], SoftAt(i)));
         for (int i = 0; i < 5; i++) all.Add((Tail[i], (tail ?? TailAt)(i)));
@@ -323,6 +323,10 @@ static class PartsTests
         Check("parts: a beard changes nothing", LipsOff(bearded) < .8f && CornersOff(bearded) < 2, $"{LipsOff(bearded):F2} mm");
         Check("parts: one lip is none, and it says so", Faced(Lips(has: upper => upper)) is { Lips: null } single && single.Missing.Any(m => m.StartsWith("Lips")) && Body(801, null, (Legs, Lips())).Parts().Lips == null);
 
+        var gaping = Array.ConvertAll(Body(801, null, (FaceModel, Lips())).Bones, b => b.Name.StartsWith("j_f_") ? b.Reference * Matrix4x4.CreateTranslation(0, -.02f, 0) : b.Reference * Matrix4x4.CreateTranslation(.1f, 0, 0));
+        Check("parts: the back of the mouth is the tongue's root, faces the lips and goes with the head alone", lips.Back is { } inmost && Vector3.Distance(inmost.Rest, Tongue) < 1e-5f && Vector3.Dot(inmost.RestFacing, Vector3.Normalize(lips.Middle.Rest - Tongue)) > .999f && Vector3.Distance(inmost.At(gaping).At, Tongue + new Vector3(.1f, 0, 0)) < 1e-5f);
+        Check("parts: no tongue, no back, but lips", Body(801, Bones(b => b != "j_f_bero_01"), (FaceModel, Lips())).Parts().Lips is { Back: null } mute && LipsOff(mute) < .8f);
+
         // ---- Never on these
         Check("parts: a grown body has them all", Whole(801) is { Front: not null, Rear: not null, Shaft: not null, Tail: not null, Lips: not null, Missing.Length: 0 } all && all.Ear(true) != null && all.Ear(false) != null, string.Join(" ", Whole(801).Missing));
         foreach (ushort race in new ushort[] { 1101, 1201, 1104, 104, 1804 })
@@ -384,5 +388,6 @@ static class PartsTests
         lips.LeftCorner.At(model);
         lips.RightCorner.At(model);
         lips.Middle.At(model);
+        lips.Back?.At(model);
     }
 }

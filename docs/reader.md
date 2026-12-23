@@ -229,7 +229,9 @@ float half = parts.Front!.HalfWidth(model, at, way);          // how far its sid
 - **Lips** are looked for on what is seen first from the front: the face runs on into the mouth, and its teeth are often skin by
   their name. `Upper` and `Lower` are the middle of the skin each lip's bones carry at least half of, in the middle third of
   the mouth. The corners are where both lips' bones hold the skin alike. `Middle` is at the height where the lips meet, as far
-  forward as they are, and isn't on the skin. Beards and brows don't count.
+  forward as they are, and isn't on the skin. Beards and brows don't count. `Back` is the back of the mouth, where the tongue is
+  rooted (`j_f_bero_01` at rest): the inside runs straight back to there, 52 to 100 mm behind the lips. It goes with the head
+  alone, however the mouth opens or the tongue moves, and is null on a face without a tongue's bone.
 
 ## Tests
 
@@ -253,4 +255,5 @@ two versions of the library.
 
 `partstests` and `parts <folder>` do the same for the parts. It fails when one of the game's own bodies lacks the tail or ears
 its race has or has one it hasn't, a woman has a shaft, a face no lips, left and right ears differ by over 2 mm on the game's own
-bodies, a spot is off the mesh or faces in, the lips aren't in order from top to bottom, or the corners not left and right of them.
+bodies, a spot is off the mesh or faces in, the lips aren't in order from top to bottom, the corners not left and right of them, or the back of the mouth not
+straight in from them.

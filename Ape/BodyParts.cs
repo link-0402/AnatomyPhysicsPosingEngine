@@ -51,8 +51,11 @@ public sealed record BodyOpening(BodySpot Spot, BodySpot[] Left, BodySpot[] Righ
     }
 }
 
-/// <summary>The lips as seen from the front. Middle lies between them, as far forward as they are, and isn't on the skin.</summary>
-public sealed record BodyLips(BodySpot Upper, BodySpot Lower, BodySpot LeftCorner, BodySpot RightCorner, BodySpot Middle);
+/// <summary>
+/// The lips as seen from the front. Middle lies between them, as far forward as they are, and isn't on the skin. Back is the
+/// back of the mouth, where the tongue is rooted: it faces the lips and goes with the head alone. Null without a tongue's bone.
+/// </summary>
+public sealed record BodyLips(BodySpot Upper, BodySpot Lower, BodySpot LeftCorner, BodySpot RightCorner, BodySpot Middle, BodySpot? Back);
 
 /// <summary>
 /// The openings, shaft, tail, ears and lips, measured on the body's triangles at rest. The bones alone say nothing: skeletons
@@ -84,7 +87,7 @@ public sealed class BodyParts {
     internal IEnumerable<BodySpot> Spots() {
         var openings = new[] { Front, Rear }.OfType<BodyOpening>().SelectMany(o => o.Left.Concat(o.Right).Append(o.Spot).Concat(o.Inner is { } inner ? [inner] : []));
         var tubes = ears.Append(Shaft).Append(Tail).OfType<BodyTube>().SelectMany(t => t.Rings.Select(r => r.Middle).Append(t.Tip));
-        return openings.Concat(tubes).Concat(Lips is { } l ? [l.Upper, l.Lower, l.LeftCorner, l.RightCorner, l.Middle] : []);
+        return openings.Concat(tubes).Concat(Lips is { } l ? new[] { l.Upper, l.Lower, l.LeftCorner, l.RightCorner, l.Middle, l.Back }.OfType<BodySpot>() : []);
     }
 
     internal static BodyParts Measure(CharacterBody body, Scratch scratch) => new(body, scratch);
@@ -495,7 +498,15 @@ public sealed class BodyParts {
         Carry(body, carried, under.At.Face, under.At.Bary, .5f);
         var facing = one.RestFacing + other.RestFacing;
         var place = new Vector3(low.X + centre * cell, low.Y + between.Average() * cell, (one.Rest.Z + other.Rest.Z) / 2);
-        return new(one, other, On(left), On(right), BodySpot.In(body, BodyArea.Head, BodySide.Middle, Cover.Skin, place, facing.Length() > .1f ? Vector3.Normalize(facing) : Vector3.UnitZ, carried));
+        return new(one, other, On(left), On(right), BodySpot.In(body, BodyArea.Head, BodySide.Middle, Cover.Skin, place, facing.Length() > .1f ? Vector3.Normalize(facing) : Vector3.UnitZ, carried), Back());
+
+        BodySpot? Back() {
+            int tongue = body.BoneNamed("j_f_bero_01"), head = body.BoneNamed("j_kao");
+            if (tongue < 0 || head < 0) return null;
+            var root = body.Bones[tongue].Reference.Translation;
+            var outward = place - root;
+            return outward.Length() < .01f ? null : BodySpot.In(body, BodyArea.Head, BodySide.Middle, Cover.Mouth, root, Vector3.Normalize(outward), new() { [head] = 1 });
+        }
 
         Vector2 Flat(int v) => new(body.Rest[v].X, body.Rest[v].Y);
         static float Cross(Vector2 a, Vector2 b) => a.X * b.Y - a.Y * b.X;

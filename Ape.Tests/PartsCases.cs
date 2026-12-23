@@ -83,6 +83,9 @@ static class PartsCases
             foreach (var spot in new[] { lips.Upper, lips.Lower, lips.LeftCorner, lips.RightCorner }) spots.Add(("lips", spot, Vector3.UnitZ));
             float at = lips.Middle.Rest.Y;
             if (!(lips.Upper.Rest.Y > at && at > lips.Lower.Rest.Y)) wrong.Add("LIPS OUT OF ORDER");
+            // Straight in from the lips: 52 to 100 mm on the game's own.
+            var deep = lips.Back is { } back ? lips.Middle.Rest - back.Rest : default;
+            if (deep.Z is < .04f or > .12f || MathF.Abs(deep.X) > .005f || MathF.Abs(deep.Y) > .03f) wrong.Add($"MOUTH'S BACK {P(deep)}");
             if (!(lips.LeftCorner.Rest.X > MathF.Max(lips.Upper.Rest.X, lips.Lower.Rest.X) + .005f && lips.RightCorner.Rest.X < MathF.Min(lips.Upper.Rest.X, lips.Lower.Rest.X) - .005f)) wrong.Add("CORNERS");
         }
         // An opening's mouth lies between the skin before and behind it.
@@ -90,7 +93,7 @@ static class PartsCases
         if (off > 1) wrong.Add("OFF THE MESH");
         wrong.AddRange(spots.Where(s => Vector3.Dot(s.Spot.RestFacing, s.Out) <= 0).Select(s => $"{s.Name} at {P(s.Spot.Rest)} FACES IN"));
 
-        string mouth = parts.Lips is { } m ? $"{Yz(m.Upper)} {Yz(m.Middle)} {Yz(m.Lower)} {P(m.LeftCorner.Rest)} {P(m.RightCorner.Rest)}" : "-";
+        string mouth = parts.Lips is { } m ? $"{Yz(m.Upper)} {Yz(m.Middle)} {Yz(m.Lower)} {P(m.LeftCorner.Rest)} {P(m.RightCorner.Rest)} back {(m.Back is { } b ? Yz(b) : "-")}" : "-";
         string text = $"{name,-14} front {Of(parts.Front, pose)} rear {Of(parts.Rear, pose)} shaft {(parts.ShaftSoft ? "soft " : "")}{Of(parts.Shaft)} tail {Of(parts.Tail)} ear {Of(ears[0])} differ {apart:F1} lips {mouth}  {took:F0} ms, {follow:F0} us  {string.Join(" ", wrong)}" +
             string.Concat(parts.Missing.Select(x => "\n    " + x));
         return (wrong.Count == 0, text);
