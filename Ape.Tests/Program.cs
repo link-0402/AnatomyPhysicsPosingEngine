@@ -67,6 +67,12 @@ if (args.Contains("crowdtests")) {
     return failed;
 }
 
+if (args.Contains("hittests")) {
+    HitTests.Run(Check);
+    Console.WriteLine(failed == 0 ? "all passed" : $"{failed} failed");
+    return failed;
+}
+
 if (args.Contains("posingtests")) {
     PosingTests.Run(Check);
     Console.WriteLine(failed == 0 ? "all passed" : $"{failed} failed");
@@ -182,6 +188,9 @@ if (args.Length >= 2 && args[0] == "crowd")
     return CrowdBench.Table(args[1..]) ? 0 : 1;
 if (args.Length >= 2 && args[0] == "crowddigest")
     return CrowdBench.Digests(args[1..]) ? 0 : 1;
+// "hits <folder> [name]" throws balls at the thinned surface of real characters and at all of their mesh.
+if (args.Length >= 2 && args[0] == "hits")
+    return HitBench.Table(args[1], args.Length > 2 ? args[2] : "") ? 0 : 1;
 // "reader <folder> [name]" reads real characters and measures what comes out.
 if (args.Length >= 2 && args[0] == "reader")
     return ReaderCases.Table(args[1], args.Length > 2 ? args[2] : "") ? 0 : 1;
@@ -376,6 +385,7 @@ ReaderTests.Run(Check);
 ShapeTests.Run(Check);
 PartsTests.Run(Check);
 CrowdTests.Run(Check);
+HitTests.Run(Check);
 PosingTests.Run(Check);
 ContactTests.Run(Check);
 SteadyTests.Run(Check);

@@ -27,7 +27,7 @@ public sealed class LiveCrowd : IDisposable {
 
     public LiveCrowd(CharacterCapture capture) {
         this.capture = capture;
-        crowd = new(new Seen(capture), capture.Reader.Measure, capture.Reader.Release, Most);
+        crowd = new(new Seen(capture), capture.Reader.Measure, capture.Reader.Release, Most, capture.Reader.MeasureHits);
     }
 
     public CrowdTimes Times { get; private set; }
@@ -61,6 +61,14 @@ public sealed class LiveCrowd : IDisposable {
         if (!good && person.Pose.Misfit(measures.Bones)) crowd.Misfit(person);
         return good ? person : null;
     }
+
+    /// <summary>
+    /// Somebody's surface is needed, for something to hit: LivePerson.Hits, 0.3 MB for the game's own clothes and up to 2 for a mod's,
+    /// one for everybody in the same. It is made on the reading thread, after whoever isn't measured yet, so it can take a second or
+    /// more. Call this each frame while it is of use, after Update: ten seconds after the last call it is let go of. Pose reads only the
+    /// measures' bones by itself: hand it the ones of both, HitSurface.Bones too.
+    /// </summary>
+    public void WantHits(nint character) => crowd.WantHits(character, Environment.TickCount64);
 
     /// <summary>
     /// For a file overwritten in place or a mod that changes only the race file, while nobody who wears it is redrawn: a redraw

@@ -9,6 +9,9 @@ struct Retry() {
     int left = 3;
     long at = long.MaxValue;
 
+    /// <summary>One now, and the three after it.</summary>
+    public static Retry First => new() { at = 0, left = 4 };
+
     public readonly bool Waits => at != long.MaxValue;
     public readonly bool Due(long now) => now >= at && left > 0;
     public void Failed(long now) => at = Math.Min(at, now + AgainMs);
@@ -28,7 +31,18 @@ public abstract class CrowdPerson {
     public BodyMeasures? Measures { get; internal set; }
     /// <summary>Why the last read of what is worn now threw, null when it didn't. What it could only partly do is in Measures.Problems.</summary>
     public string? Failure { get; internal set; }
+    /// <summary>
+    /// The surface for PosedHits, of the same body as Measures: its bones are theirs. Only while somebody asks for it
+    /// (LiveCrowd.WantHits). Null: not there yet, or there is none, as on Lalafell and children. Any thread can read it.
+    /// </summary>
+    public HitSurface? Hits => Hittable is { } made && made.Of == Measures ? made.Surface : null;
+    /// <summary>Why the last try to make that surface threw, null when it didn't. The measures are good all the same.</summary>
+    public string? HitsFailure => Reading?.HitsFailure;
 
+    /// <summary>It stays with the old measures as long as they do.</summary>
+    internal Hittable? Hittable;
+    /// <summary>Till then the surface is asked for.</summary>
+    internal long HitsUntil;
     internal uint Who;
     /// <summary>The draw object, compared and never followed.</summary>
     internal nint Drawn;
@@ -44,8 +58,20 @@ public abstract class CrowdPerson {
 /// <summary>What a reading depends on: CharacterCapture.Signature and the race file.</summary>
 readonly record struct Worn(ulong Signature, string? RaceFile);
 
+/// <summary>A surface and the measures it was made for. Without Surface: there is none for them.</summary>
+sealed record Hittable(BodyMeasures Of, HitSurface? Surface);
+
 /// <summary>What was read of something worn, kept for whoever wears it.</summary>
 sealed class Reading {
+    /// <summary>
+    /// The surface of the same body, null while nobody asks. All its own: a reading for it alone touches nothing the measures go
+    /// by, or a file changed meanwhile would never be noticed.
+    /// </summary>
+    public Hittable? Hits;
+    public string? HitsFailure;
+    public Retry HitsRetry = Retry.First;
+    public long HitsUntil;
+
     public BodyMeasures? Measures;
     public string? Failure;
     public Retry Retry = new();
@@ -66,6 +92,7 @@ sealed class Reading {
     public void Doubt() {
         Doubted = Files.Length > 0;
         if (Sure) Retry = new();
+        if (Hits == null) HitsRetry = Retry.First;
     }
 }
 
@@ -83,20 +110,20 @@ interface ICrowdGame {
 
 /// <summary>
 /// LiveCrowd without the game: who is there, whom to look at, whom to read, and what stays known. One look or one copy a call,
-/// one reading at a time, results by what is worn.
+/// one reading at a time, results by what is worn. Hits reads somebody whose surface is asked for, with true for that alone.
 /// </summary>
-sealed class Crowd<TPerson>(ICrowdGame game, Func<CharacterInput, BodyMeasures> measure, Action release, int most) : IDisposable where TPerson : CrowdPerson, new() {
+sealed class Crowd<TPerson>(ICrowdGame game, Func<CharacterInput, BodyMeasures> measure, Action release, int most, Func<CharacterInput, bool, HitReading>? hits = null) : IDisposable where TPerson : CrowdPerson, new() {
     /// <summary>
     /// SettleMs: what is worn must stay the same that long before it is read, as a redraw loads its models one by one. GoneMs:
-    /// somebody not named for that long is forgotten, not what they wore.
+    /// somebody not named for that long is forgotten, not what they wore. HitsMs: a surface stays that long after it was last asked for.
     /// </summary>
-    internal const long CheckMs = 500, SettleMs = 100, GoneMs = 2000;
+    internal const long CheckMs = 500, SettleMs = 100, GoneMs = 2000, HitsMs = 10_000;
     /// <summary>The number that NPCs and copies of players share.</summary>
     const uint Nobody = 0xE0000000;
 
     readonly Dictionary<nint, TPerson> people = [];
     readonly Dictionary<Worn, Reading> known = new(most);
-    readonly Measurer measurer = new(measure, release);
+    readonly Measurer measurer = new(measure, release, hits);
     // What is being read, and whether Penumbra had an answer for it.
     Worn reading;
     bool answered, outdated;
@@ -113,19 +140,24 @@ sealed class Crowd<TPerson>(ICrowdGame game, Func<CharacterInput, BodyMeasures> 
 
     public void Update(ReadOnlySpan<nint> characters, long now) {
         if (measurer.Take(out var result)) Finish(result, now);
-        // Whoever comes first and has something to read, else whoever wasn't looked at for longest.
-        TPerson? read = null, look = null;
-        nint readAt = 0, lookAt = 0;
+        // Whoever comes first and has something to read, then a surface alone, else whoever wasn't looked at for longest.
+        TPerson? read = null, hit = null, look = null;
+        nint readAt = 0, hitAt = 0, lookAt = 0;
         bool busy = measurer.Busy;
         foreach (nint character in characters) {
             if (character == 0) continue;
             var person = Meet(character, now);
             if (!busy && read == null && Wants(person, now)) (read, readAt) = (person, character);
+            if (!busy && hit == null && WantsHits(person, now)) (hit, hitAt) = (person, character);
             if (person.LookAt <= now && (look == null || person.LookAt < look.LookAt)) (look, lookAt) = (person, character);
         }
         foreach (var (character, person) in people)
             if (now - person.SeenAt > GoneMs) people.Remove(character);
+            else HandHits(person, now);
+        foreach (var (_, kept) in known)
+            if (kept.Hits?.Surface != null && now >= kept.HitsUntil) (kept.Hits, kept.HitsRetry) = (null, Retry.First);
         if (read != null) Read(read, readAt, now);
+        else if (hit != null) ReadHits(hit, hitAt, now);
         else if (look != null) Look(look, lookAt, game.Signature(lookAt), now);
     }
 
@@ -136,6 +168,13 @@ sealed class Crowd<TPerson>(ICrowdGame game, Func<CharacterInput, BodyMeasures> 
             reading.Stale = true;
             reading.Retry.Now();
         }
+    }
+
+    /// <summary>Somebody's surface is of use now, and for HitsMs from now on. Nobody Update doesn't know yet.</summary>
+    public void WantHits(nint character, long now) {
+        if (Find(character) is not { } person) return;
+        person.HitsUntil = now + HitsMs;
+        HandHits(person, now);
     }
 
     /// <summary>Reads what somebody wears again, though it is known. Until then the old measures stay.</summary>
@@ -165,6 +204,18 @@ sealed class Crowd<TPerson>(ICrowdGame game, Func<CharacterInput, BodyMeasures> 
 
     static bool Wants(TPerson person, long now) => person.Worn != null && person.Drawn != 0 &&
         (person.Reading is { } known ? known.Doubted || known.Retry.Due(now) : now - person.Since >= SettleMs);
+
+    // Of somebody measured. Whoever isn't yet gets both in one reading.
+    static bool WantsHits(TPerson person, long now) => now < person.HitsUntil && person is { Drawn: not 0, Redrawn: false, Worn: not null, Reading: { Measures: { } measures, Stale: false, Doubted: false } known } &&
+        known.HitsRetry.Due(now) && !HitSurface.Never(measures.Race);
+
+    static void HandHits(TPerson person, long now) {
+        if (now >= person.HitsUntil) person.Hittable = null;
+        else if (person.Reading is { Measures: not null } kept) {
+            kept.HitsUntil = Math.Max(kept.HitsUntil, person.HitsUntil);
+            if (kept.Measures == person.Measures) person.Hittable = kept.Hits;
+        }
+    }
 
     void Look(TPerson person, nint character, ulong signature, long now) {
         person.LookAt = now + CheckMs;
@@ -196,7 +247,23 @@ sealed class Crowd<TPerson>(ICrowdGame game, Func<CharacterInput, BodyMeasures> 
         }
         person.Worn = reading = new(signature, input.RaceFile);
         person.Reading?.Retry.Started();
-        measurer.Start(new(input, Measurer.OnDisk(input), 0));
+        bool asked = false;
+        foreach (var (_, other) in people) asked |= other.Worn == reading && now < other.HitsUntil;
+        measurer.Start(new(input, Measurer.OnDisk(input), 0, asked && hits != null ? Make.Both : Make.Measures));
+    }
+
+    // The surface alone, of the same files as the measures: by their stamp then, and the race file they went by.
+    void ReadHits(TPerson person, nint character, long now) {
+        var (worn, kept) = (person.Worn!.Value, person.Reading!);
+        ulong signature = game.Signature(character);
+        if (signature != worn.Signature || game.Copy(character, out answered) is not { } input) {
+            if (signature == worn.Signature || signature == 0) kept.HitsRetry.Later(now);
+            Look(person, character, signature, now);
+            return;
+        }
+        reading = worn;
+        kept.HitsRetry.Started();
+        measurer.Start(new(input with { RaceFile = worn.RaceFile }, kept.Files, kept.Stamp, Make.Hits));
     }
 
     // It belongs to what was worn when it was copied, whoever wears that now.
@@ -204,23 +271,33 @@ sealed class Crowd<TPerson>(ICrowdGame game, Func<CharacterInput, BodyMeasures> 
         bool drop = outdated;
         outdated = false;
         if (result.Job.Input == null) {
-            // Other files under the same names: from the start, and the old measures stay until then.
-            if (!drop && result.Stamp != result.Job.Stamp && known.TryGetValue(reading, out var changed)) {
-                (changed.Stale, changed.Retry) = (true, new());
-                changed.Retry.Now();
-            }
+            if (!drop && result.Stamp != result.Job.Stamp && known.TryGetValue(reading, out var changed)) Renew(changed);
             return;
         }
         ReadMs = result.Ms;
         if (drop) return;
+        if (result.Job.What == Make.Hits) {
+            if (!known.TryGetValue(reading, out var measured)) return;
+            // It is of other files than the measures.
+            if (result.Stamp != result.Job.Stamp) Renew(measured);
+            else KeepHits(measured, result, now);
+            return;
+        }
         if (!known.TryGetValue(reading, out var kept)) {
             if (known.Count >= most) known.Remove(known.MinBy(k => k.Value.UsedAt).Key);
             known[reading] = kept = new();
         }
         bool whole = answered && result.Measures is { Whole: true };
         // Another try that did no better: users of the old one needn't start over.
-        if (result.Measures != null && (whole || kept.Stale || kept.Measures == null || result.Measures.Problems.Length < kept.Measures.Problems.Length))
+        if (result.Measures != null && (whole || kept.Stale || kept.Measures == null || result.Measures.Problems.Length < kept.Measures.Problems.Length)) {
             (kept.Measures, kept.Stale) = (result.Measures, false);
+            // The old one's surface goes with the old one.
+            (kept.Hits, kept.HitsFailure, kept.HitsRetry) = (null, null, Retry.First);
+            if (result.Job.What == Make.Both) {
+                kept.HitsRetry.Started();
+                KeepHits(kept, result, now);
+            }
+        }
         (kept.Failure, kept.Sure, kept.Files, kept.Stamp) = (result.Failure, whole, result.Job.Files, result.Stamp);
         if (!whole) kept.Retry.Failed(now);
         kept.UsedAt = now;
@@ -228,25 +305,54 @@ sealed class Crowd<TPerson>(ICrowdGame game, Func<CharacterInput, BodyMeasures> 
             if (person.Worn == reading) Give(person, kept, now);
     }
 
+    // Other files under the same names: from the start, and the old measures stay until then.
+    static void Renew(Reading kept) {
+        (kept.Stale, kept.Retry) = (true, new());
+        kept.Retry.Now();
+    }
+
+    // One of a body not read whole will do until another try has a better one.
+    void KeepHits(Reading kept, in Measured result, long now) {
+        var made = result.Hits;
+        kept.HitsFailure = made.Failure ?? result.Failure;
+        // Somebody in the same clothes can have another skeleton, from before a mod of it was updated.
+        bool fits = kept.HitsFailure == null && made.Bones.AsSpan().SequenceEqual(kept.Measures!.Bones), whole = fits && answered && made.Whole;
+        if (whole || fits && kept.Hits == null) kept.Hits = new(kept.Measures!, made.Surface);
+        if (whole) kept.HitsRetry = new();
+        else kept.HitsRetry.Failed(now);
+    }
+
     static void Give(TPerson person, Reading? kept, long now) {
         (person.Reading, person.Failure) = (kept, kept?.Failure);
         if (kept == null) return;
         kept.UsedAt = now;
         if (kept.Measures != null) person.Measures = kept.Measures;
+        HandHits(person, now);
     }
 }
 
-/// <summary>Somebody to measure, or without Input only these files to look at: whether their stamp is still this one.</summary>
-sealed record Job(CharacterInput? Input, string[] Files, int Stamp);
+enum Make : byte { Measures, Both, Hits }
+
+/// <summary>
+/// Somebody to measure, or without Input only these files to look at: whether their stamp is still this one. For Hits, the surface
+/// alone, that is looked at first, and when it isn't nothing is read.
+/// </summary>
+sealed record Job(CharacterInput? Input, string[] Files, int Stamp, Make What = Make.Measures);
+
+/// <summary>
+/// A reading of somebody whose surface is asked for: BodyReader.MeasureHits. Bones are the body's. Surface is null with a Failure,
+/// and where there is none to be had.
+/// </summary>
+readonly record struct HitReading(BodyMeasures? Measures, HitSurface? Surface, Bone[] Bones, bool Whole, string? Failure);
 
 /// <summary>Stamp is the files' from before they were read.</summary>
-readonly record struct Measured(Job Job, int Stamp, BodyMeasures? Measures, string? Failure, double Ms);
+readonly record struct Measured(Job Job, int Stamp, BodyMeasures? Measures, HitReading Hits, string? Failure, double Ms);
 
 /// <summary>
 /// One thread below normal priority that measures one person at a time. Left without work it lets go of its buffers and ends,
 /// and the next person starts another.
 /// </summary>
-sealed class Measurer(Func<CharacterInput, BodyMeasures> measure, Action release) : IDisposable {
+sealed class Measurer(Func<CharacterInput, BodyMeasures> measure, Action release, Func<CharacterInput, bool, HitReading>? hits = null) : IDisposable {
     const int WaitMs = 2000;
 
     readonly object gate = new();
@@ -297,10 +403,14 @@ sealed class Measurer(Func<CharacterInput, BodyMeasures> measure, Action release
     void Run() {
         while (Next() is { } job) {
             long start = System.Diagnostics.Stopwatch.GetTimestamp();
-            var result = new Measured(job, 0, null, null, 0);
+            var result = new Measured(job, 0, null, default, null, 0);
             try {
                 result = result with { Stamp = Stamp(job.Files) };
-                if (job.Input != null) result = result with { Measures = measure(job.Input) };
+                if (job is { Input: { } one, What: Make.Measures }) result = result with { Measures = measure(one) };
+                else if (job.Input is { } input && (job.What == Make.Both || result.Stamp == job.Stamp)) {
+                    var made = hits!(input, job.What == Make.Hits);
+                    result = result with { Measures = made.Measures, Hits = made };
+                }
             }
             catch (Exception e) { result = result with { Failure = e.Message }; }
             lock (gate) done = result with { Ms = System.Diagnostics.Stopwatch.GetElapsedTime(start).TotalMilliseconds };

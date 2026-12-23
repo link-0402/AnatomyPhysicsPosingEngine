@@ -51,6 +51,21 @@ public sealed class BodyReader(Func<string, byte[]?> gameFile) {
         }
     }
 
+    /// <summary>
+    /// As Measure, and the body's surface to hit with it, or that alone. When only the surface goes wrong the measures are there all the
+    /// same. The surface makes more garbage than the measures, 10 MB for the game's own clothes and about 50 for a mod's: only for who
+    /// needs it.
+    /// </summary>
+    internal HitReading MeasureHits(CharacterInput input, bool alone) {
+        lock (measuring) {
+            using var _ = scratch.Open();
+            var body = Read(input, scratch);
+            var measures = alone ? null : new BodyMeasures(body, BodyShape.Measure(body, scratch), BodyParts.Measure(body, scratch));
+            try { return new(measures, HitSurface.From(body), body.Bones, body.Whole, null); }
+            catch (Exception e) { return new(measures, null, body.Bones, body.Whole, e.Message); }
+        }
+    }
+
     /// <summary>Lets go of Measure's buffers, some tens of megabytes. For when nobody is left to measure.</summary>
     public void Release() {
         lock (measuring) scratch = new();

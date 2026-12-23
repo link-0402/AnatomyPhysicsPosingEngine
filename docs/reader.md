@@ -89,6 +89,22 @@ if (crowd.Pose(address) is { Measures: { } body } person) {
 - **`Pose` reads only the bones needed**, about 50 of 270. `BodyMeasures.NeededBy(spots)` says which some spots need: hand that
   array over, kept, to read fewer. All others in `Pose.Bones` hold anything, also ones a caller looks up by name.
 - **`Times`** has the milliseconds of the last frame, with Penumbra's answers apart.
+- **A surface to hit** ([surface.md](surface.md#something-flying-against-a-body)) is made only for whom it is asked, with `WantHits(address)` each frame after
+  `Update`, and is then in `LivePerson.Hits`. Somebody not measured yet gets both from one reading. For somebody measured the files are read once more for the
+  surface alone: `Measures` stays the same object, and whoever isn't measured yet goes first. Everybody in the same clothes has the same one. Ten seconds after
+  the last call it is let go of.
+- **`Hits` always fits `Measures`**: the same bones in the same order. In a change of clothes both old ones stay until the new ones are there, and known clothes
+  whose surface isn't made yet have none for a moment. `Pose` reads the measures' bones only: hand it those and `Hits.Bones` in one array, kept for as long as
+  both objects are the same.
+- **A surface that can't be made** is tried three times more, ten seconds apart, and again after a redraw. `HitsFailure` says why; the measures aren't touched. One
+  of a body that wasn't read whole is used until a better try. When a mod's file was replaced since the measuring, both are read anew.
+
+```csharp
+crowd.WantHits(address);
+if (crowd.Pose(address, bones) is { Hits: { } surface } person) {  // bones: person.Measures.Needed and surface.Bones together
+    hits.Set(surface, person.Pose.Bones);
+}
+```
 
 Measured with `crowd` on 48 of the real characters outside the game, the modded ones first: 7 MB kept with every pose, 2 of
 them race files; 0.11 ms a frame for the bones and 827 spots, without garbage; about 6 MB of garbage a reading, a quarter of
@@ -250,7 +266,7 @@ aside), a cheek's front lies near the body's middle, left and right differ by ov
 off the mesh or faces in. A second folder has 11 more: body mods of other sizes, men, a coat, a skirt.
 A third has one body in six of the game's tops.
 
-`crowdtests` measures made-up bodies the light way and runs `LiveCrowd`'s rules on a made-up game. `crowd <folder>...` compares both
+`crowdtests` measures made-up bodies the light way and runs `LiveCrowd`'s rules on a made-up game, those for surfaces included. `crowd <folder>...` compares both
 ways on the real ones to the bit and measures a crowd. `crowddigest <folder>...` prints a number for everything read, to compare
 two versions of the library.
 

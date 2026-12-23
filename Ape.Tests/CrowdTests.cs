@@ -381,7 +381,223 @@ static class CrowdTests
         Array.Sort(starts);
         Check("crowd: a full processor doesn't hold up who starts a reading", starts[4] < 1, $"{starts[4]:F3} ms, worst {starts[^1]:F1}");
         foreach (var m in measurers) m.Dispose();
+        Surfaces(check);
     }
 
     static int most;
+
+    /// <summary>The surfaces to hit: only for whom they are asked, beside the measures or after them, and never of another body than the measures.</summary>
+    static void Surfaces(Action<string, bool, string> check)
+    {
+        void Check(string name, bool ok, string detail = "") => check(name, ok, detail);
+        var (bare, files) = ShapeTests.Bare();
+        var reader = new BodyReader(files.GetValueOrDefault);
+        var surface = reader.MeasureHits(bare, true).Surface!;
+        Check("crowd hits: a surface holds nothing of the body, the buffers or a file", !Held(surface).Any(o => o is CharacterBody or Scratch or IKept or BodyReader or SurfaceMesh or SurfaceSource or BodyMeasures or Delegate));
+
+        var room = new Room();
+        int plain = 0, both = 0, alone = 0;
+        bool torn = true;
+        // Which clothes a measure or a surface is of, without holding on to it. Any thread.
+        var clothes = new ConditionalWeakTable<object, object>();
+        int Of(object? made) => made != null && clothes.TryGetValue(made, out var worn) ? (int)worn : -1;
+        BodyMeasures Measure(CharacterInput input)
+        {
+            plain++;
+            var measures = reader.Measure(input.Race == 1101 ? bare with { Race = 1101 } : bare);
+            clothes.Add(measures, (int)input.Race);
+            return measures;
+        }
+        // Clothes 13 can't be made a surface of, 20 are never whole, 21 only later, 30 come on another skeleton.
+        HitReading Make(CharacterInput input, bool only)
+        {
+            if (only) alone++; else both++;
+            if (input.Race == 13 && only) throw new InvalidOperationException("bad luck");
+            var made = reader.MeasureHits(bare, only);
+            if (made.Measures != null) clothes.Add(made.Measures, (int)input.Race);
+            clothes.Add(made.Surface!, (int)input.Race);
+            return input.Race switch
+            {
+                13 => made with { Surface = null, Failure = "bad luck" },
+                20 => made with { Whole = false },
+                21 => made with { Whole = !torn },
+                30 => made with { Bones = [.. made.Bones.Select(b => b with { Reference = b.Reference * 1.001f })] },
+                _ => made,
+            };
+        }
+        using var crowd = new Crowd<Someone>(room, Measure, () => { }, 40, Make);
+        long now = 1_000_000;
+        nint[] ask = [];
+        bool apart = false;
+        void Frames(int ms, params nint[] who)
+        {
+            for (int i = 0; i < ms; i += 16)
+            {
+                crowd.Update(who, now += 16);
+                foreach (nint one in ask) crowd.WantHits(one, now);
+                SpinWait.SpinUntil(() => crowd.Finished, 5000);
+                foreach (nint one in who)
+                    if (crowd.Find(one) is { Hits: { } hits } person && Of(hits) != Of(person.Measures)) apart = true;
+            }
+        }
+        (int, int, int) Read() => (plain, both, alone);
+
+        room.Guests[1] = new(1, 101, 5);
+        room.Guests[2] = new(2, 102, 6);
+        Frames(12_000, 1, 2);
+        Check("crowd hits: nobody asks and nothing is made", Read() == (2, 0, 0) && room.Copies.Count == 2 && crowd.Find(1) is { Hits: null, Measures: not null } && !Held(crowd).Any(o => o is HitSurface or Hittable));
+
+        room.Guests[3] = new(3, 103, 7);
+        ask = [3];
+        Frames(1100, 1, 2, 3);
+        Check("crowd hits: of somebody not measured both come of one reading", Read() == (2, 1, 0) && crowd.Find(3) is { Hits: { } first, Measures: { } } && first.Bones.Length > 0 && crowd.Find(1)!.Hits == null);
+
+        ask = [3, 1];
+        var measures = crowd.Find(1)!.Measures;
+        Frames(64, 1, 2, 3);
+        var hit = crowd.Find(1)!.Hits;
+        Check("crowd hits: of somebody measured the surface alone, and the measures stay the same object", Read() == (2, 1, 1) && hit != null && crowd.Find(1)!.Measures == measures && crowd.Find(1)!.Failure == null && crowd.Find(2)!.Hits == null);
+
+        room.Guests[4] = new(4, 104, 5);
+        ask = [3, 1, 4];
+        Frames(1100, 1, 2, 3, 4);
+        Check("crowd hits: the same clothes have the same one", Read() == (2, 1, 1) && crowd.Find(4)!.Hits == hit && hit != null);
+        Frames(12_000, 1, 2, 3, 4);
+        Check("crowd hits: it stays while it is asked for", Read() == (2, 1, 1) && crowd.Find(1)!.Hits == hit);
+        crowd.Update([1, 2, 3, 4], now += 16);
+        long bytes = GC.GetAllocatedBytesForCurrentThread();
+        for (int i = 0; i < 500; i++)
+        {
+            crowd.Update([1, 2, 3, 4], now += 16);
+            foreach (nint one in ask) crowd.WantHits(one, now);
+        }
+        bytes = GC.GetAllocatedBytesForCurrentThread() - bytes;
+        Check("crowd hits: asking makes no garbage", bytes == 0, $"{bytes} B");
+
+        // Two in the same clothes, of whom one goes on asking.
+        ask = [4];
+        Frames(9900, 1, 2, 3, 4);
+        bool stays = crowd.Find(1)!.Hits == hit && crowd.Find(3)!.Hits != null;
+        Frames(200, 1, 2, 3, 4);
+        bool gone = crowd.Find(1)!.Hits == null && crowd.Find(3)!.Hits == null;
+        Check("crowd hits: ten seconds after the last ask it is let go of, not before", stays && gone && crowd.Find(4)!.Hits == hit);
+        ask = [];
+        Frames(10_200, 1, 2, 3, 4);
+        Check("crowd hits: and then nothing holds one any more", !Held(crowd).Any(o => o is HitSurface) && crowd.Find(1)!.Measures == measures && Read() == (2, 1, 1));
+        ask = [1];
+        Frames(64, 1, 2, 3, 4);
+        Check("crowd hits: asked for again it is made again", Read() == (2, 1, 2) && crowd.Find(1)!.Hits is { } again && again != hit);
+
+        // Other clothes, new ones and then known ones: the old surface goes with the old measures.
+        var (old, worn) = (crowd.Find(1)!.Hits, crowd.Find(1)!.Measures);
+        room.Guests[1] = room.Guests[1] with { Wears = 8, Drawn = 111 };
+        crowd.Update([1, 2, 3, 4], now += 16);
+        crowd.Update([1, 2, 3, 4], now += 16);
+        Check("crowd hits: until other clothes are read both old ones stay", crowd.Find(1) is { Reading: null } between && between.Measures == worn && between.Hits == old && old != null);
+        Frames(1100, 1, 2, 3, 4);
+        Check("crowd hits: and both new ones come at once", Read() == (2, 2, 2) && crowd.Find(1) is { Hits: { } } changed && changed.Hits != old && Of(changed.Hits) == 8);
+        room.Guests[1] = room.Guests[1] with { Wears = 6, Drawn = 121 };
+        crowd.Update([1, 2, 3, 4], now += 16);
+        crowd.Update([1, 2, 3, 4], now += 16);
+        bool without = crowd.Find(1) is { Hits: null } known && Of(known.Measures) == 6;
+        Frames(64, 1, 2, 3, 4);
+        Check("crowd hits: known clothes have none until theirs is made", without && Read() == (2, 2, 3) && Of(crowd.Find(1)!.Hits) == 6);
+
+        // Whoever isn't measured yet goes first, wherever they stand in the order.
+        room.Guests[5] = new(5, 105, 9);
+        ask = [];
+        Frames(32, 2, 3, 4, 5);
+        now += 200;
+        crowd.WantHits(3, now);
+        Frames(16, 3, 2, 4, 5);
+        bool newcomer = room.Copies[^1] == 5 && plain == 3;
+        Frames(32, 3, 2, 4, 5);
+        Check("crowd hits: a first reading of somebody else goes before a surface alone", newcomer && room.Copies[^1] == 3 && Read() == (3, 2, 4) && crowd.Find(3)!.Hits != null);
+
+        // What goes wrong.
+        room.Guests[6] = new(6, 106, 13);
+        Frames(1100, 6);
+        var good = crowd.Find(6)!.Measures;
+        int before = alone;
+        ask = [6];
+        Frames(9000, 6);
+        bool once = alone == before + 1;
+        Frames(60_000, 6);
+        Check("crowd hits: one that fails is tried three times more, ten seconds apart, and says why", once && alone == before + 4 && crowd.Find(6) is { Hits: null, Failure: null, HitsFailure: "bad luck" } failing && failing.Measures == good, $"{alone - before}");
+        room.Guests[6] = room.Guests[6] with { Drawn = 116 };
+        Frames(1100, 6);
+        Check("crowd hits: and once more after a redraw", alone == before + 5);
+        var reads = Read();
+        crowd.ReadAgain(6);
+        Frames(1100, 6);
+        Check("crowd hits: one that fails beside the measures doesn't cost them", both == reads.Item2 + 1 && plain == reads.Item1 && crowd.Find(6) is { Hits: null, HitsFailure: "bad luck", Failure: null, Measures: { } fresh } && fresh != good);
+
+        room.Guests[7] = new(7, 107, 20);
+        before = alone;
+        ask = [7];
+        Frames(1100, 7);
+        var partly = crowd.Find(7)!.Hits;
+        Frames(60_000, 7);
+        Check("crowd hits: one of a body not read whole will do meanwhile, and is tried again", partly != null && crowd.Find(7)!.Hits != null && both + alone > reads.Item2 + reads.Item3 + 2 && Of(crowd.Find(7)!.Hits) == 20);
+        reads = Read();
+        Frames(60_000, 7);
+        Check("crowd hits: but not for good", Read() == reads);
+        ask = [];
+        room.Guests[8] = new(8, 108, 21);
+        Frames(1100, 8);
+        (measures, before) = (crowd.Find(8)!.Measures, alone);
+        ask = [8];
+        Frames(1100, 8);
+        partly = crowd.Find(8)!.Hits;
+        torn = false;
+        Frames(60_000, 8);
+        Check("crowd hits: until it is whole, and the measures are none the wiser", partly != null && alone == before + 2 && crowd.Find(8) is { Hits: { } whole } better && whole != partly && better.Measures == measures, $"{alone - before}");
+        room.Guests[9] = new(9, 109, 30);
+        ask = [];
+        Frames(1100, 9);
+        before = alone;
+        ask = [9];
+        Frames(60_000, 9);
+        Check("crowd hits: a surface on other bones than the measures' is never handed out", alone == before + 4 && crowd.Find(9) is { Hits: null, Measures: not null });
+        room.Guests[10] = new(10, 110, 1101);
+        ask = [];
+        Frames(1100, 10);
+        before = alone;
+        ask = [10];
+        Frames(1100, 10);
+        Check("crowd hits: nor is one looked for on a Lalafell", alone == before && crowd.Find(10) is { Hits: null, Measures: not null });
+
+        // Somebody asked for who isn't drawn holds nobody up.
+        room.Guests[2] = room.Guests[2] with { Wears = 5 };
+        ask = [];
+        Frames(12_000, 2);
+        room.Guests[2] = room.Guests[2] with { Wears = 0 };
+        room.Guests[11] = new(11, 111, 50);
+        ask = [2];
+        Frames(700, 2, 11);
+        Check("crowd hits: somebody not drawn holds nobody up", crowd.Find(11)!.Measures != null && crowd.Find(2)!.Hits == null);
+
+        // A mod's file replaced under its name between the measures and the surface.
+        string mod = Path.Combine(Path.GetTempPath(), $"ape-{Guid.NewGuid():N}.mdl");
+        try
+        {
+            File.WriteAllBytes(mod, new byte[10]);
+            room.Guests[12] = new(12, 112, 60, File: mod);
+            ask = [];
+            Frames(1100, 12);
+            measures = crowd.Find(12)!.Measures;
+            File.WriteAllBytes(mod, new byte[11]);
+            reads = Read();
+            ask = [12];
+            Frames(64, 12);
+            Check("crowd hits: of files replaced since nothing is made but both anew", Read() == (reads.Item1, reads.Item2 + 1, reads.Item3) && crowd.Find(12) is { Hits: { } } anew && anew.Measures != measures);
+            measures = crowd.Find(12)!.Measures;
+            File.WriteAllBytes(mod, new byte[12]);
+            room.Guests[12] = room.Guests[12] with { Drawn = 122 };
+            Frames(200, 12);
+            Check("crowd hits: and a file replaced later is still noticed at the next redraw", both == reads.Item2 + 2 && crowd.Find(12)!.Measures != measures && crowd.Find(12)!.Hits != null);
+        }
+        finally { File.Delete(mod); }
+        Check("crowd hits: never of other clothes than the measures, in any frame", !apart);
+    }
 }
