@@ -68,6 +68,7 @@ static class PartsCases
         {
             if (hole == null) continue;
             spots.Add((what, hole.Spot, -Vector3.UnitY));
+            if (hole.Inner is { } inner) spots.Add((what + "'s canal", inner, -Vector3.UnitY));
             // The sides are folded skin and face all ways.
             spots.AddRange(hole.Left.Concat(hole.Right).Select(s => (what + "'s side", s, s.RestFacing)));
         }

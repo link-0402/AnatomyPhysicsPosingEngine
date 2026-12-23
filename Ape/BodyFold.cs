@@ -6,16 +6,18 @@ namespace Ape;
 /// <summary>
 /// Where the skin goes in at an opening. The weights only say which skin its bone moves, and that can lie a centimetre beside
 /// the opening. The body cut down its middle shows it: a fold a disc rolled along the outside of the cut doesn't get into. Its
-/// mouth lies between the two places the disc rests on.
+/// mouth lies between the two places the disc rests on, and which way it goes in from there shows in the cut as well.
 /// </summary>
 static class BodyFold {
     /// <summary>
     /// The disc's radius, and how much deeper than the line between those two places it goes at least. A smaller disc fits inside
     /// some bodies' openings and finds the folds in there.
     /// </summary>
-    const float Disc = .016f, Shallowest = .003f;
-    /// <summary>How far from the middle of the bone's skin the mouth can be, and the skin that is looked at: the disc has to roll on past it.</summary>
-    const float Furthest = .025f, Reach = Furthest + .03f;
+    const float Disc = .02f, Shallowest = .003f;
+    /// <summary>How deep it goes at least for its way in to be told, and how much of that depth in it is looked at: its end is round.</summary>
+    const float Canal = .01f, Within = .75f;
+    /// <summary>How far from the middle of the bone's skin the mouth can be, and the skin that is looked at: the disc has to roll on past it, and some canals are 7 cm deep.</summary>
+    const float Furthest = .025f, Reach = .09f;
     /// <summary>Between two places on the cut, and between two cuts: a closed opening is a slit some millimetres long.</summary>
     const float Step = .0007f, Beside = .0005f;
     const int Cuts = 4, Ways = 48;
@@ -23,13 +25,14 @@ static class BodyFold {
     readonly record struct Piece(Face Face, Vector3 P, Vector3 Q, (int, int) From, (int, int) To);
     /// <summary>A place on the cut. At is Z and Y.</summary>
     readonly record struct Place(Vector2 At, Face Face, Vector3 Bary);
-    readonly record struct Fold(float Depth, Place Before, Place After, Vector2 Out);
+    readonly record struct Fold(float Depth, Place Before, Place After, Vector2 Out, (Place, Place)? Walls);
 
     /// <summary>
     /// The mouth of the deepest fold whose skin the bone carries at least half as much of as peak. It isn't on the skin: it
-    /// goes with the skin before and behind it, and faces out. Null: there is none.
+    /// goes with the skin before and behind it, and faces out. Inner: the middle of the canal further in, facing out along it. It
+    /// goes with the canal's walls. Null: there is none, or it isn't deep enough to tell.
     /// </summary>
-    public static BodySpot? Mouth(Source source, float[] hold, float peak, Vector3 middle) {
+    public static (BodySpot Mouth, BodySpot? Inner)? Find(Source source, float[] hold, float peak, Vector3 middle) {
         using var some = source.Scratch.Open();
         var body = source.Body;
         var near = source.Scratch.List<Face>();
@@ -42,8 +45,13 @@ static class BodyFold {
         if (folds.Count == 0) return null;
         float deepest = folds.Max(f => f.Depth);
         folds.RemoveAll(f => f.Depth < deepest * .75f);
-        var (_, before, after, facing) = folds[folds.Count / 2];
-        return BodySpot.Between(body, (before.Face.Triangle, before.Bary), (after.Face.Triangle, after.Bary), new(0, facing.Y, facing.X));
+        var (_, before, after, facing, walls) = folds[folds.Count / 2];
+        var mouth = Between(before, after, new(0, facing.Y, facing.X));
+        if (walls is not var (back, front)) return (mouth, null);
+        var inner = Between(back, front, mouth.RestFacing);
+        return (mouth, Between(back, front, Vector3.Normalize(mouth.Rest - inner.Rest)));
+
+        BodySpot Between(Place a, Place b, Vector3 facing) => BodySpot.Between(body, (a.Face.Triangle, a.Bary), (b.Face.Triangle, b.Bary), facing);
 
         bool Near(int v) => Vector3.DistanceSquared(body.Rest[v], middle) < Reach * Reach;
     }
@@ -67,34 +75,50 @@ static class BodyFold {
                     held = MathF.Max(held, hold[p.Face.A] * p.Bary.X + hold[p.Face.B] * p.Bary.Y + hold[p.Face.C] * p.Bary.Z);
                 }
                 if (depth >= MathF.Max(Shallowest, best?.Depth ?? 0) && held >= least && Vector2.Distance(mouth, new(middle.Z, middle.Y)) <= Furthest)
-                    best = new(depth, before, after, facing);
+                    best = new(depth, before, after, facing, depth < Canal ? null : Walls(at.AsSpan(i..end), before.At - facing * (depth * Within), facing));
                 i = end;
             }
         }
         return best;
     }
 
+    /// <summary>Of the fold's skin at that depth the two places furthest apart.</summary>
+    static (Place, Place) Walls(ReadOnlySpan<Place> fold, Vector2 at, Vector2 facing) {
+        var across = Across(facing);
+        var (back, front) = (fold[0], fold[0]);
+        var (least, most) = (float.PositiveInfinity, float.NegativeInfinity);
+        foreach (ref readonly var p in fold) {
+            if (MathF.Abs(Vector2.Dot(p.At - at, facing)) > Step) continue;
+            float along = Vector2.Dot(p.At - at, across);
+            if (along < least) (back, least) = (p, along);
+            if (along > most) (front, most) = (p, along);
+        }
+        return (back, front);
+    }
+
     /// <summary>Whether the disc can lie on the skin there without any other skin in it.</summary>
     static bool Touched(List<(Place[] Line, float Outward)> lines, Place[] line, int i, float outward) {
         var facing = Across(line[Math.Min(i + 1, line.Length - 1)].At - line[Math.Max(i - 1, 0)].At) * outward;
-        const float room = (Disc - .0003f) * (Disc - .0003f);
         for (int k = 0; k < Ways; k++) {
             var (sin, cos) = MathF.SinCos(MathF.Tau * k / Ways);
             var way = new Vector2(cos, sin);
             if (Vector2.Dot(way, facing) < .1f) continue;
             var centre = line[i].At + way * Disc;
-            bool free = true;
-            for (int off = 1; free && (i - off >= 0 || i + off < line.Length); off++)
-                free = (i - off < 0 || Vector2.DistanceSquared(line[i - off].At, centre) > room) && (i + off >= line.Length || Vector2.DistanceSquared(line[i + off].At, centre) > room);
-            foreach (var (other, _) in lines) {
-                if (!free) break;
-                if (other == line) continue;
-                foreach (ref readonly var p in other.AsSpan())
-                    if (Vector2.DistanceSquared(p.At, centre) <= room) { free = false; break; }
-            }
+            bool free = Free(line, i + 1, 1, centre) && Free(line, i - 1, -1, centre);
+            foreach (var (other, _) in lines) free = free && (other == line || Free(other, 0, 1, centre));
             if (free) return true;
         }
         return false;
+    }
+
+    /// <summary>No place from there on lies in the disc. They are a step apart at most, so far from it some can be left out.</summary>
+    static bool Free(Place[] line, int from, int by, Vector2 centre) {
+        for (int i = from; i >= 0 && i < line.Length;) {
+            float room = Vector2.Distance(line[i].At, centre) - (Disc - .0003f);
+            if (room <= 0) return false;
+            i += by * Math.Max(1, (int)(room / Step));
+        }
+        return true;
     }
 
     static Vector2 Across(Vector2 v) => v.LengthSquared() > 0 ? Vector2.Normalize(new(v.Y, -v.X)) : default;

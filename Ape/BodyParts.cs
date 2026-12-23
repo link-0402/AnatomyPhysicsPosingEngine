@@ -22,6 +22,9 @@ public sealed record BodyTube(int[] Bones, BodyRing[] Rings, BodySpot Tip, float
 
 /// <summary>An opening: the middle of its mouth where the skin goes in, else its place on the skin, and up to 24 spots on each side that go with its sides' bones, the nearest first.</summary>
 public sealed record BodyOpening(BodySpot Spot, BodySpot[] Left, BodySpot[] Right) {
+    /// <summary>The middle of its canal, some way in: from Spot to there is the way it runs. Null: it has none deep enough to tell.</summary>
+    public BodySpot? Inner { get; init; }
+
     /// <summary>Spots a side, and how many it takes to say where the side is.</summary>
     internal const int Most = 24, Fewest = 4;
 
@@ -79,7 +82,7 @@ public sealed class BodyParts {
 
     /// <summary>All there are.</summary>
     internal IEnumerable<BodySpot> Spots() {
-        var openings = new[] { Front, Rear }.OfType<BodyOpening>().SelectMany(o => o.Left.Concat(o.Right).Append(o.Spot));
+        var openings = new[] { Front, Rear }.OfType<BodyOpening>().SelectMany(o => o.Left.Concat(o.Right).Append(o.Spot).Concat(o.Inner is { } inner ? [inner] : []));
         var tubes = ears.Append(Shaft).Append(Tail).OfType<BodyTube>().SelectMany(t => t.Rings.Select(r => r.Middle).Append(t.Tip));
         return openings.Concat(tubes).Concat(Lips is { } l ? [l.Upper, l.Lower, l.LeftCorner, l.RightCorner, l.Middle] : []);
     }
@@ -175,15 +178,16 @@ public sealed class BodyParts {
             float ahead = points.Max(p => Vector3.Dot(p.Facing, way)) * .85f;
             var nearest = points.Where(p => Vector3.Dot(p.Facing, way) >= ahead).MinBy(p => Vector3.DistanceSquared(p.At, middle));
             // Which skin goes with the bone only says roughly where: the opening is where the skin goes in there.
-            var spot = BodyFold.Mouth(source, Part(source, b => b == own, 0, 0).Hold, peak, middle) ??
+            var fold = BodyFold.Find(source, Part(source, b => b == own, 0, 0).Hold, peak, middle);
+            var spot = fold?.Mouth ??
                 BodySpot.On(body, nearest.Face.Triangle, SurfaceMesh.ClosestOn(middle, body.Rest[nearest.Face.A], body.Rest[nearest.Face.B], body.Rest[nearest.Face.C]));
 
-            if (left < 0 || right < 0 || !source.Sound[left] || !source.Sound[right]) return new(spot, [], []);
+            if (left < 0 || right < 0 || !source.Sound[left] || !source.Sound[right]) return new(spot, [], []) { Inner = fold?.Inner };
             var onLeft = Part(source, b => b == left, 1, 0).Hold;
             var onRight = Part(source, b => b == right, 1, 0).Hold;
             var both = Carried([left, right]);
             both.RemoveAll(p => Vector3.Distance(p.At, spot.Rest) > .08f);
-            var opening = new BodyOpening(spot, Spread(p => Lefter(p) > 0), Spread(p => Lefter(p) < 0));
+            var opening = new BodyOpening(spot, Spread(p => Lefter(p) > 0), Spread(p => Lefter(p) < 0)) { Inner = fold?.Inner };
             // Some bodies hang a hand's breadth of skin on these bones, for something else: the middle of that is no opening.
             if (opening.HalfWidth(Array.ConvertAll(body.Bones, b => b.Reference), spot.Rest, way) > Widest) {
                 missing.Add($"{name}: its bones carry a wide patch of skin, not an opening.");

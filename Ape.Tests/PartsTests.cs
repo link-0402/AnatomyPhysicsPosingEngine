@@ -276,8 +276,9 @@ static class PartsTests
         Check("parts: far from its sides or without a way there is no width", float.IsNaN(front.HalfWidth(rest, Hole + new Vector3(0, .05f, 0), Vector3.UnitY)) && float.IsNaN(front.HalfWidth(rest, Hole + new Vector3(.1f, 0, 0), Vector3.UnitY)) && float.IsNaN(front.HalfWidth(rest, Hole, default)));
         var lone = Legged(Opening(has: left => left)).Front;
         Check("parts: one side alone gives no width, but the place", lone is { Left.Length: 24, Right.Length: 0 } && float.IsNaN(lone.HalfWidth(rest, Hole, Vector3.UnitY)));
-        // The skin goes in 2 cm there, that wide from front to back, and the bone holds the skin a centimetre behind it the most.
-        static Mesh Pocket(float wide) => Sheet(Skin, 41, 101, (x, z) => Hole + new Vector3((x - .5f) * .08f, MathF.Abs(x - .5f) < .1f && MathF.Abs(z - .5f) * .1f < wide / 2 ? .02f : 0, (z - .5f) * .1f), -Vector3.UnitY,
+        // The skin goes in there, that wide from front to back, its end that much further forward than its mouth, and the bone
+        // holds the skin a centimetre behind it the most.
+        static Mesh Pocket(float wide, float deep = .02f, float lean = 0) => Sheet(Skin, 41, 101, (x, z) => Hole + new Vector3((x - .5f) * .08f, 0, (z - .5f) * .1f) + (MathF.Abs(x - .5f) < .1f && MathF.Abs(z - .5f) * .1f < wide / 2 ? new(0, deep, lean) : Vector3.Zero), -Vector3.UnitY,
             p => Some("iv_omanko", Vector2.Distance(new(p.X, p.Z), new(Hole.X, Hole.Z - .01f)) < .013f ? .5f : 0));
         foreach (float across in new[] { .004f, .012f, .022f })
         {
@@ -289,6 +290,13 @@ static class PartsTests
             // Halfway between the skin before it, which stays, and the skin behind it, which goes half as far as the bone.
             Check("parts: and goes with the skin on both its sides", mouth != null && Vector3.Distance(mouth.At(moved).At, mouth.Rest - new Vector3(0, 0, across < .01f ? .005f : .0025f)) < .0005f, $"{mouth?.At(moved).At - mouth?.Rest}");
         }
+        foreach (float lean in new[] { 0, .006f, -.006f })
+        {
+            var canal = Legged(Pocket(.012f, lean: lean)).Front;
+            var into = canal?.Inner is { } inner ? inner.Rest - canal.Spot.Rest : default;
+            Check($"parts: and its canal runs in from there, {lean * 1000:F0} mm forward", MathF.Abs(into.Y - .015f) < .001f && Vector3.Distance(into / into.Y * .02f, new(0, .02f, lean)) < .001f && Vector3.Dot(canal!.Inner!.RestFacing, Vector3.Normalize(into)) < -.999f, $"{into}");
+        }
+        Check("parts: one that isn't deep doesn't say which way it runs", Legged(Pocket(.012f, .007f)).Front is { Spot.Inside: true, Inner: null });
         // As deep as the disc is told apart from, but as round as a body is.
         var dip = Legged(Sheet(Skin, 41, 101, (x, z) => Hole + new Vector3((x - .5f) * .08f, .003f * (1 + MathF.Cos(Math.Clamp((z - .5f) * 2, -1, 1) * MathF.PI)), (z - .5f) * .1f), -Vector3.UnitY,
             p => Some("iv_omanko", Vector2.Distance(new(p.X, p.Z), new(Hole.X, Hole.Z - .01f)) < .013f ? .5f : 0))).Front;
