@@ -52,3 +52,6 @@ Started 2026-12-21, used by three plugins since 2026-12-22:
 - **Instant Pose**: all posing solvers, hands that settle on bodies, limbs kept out of them, places on the body.
 - **Instant Edit**: the same solvers for the timeline's layers, Fix clipping on yourself and one partner, the hair fit's chest and butt.
 
+## Licence
+
+GPL-3.0, see [LICENSE](LICENSE).
