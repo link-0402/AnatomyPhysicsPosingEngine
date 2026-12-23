@@ -70,6 +70,9 @@ static class ContactTests
         FingersOpenSteadily();
         ContactLeavesTheDragsOwnWay();
         LettingGoKeepsTheTurn();
+        HandGoesWithTheMouse();
+        DeepPalmKeepsItsSide();
+        LettingGoCostsNoWholeArm();
         PalmKeepsItsTurn();
         KneeOutOfTheOtherThigh();
         SwingKeepsItsSide();
@@ -1607,6 +1610,8 @@ static class ContactTests
         var surface = Here(new Shell(Torso));
         HandContactDrag New(out ContactArm arm) => Contact("j_te_l", surface) is var (contact, drag) && (arm = drag) != null ? contact : null!;
         MotionTransform[] Quick(HandContactDrag contact, ContactArm drag, Vector3 aim) => contact.Apply(Whole.Pose, drag.MoveTo(Whole.Pose, aim, 0), aim, 0, false);
+        // The turn is counted from the dragged hand, which turns a little itself.
+        static bool Other(float? a, float? b) => MathF.Abs(MathF.IEEERemainder(a!.Value - b!.Value, 360)) > 10;
         var alone = New(out var free);
         // Where a palm that stands alone takes another turn, round the chest and up it.
         Vector3? at = null;
@@ -1619,7 +1624,7 @@ static class ContactTests
                 var aim = OnChest + way * i * .001f;
                 Quick(alone, free, aim);
                 if (alone.Last is not { Snapped: true, OutOfReach: false }) { was = null; continue; }
-                if (was is { } turn && turn != alone.Last.Turn) (at, step) = (aim - way * .0005f, way);
+                if (was is { } turn && Other(turn, alone.Last.Turn)) (at, step) = (aim - way * .0005f, way);
                 was = alone.Last.Turn;
             }
         }
@@ -1632,13 +1637,102 @@ static class ContactTests
             {
                 Quick(contact, drag, at!.Value + step * (i % 2 == 0 ? .001f : -.001f));
                 if (keep) drag.Keep();
-                if (was != null && contact.Last!.Turn != was) changes++;
+                if (was != null && Other(was, contact.Last!.Turn)) changes++;
                 was = contact.Last!.Turn;
             }
             return changes;
         }
         int without = at == null ? 0 : Changes(false), with = at == null ? 0 : Changes(true);
         Check("a palm dragged where two turns score the same keeps to one", without > 30 && with <= 1, $"{without} changes alone, {with} kept, at {at}");
+    }
+
+    // How far a millimetre of mouse may take any part of the hand and the elbow, metres.
+    const float APace = .0081f;
+
+    static void HandGoesWithTheMouse()
+    {
+        // Up to a partner's front, along it and away again: contact takes hold and ends, and neither may show in one step.
+        var partner = Here(new Shell(Ball(new(.15f, 1.2f, .5f), .16f, 96, 192), 1));
+        foreach (bool whole in new[] { false, true })
+        {
+            var (contact, drag) = Contact("j_te_l", partner, whole);
+            var palm = contact.Palm;
+            Vector3[] stops = [new(.15f, 1.2f, .2f), new(.15f, 1.2f, .345f), new(.2f, 1.27f, .37f), new(.2f, 1.27f, .2f)];
+            int on = 0, takes = 0;
+            float most = 0, plainly = 0;
+            bool held = false;
+            MotionTransform[]? was = null, before = null;
+            for (int leg = 1; leg < stops.Length; leg++)
+                for (int i = 1, n = (int)(Vector3.Distance(stops[leg - 1], stops[leg]) * 1000); i <= n; i++)
+                {
+                    var aim = Vector3.Lerp(stops[leg - 1], stops[leg], i / (float)n) - palm.CentreOf(Whole.Pose[palm.Hand]) + Whole.Pose[palm.Hand].Position;
+                    var plain = drag.MoveTo(Whole.Pose, aim, 0);
+                    var pose = contact.Apply(Whole.Pose, plain, aim, 0, false);
+                    drag.Keep();
+                    bool holds = contact.Last is { Snapped: true, OutOfReach: false };
+                    if (holds) on++;
+                    if (holds != held) takes++;
+                    float Went(MotionTransform[] a, MotionTransform[] b) => palm.Fingers.Chains.Select(c => Vector3.Distance(PalmRig.Points(c, a)[^1], PalmRig.Points(c, b)[^1]))
+                        .Append(Vector3.Distance(palm.CentreOf(a[palm.Hand]), palm.CentreOf(b[palm.Hand]))).Append(Vector3.Distance(a[palm.Forearm].Position, b[palm.Forearm].Position)).Max();
+                    if (was != null) (most, plainly) = (MathF.Max(most, Went(was, pose)), MathF.Max(plainly, Went(before!, plain)));
+                    (was, before, held) = (pose, plain, holds);
+                }
+            Check($"contact takes hold and lets go only as fast as the mouse goes{(whole ? ", the whole arm's too" : "")}", on > 100 && takes > 1 && !held && plainly < APace && most < APace,
+                $"{on} frames on it, {takes} times taken or left, {Mm(most)} a step at most, the plain drag {Mm(plainly)}");
+        }
+    }
+
+    static void DeepPalmKeepsItsSide()
+    {
+        // Into a partner 18 cm thick and out at the back: from the middle on the back's skin is the nearest.
+        Vector3 middle = new(.15f, 1.2f, .3f), flat = new(1, 1, .45f);
+        var ball = Ball(Vector3.Zero, .2f, 96, 192);
+        var partner = Here(new Shell(ball.Moved(Matrix4x4.CreateScale(flat) * Matrix4x4.CreateTranslation(middle)) with { Normals = ball.Moved(Matrix4x4.CreateScale(Vector3.One / flat)).Normals }, 1));
+        var (contact, drag) = Contact("j_te_l", partner);
+        var palm = contact.Palm;
+        float most = 0, front = -1;
+        int frames = 0;
+        Vector3? was = null;
+        for (int i = 0; i <= 160; i++)
+        {
+            var at = middle + new Vector3(.012f, .008f, -.1f + i * .001f);
+            var aim = at - palm.CentreOf(Whole.Pose[palm.Hand]) + Whole.Pose[palm.Hand].Position;
+            var pose = contact.Apply(Whole.Pose, drag.MoveTo(Whole.Pose, aim, 0), aim, 0, false);
+            drag.Keep();
+            if (contact.Last is not { Snapped: true, OutOfReach: false }) { was = null; continue; }
+            frames++;
+            var centre = palm.CentreOf(pose[palm.Hand]);
+            if (was is { } before) most = MathF.Max(most, Vector3.Distance(before, centre));
+            // How far behind the middle the palm is where the nearest skin already is the back's.
+            if (at.Z > middle.Z && at.Z < middle.Z + .02f) front = MathF.Max(front, centre.Z - middle.Z);
+            was = centre;
+        }
+        Check("a palm dragged through a body keeps to its side until the other is clearly nearer, and goes there steadily", frames > 140 && front > -1 && front < 0 && most < APace,
+            $"{frames} frames on it, {Mm(front)} behind the middle just past it, {Mm(most)} a step at most");
+    }
+
+    static void LettingGoCostsNoWholeArm()
+    {
+        // A whole arm's solve takes up to 10 ms on a heavy body: where the limb gets there from the drag's own pose, letting go asks for none but the drag's own once more.
+        Vector3 middle = new(.15f, 1.2f, .5f);
+        var partner = Here(new Shell(Ball(middle, .16f, 96, 192), 1));
+        int hand = Whole.At("j_te_l"), most = 0, releases = 0, others = 0;
+        for (int i = 0; i <= 8; i++)
+        {
+            var drag = new Watched(ContactArm.Whole(Whole.Rig, "j_te_l")!, hand);
+            var contact = HandContactDrag.For(Whole.Rig, "j_te_l", drag, ContactArm.Limb(Whole.Rig, "j_te_l"))!;
+            (contact.Surface, contact.OwnActor, contact.FullBudget, contact.LiftBudget, contact.OtherBudget) = (partner, Own, 1e6, 1e6, 1e6);
+            var palm = contact.Palm;
+            var aim = middle + new Vector3(.02f, -.06f + i * .015f, -.15f) - palm.CentreOf(Whole.Pose[palm.Hand]) + Whole.Pose[palm.Hand].Position;
+            var plain = drag.MoveTo(Whole.Pose, aim, 0);
+            int before = drag.Hands.Count;
+            contact.Apply(Whole.Pose, plain, aim, 0, true);
+            if (contact.Last is not { Snapped: true, OutOfReach: false }) continue;
+            releases++;
+            most = Math.Max(most, drag.Hands.Count - before);
+            if (Vector3.Distance(drag.Hands[^1], plain[hand].Position) > 1e-5f) others++;
+        }
+        Check("letting go solves the whole arm no more than once, the drag's own", releases > 5 && most <= 1 && others == 0, $"{releases} let go, {most} solves at most, {others} ending on another one");
     }
 
     static void LettingGoKeepsTheTurn()
@@ -1658,13 +1752,15 @@ static class ContactTests
                         var aim = OnChest + way * sign * i * .001f;
                         MotionTransform[] Solve(bool full) => contact.Apply(Whole.Pose, drag.MoveTo(Whole.Pose, aim, 0), aim, 0, full);
                         var shown = Solve(false);
+                        // A hand still on its way to the turn it goes for ends that way when let go.
+                        float going = drag.Way.PalmTried!.Turned is { } goes ? Degrees(shown[contact.Palm.Hand].Rotation, goes.Rotation) : 0;
                         if (i % 5 == 0 && contact.Last is { Snapped: true, OutOfReach: false })
                         {
                             var left = Solve(true);
                             if (contact.Last is { OutOfReach: false, Tilt: 0 } result)
                             {
                                 releases++;
-                                float by = 2 * MathF.Acos(Math.Clamp(MathF.Abs(Quaternion.Dot(shown[contact.Palm.Hand].Rotation, left[contact.Palm.Hand].Rotation)), 0, 1)) * 180 / MathF.PI;
+                                float by = Degrees(shown[contact.Palm.Hand].Rotation, left[contact.Palm.Hand].Rotation) - going;
                                 most = MathF.Max(most, by);
                                 if (by > HandContactDrag.FineTurns[^1] + 5) turned++;
                                 if (result.InsideFinger != null) inside++;

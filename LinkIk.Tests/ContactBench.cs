@@ -287,11 +287,114 @@ static class ContactBench
         return true;
     }
 
+    /// <summary>One step of a dragged hand: how far its palm and the fingertip that went farthest came, the plain drag's palm and the elbow; how deep the plain palm lay, whether contact took hold or let go in it, and whether the hand was dragged along the skin.</summary>
+    sealed record Went(float Palm, float Tip, float Plain, float Elbow, float Deep, bool Changed, bool Along);
+
+    /// <summary>
+    /// "steady &lt;folder&gt; [name]": how steadily a dragged hand moves. The left hand, by its limb and with the whole arm, is taken from hanging at the side to 10 cm off the shoulder, chest and waist of the
+    /// folder's next character standing in front, then to 12 cm under the skin and half as far along it, and in 3 cm under the skin and 20 cm along it, either way, in steps of 1 and of 5 mm: how far palm and
+    /// fingertips go in one step, how far when let go every 2 cm (without time budgets), and what a frame takes of the processor and the heap.
+    /// </summary>
+    public static bool Steady(string folder, string only)
+    {
+        var files = Directory.GetFiles(folder, "*.json").Order().ToArray();
+        var picked = Enumerable.Range(0, files.Length).Where(i => Path.GetFileName(files[i]).Contains(only)).ToArray();
+        var (went, let, frames) = (new Dictionary<int, List<Went>> { [1] = [], [5] = [] }, new List<Went>(), new List<(double Took, long Bytes)>());
+        Parallel.For(0, picked.Length, new() { MaxDegreeOfParallelism = 6 }, f =>
+        {
+            var (rig, skin, start, index) = Standing(folder, files[picked[f]]);
+            var (theirRig, theirSkin, theirs, at) = Standing(folder, files[(picked[f] + 1) % files.Length]);
+            var (mine, partner) = (skin.Pose(rig, start), theirSkin.Pose(theirRig, theirs));
+            var alone = SurfaceBuilder.Build(new ContactBody(2, theirSkin, partner, Matrix4x4.Identity));
+            const string hand = "j_te_l";
+            var arm = ArmReachSolver.Chain(rig, hand)!;
+            foreach (float apart in new[] { .45f, .6f })
+            {
+                var world = Matrix4x4.CreateRotationY(MathF.PI) * Matrix4x4.CreateTranslation(0, 0, apart);
+                var surface = new ContactSurface(SurfaceBuilder.Build(new ContactBody(1, skin, mine, Matrix4x4.Identity, LimbBones.Names(rig, hand)), new ContactBody(2, theirSkin, partner, world)), Matrix4x4.Identity);
+                var body = new PosedSurface(surface, rig, start, arm.Touched(true), 1, limb: LimbBones.Of(rig, hand));
+                foreach (var spot in Enum.GetValues<Spot>())
+                {
+                    if (On(spot, "_l", alone, bone => theirs[at[bone]].Position, bone => start[index[bone]].Position, world) is not { } hit) continue;
+                    var (skinAt, inward) = (Vector3.Transform(hit.Point, world), -Vector3.Normalize(Vector3.TransformNormal(alone.PatchNormal(hit), world)));
+                    var along = Vector3.Normalize(Vector3.Cross(inward, MathF.Abs(inward.Y) < .9f ? Vector3.UnitY : Vector3.UnitX));
+                    foreach (var turns in new Vector3[][] { [skinAt - inward * .1f, skinAt + inward * .12f + along * .11f], [skinAt - inward * .1f, skinAt + inward * .03f, skinAt + inward * .03f + along * .2f],
+                        [skinAt - inward * .1f, skinAt + inward * .03f, skinAt + inward * .03f - along * .2f] })
+                        foreach (bool whole in new[] { false, true })
+                            foreach (int pace in new[] { 1, 5 })
+                            {
+                                var drag = whole ? ContactArm.Whole(rig, hand)! : ContactArm.Limb(rig, hand)!;
+                                drag.Obstacle = body;
+                                var contact = HandContactDrag.For(rig, hand, drag, whole ? ContactArm.Limb(rig, hand) : null)!;
+                                (contact.Surface, contact.OwnActor, contact.FullBudget, contact.LiftBudget, contact.OtherBudget) = (surface, 1, 1e6, 1e6, 1e6);
+                                var palm = contact.Palm;
+                                Vector3 Centre(MotionTransform[] p) => palm.CentreOf(p[palm.Hand]);
+                                float Elbow(MotionTransform[] a, MotionTransform[] b) => Vector3.Distance(a[palm.Forearm].Position, b[palm.Forearm].Position);
+                                float Tips(MotionTransform[] a, MotionTransform[] b) => palm.Fingers.Chains.Max(c => Vector3.Distance(PalmRig.Points(c, a)[^1], PalmRig.Points(c, b)[^1]));
+                                // The same for a hand whose fingers stay as they are: letting go curls them onto the skin.
+                                float Turned(MotionTransform[] a, MotionTransform[] b) => palm.Fingers.Chains.Max(c => Vector3.Distance(PalmRig.Points(c, a)[^1], b[palm.Hand].Position +
+                                    Vector3.Transform(PalmRig.Points(c, a)[^1] - a[palm.Hand].Position, Quaternion.Normalize(b[palm.Hand].Rotation) * Quaternion.Inverse(Quaternion.Normalize(a[palm.Hand].Rotation)))));
+                                var (steps, drops, times) = (new List<Went>(), new List<Went>(), new List<(double, long)>());
+                                MotionTransform[]? was = null, wasPlain = null;
+                                var (from, off, held, count) = (Centre(start), start[palm.Hand].Position - Centre(start), false, 0);
+                                for (int leg = 0; leg < turns.Length; from = turns[leg++])
+                                    for (int i = 1, n = (int)MathF.Ceiling(Vector3.Distance(from, turns[leg]) / (.001f * (leg == 0 ? 5 : pace))); i <= n; i++)
+                                    {
+                                        var aim = Vector3.Lerp(from, turns[leg], i / (float)n) + off;
+                                        var plain = drag.MoveTo(start, aim, 0);
+                                        MotionTransform[] pose = null!;
+                                        long bytes = GC.GetAllocatedBytesForCurrentThread();
+                                        double took = Worked(() => pose = contact.Apply(start, plain, aim, 0, false));
+                                        bytes = GC.GetAllocatedBytesForCurrentThread() - bytes;
+                                        bool holds = contact.Last is { Snapped: true, OutOfReach: false };
+                                        drag.Keep();
+                                        if (leg > 0)
+                                        {
+                                            times.Add((took, bytes));
+                                            float deep = -surface.Signed(Centre(plain), .3f, out _, true);
+                                            steps.Add(new(Vector3.Distance(Centre(was!), Centre(pose)), Tips(was!, pose), Vector3.Distance(Centre(wasPlain!), Centre(plain)), Elbow(was!, pose), deep, holds != held, leg > 1));
+                                            if (count++ % (20 / pace) == 0)
+                                            {
+                                                var left = contact.Apply(start, drag.MoveTo(start, aim, 0), aim, 0, true);
+                                                drops.Add(new(Vector3.Distance(Centre(pose), Centre(left)), Turned(pose, left), Tips(pose, left), Elbow(pose, left), deep, holds != contact.Last is { Snapped: true, OutOfReach: false }, leg > 1));
+                                                // The drag goes on from the frame shown.
+                                                contact.Apply(start, drag.MoveTo(start, aim, 0), aim, 0, false);
+                                            }
+                                        }
+                                        (was, wasPlain, held) = (pose, plain, holds);
+                                    }
+                                lock (let) { went[pace].AddRange(steps); let.AddRange(drops); frames.AddRange(times); }
+                            }
+                }
+            }
+        });
+        static string Of(IEnumerable<float> way) => way.Order().ToArray() is { Length: > 0 } w
+            ? $"{w[(int)(w.Length * .5)] * 1000,5:F1} {w[(int)(w.Length * .99)] * 1000,6:F1} {w[^1] * 1000,5:F0}  {w.Count(x => x > .02f) * 1000f / w.Length,5:F1} {w.Count(x => x > .05f) * 1000f / w.Length,5:F1}" : "none";
+        Console.WriteLine("                                     steps | palm: middle, 99 %, longest, mm; over 2 and 5 cm of 1,000 | the fingertip that went farthest, the same | the plain drag's palm; let go: the fingertips with the fingers as they were, and as they curl | the elbow");
+        void Line(string name, IEnumerable<Went> some)
+        {
+            var of = some.ToArray();
+            Console.WriteLine($"{name,-34} {of.Length,7} | {Of(of.Select(s => s.Palm))} | {Of(of.Select(s => s.Tip))} | {Of(of.Select(s => s.Plain))} | {Of(of.Select(s => s.Elbow))}");
+        }
+        foreach (var (pace, steps) in went)
+        {
+            Line($"{pace} mm, all", steps);
+            foreach (var (name, low, high) in new[] { ("outside", -1f, 0f), ("up to 6 cm deep", 0, .06f), ("deeper", .06f, 1) }) Line($"{pace} mm, {name}", steps.Where(s => s.Deep >= low && s.Deep < high));
+            Line($"{pace} mm, contact takes hold or ends", steps.Where(s => s.Changed));
+        }
+        Line("let go", let);
+        Line("let go, up to 6 cm deep", let.Where(s => s.Deep is >= 0 and < .06f));
+        Line("let go, sliding along", let.Where(s => s.Along));
+        Line("the same, contact as shown", let.Where(s => s.Along && !s.Changed));
+        var sorted = frames.Select(t => t.Took).Order().ToArray();
+        Console.WriteLine($"a frame's contact {Middle(sorted):F2} ms, 95 % within {sorted[(int)(sorted.Length * .95)]:F2}, 99 % {sorted[(int)(sorted.Length * .99)]:F2}; {frames.Average(t => t.Bytes) / 1024:F0} KB of garbage");
+        return true;
+    }
     enum Spot { Shoulder, Chest, Waist }
 
     /// <summary>One hand let go on a partner: what the bench reads off the pose and what the solve says of it. Lengths in metres, times in milliseconds.</summary>
     sealed record Drop(string Name, float Apart, float Scale, bool Left, bool Whole, Spot On, bool Into, bool Snapped, bool Reached, float Palm, float Finger, bool Named, float Gap, int Touching, float Turned,
-        float ShownPalm, float ShownFinger, double Took, float Backed, float Began, float Moved)
+        float ShownPalm, float ShownFinger, double Took, double Own, float Backed, float Began, float Moved)
     {
         public bool PalmIn => Palm > .0005f;
         public bool FingerIn => Finger > HandContactDrag.TipInside + .002f;
@@ -333,6 +436,8 @@ static class ContactBench
         if (drops.Where(d => d.Backed > HandContactDrag.MaxPalmLift).Select(d => (double)d.Backed * 1000).ToArray() is { Length: > 0 } backed)
             Console.WriteLine($"{backed.Length} backed out by more than a palm is lifted, {Middle(backed):F0} mm in the middle, {backed.Order().ElementAt((int)(backed.Length * .95)):F0} for 95 %, {backed.Max():F0} at most");
         Console.WriteLine($"letting go moves the palm over 5 cm {drops.Count(d => d.Moved > .05f)} times, over 20 cm {drops.Count(d => d.Moved > .2f)} times, {drops.Max(d => d.Moved) * 1000:F0} mm at most");
+        static string Times(IEnumerable<double> took) => took.ToArray() is var of ? $"{Middle(of):F1} ms in the middle, {of.Order().ElementAt((int)(of.Length * .95)):F1} for 95 %, {of.Max():F1} at most" : "";
+        Console.WriteLine($"letting go takes {Times(drops.Select(d => d.Took))}; the drag's own solve in it {Times(drops.Select(d => d.Own))}; contact {Times(drops.Select(d => d.Took - d.Own))}");
         var free = drops.Where(d => d.Reached && !d.PalmIn && !d.FingerIn).ToArray();
         Console.WriteLine($"settled with nothing inside: {free.Length}, {free.Count(d => MathF.Abs(d.Gap) <= .002f)} at their gap, {free.Count(d => d.Touching > 0)} touch, with {free.Sum(d => d.Touching)} fingers");
         foreach (var (low, high) in new[] { (-1f, 0f), (0, .06f), (.06f, 1) })
@@ -351,27 +456,42 @@ static class ContactBench
 
     static readonly float[] Aparts = [.45f, .5f, .55f, .6f, .7f], Scales = [.9f, 1, 1.15f];
 
+    /// <summary>A character of the folder standing, both arms hanging.</summary>
+    static (PoseRig Rig, ContactSkin Skin, MotionTransform[] Pose, Dictionary<string, int> Index) Standing(string folder, string file)
+    {
+        var input = ReaderCases.Load(file);
+        var (rig, skin) = (Rig(input), ContactSkin.From(ReaderCases.Reader(folder).Read(input)));
+        var (local, model) = (MotionMath.LocalSpace(rig, rig.RestModel()), rig.RestModel());
+        foreach (string hand in new[] { "j_te_l", "j_te_r" })
+        {
+            var (chain, line) = PinSolver.Limb(rig, hand);
+            float reach = Vector3.Distance(model[chain.Root].Position, model[chain.Mid].Position) + Vector3.Distance(model[chain.Mid].Position, model[chain.End].Position);
+            PinSolver.Reach(rig, local, model, chain, model[chain.Root].Position + Vector3.Normalize(new(hand == "j_te_l" ? .18f : -.18f, -1, .03f)) * reach * .97f, line);
+        }
+        return (rig, skin, model, MotionMath.Index(rig));
+    }
+
+    /// <summary>Where the partner <paramref name="alone"/>, standing at <paramref name="world"/>, is touched, in its own space: as a user looks at them, the shoulder from above, the others from the front.</summary>
+    static SurfacePoint? On(Spot spot, string side, BodySurface alone, Func<string, Vector3> their, Func<string, Vector3> own, Matrix4x4 world)
+    {
+        Matrix4x4.Invert(world, out var back);
+        string near = side == "_l" ? "_r" : "_l";
+        var (on, from) = spot switch
+        {
+            Spot.Shoulder => (Vector3.Lerp(their("j_ude_a" + near), their("j_kubi"), .25f), new Vector3(0, 1, .35f)),
+            Spot.Chest => (Vector3.Transform(Vector3.Transform(their("j_sebo_c"), world) + Vector3.Normalize(own("j_ude_a" + side) - own("j_sebo_c")) * .06f, back), Vector3.UnitZ),
+            _ => (their("j_sebo_a"), new Vector3(near == "_l" ? .6f : -.6f, 0, 1)),
+        };
+        from = Vector3.Normalize(from);
+        return alone.Raycast(on + from * .5f, -from, 1, true);
+    }
+
     static List<Drop> Dropped(string folder, string file, string other, bool timed)
     {
-        (PoseRig Rig, ContactSkin Skin, MotionTransform[] Pose, Dictionary<string, int> Index) Standing(string of)
-        {
-            var input = ReaderCases.Load(of);
-            var (rig, skin) = (Rig(input), ContactSkin.From(ReaderCases.Reader(folder).Read(input)));
-            var (local, model) = (MotionMath.LocalSpace(rig, rig.RestModel()), rig.RestModel());
-            foreach (string hand in new[] { "j_te_l", "j_te_r" })
-            {
-                var (chain, line) = PinSolver.Limb(rig, hand);
-                float reach = Vector3.Distance(model[chain.Root].Position, model[chain.Mid].Position) + Vector3.Distance(model[chain.Mid].Position, model[chain.End].Position);
-                PinSolver.Reach(rig, local, model, chain, model[chain.Root].Position + Vector3.Normalize(new(hand == "j_te_l" ? .18f : -.18f, -1, .03f)) * reach * .97f, line);
-            }
-            return (rig, skin, model, MotionMath.Index(rig));
-        }
-        var (rig, skin, start, index) = Standing(file);
-        var (theirRig, theirSkin, theirs, at) = Standing(other);
+        var (rig, skin, start, index) = Standing(folder, file);
+        var (theirRig, theirSkin, theirs, at) = Standing(folder, other);
         var (mine, partner) = (skin.Pose(rig, start), theirSkin.Pose(theirRig, theirs));
         var alone = SurfaceBuilder.Build(new ContactBody(2, theirSkin, partner, Matrix4x4.Identity));
-        Vector3 Own(string bone) => start[index[bone]].Position;
-        Vector3 Their(string bone) => theirs[at[bone]].Position;
         float Turned(Quaternion a, Quaternion b) => 2 * MathF.Acos(Math.Clamp(MathF.Abs(Quaternion.Dot(Quaternion.Normalize(a), Quaternion.Normalize(b))), 0, 1)) * 180 / MathF.PI;
         var drops = new List<Drop>();
         int drop = 0;
@@ -380,22 +500,13 @@ static class ContactBench
                 foreach (string side in new[] { "_l", "_r" })
                 {
                     var world = Matrix4x4.CreateScale(scale) * Matrix4x4.CreateRotationY(MathF.PI) * Matrix4x4.CreateTranslation(0, 0, apart);
-                    Matrix4x4.Invert(world, out var back);
-                    string hand = "j_te" + side, near = side == "_l" ? "_r" : "_l";
+                    string hand = "j_te" + side;
                     var surface = new ContactSurface(SurfaceBuilder.Build(new ContactBody(1, skin, mine, Matrix4x4.Identity, LimbBones.Names(rig, hand)), new ContactBody(2, theirSkin, partner, world)), Matrix4x4.Identity);
                     var arm = ArmReachSolver.Chain(rig, hand)!;
                     var body = new PosedSurface(surface, rig, start, arm.Touched(true), 1, limb: LimbBones.Of(rig, hand));
                     foreach (var spot in Enum.GetValues<Spot>())
                     {
-                        // As a user looks at them: the shoulder from above, the others from the front.
-                        var (on, from) = spot switch
-                        {
-                            Spot.Shoulder => (Vector3.Lerp(Their("j_ude_a" + near), Their("j_kubi"), .25f), new Vector3(0, 1, .35f)),
-                            Spot.Chest => (Vector3.Transform(Vector3.Transform(Their("j_sebo_c"), world) + Vector3.Normalize(Own("j_ude_a" + side) - Own("j_sebo_c")) * .06f, back), Vector3.UnitZ),
-                            _ => (Their("j_sebo_a"), new Vector3(near == "_l" ? .6f : -.6f, 0, 1)),
-                        };
-                        from = Vector3.Normalize(from);
-                        if (alone.Raycast(on + from * .5f, -from, 1, true) is not { } hit) continue;
+                        if (On(spot, side, alone, bone => theirs[at[bone]].Position, bone => start[index[bone]].Position, world) is not { } hit) continue;
                         var normal = alone.PatchNormal(hit);
                         if (!timed && scale == 1)
                             foreach (bool whole in new[] { false, true })
@@ -444,13 +555,14 @@ static class ContactBench
                                     shown = contact.Apply(start, drag.MoveTo(start, aim, 0), aim, 0, false);
                                     drag.Keep();
                                 }
-                                double took = Worked(() => pose = contact.Apply(start, drag.MoveTo(start, aim, 0), aim, 0, true));
+                                MotionTransform[] last = null!;
+                                double own = Worked(() => last = drag.MoveTo(start, aim, 0)), took = own + Worked(() => pose = contact.Apply(start, last, aim, 0, true));
                                 var did = contact.Last!;
                                 float Palm(MotionTransform[] p) => -surface.Signed(palm.CentreOf(p[palm.Hand]), .15f, out _, true);
                                 float Fingers(MotionTransform[] p) => palm.Fingers.Chains.Max(c => Along(c, p).Max(x => -surface.Signed(x, .15f, out _, true)));
                                 float turned = Turned(shown[palm.Hand].Rotation, pose[palm.Hand].Rotation);
                                 drops.Add(new(Path.GetFileNameWithoutExtension(file), apart, scale, side == "_l", whole, spot, into, did.Snapped, did is { Snapped: true, OutOfReach: false }, Palm(pose), Fingers(pose), did.InsideFinger != null,
-                                    (did.Gap ?? 0) - did.TargetGap - did.Lifted, did.Touching.Length, did.Tilt == 0 ? turned : 0, Palm(shown), Fingers(shown), took, did.Lifted, MathF.Max(Palm(start) + HandContactDrag.TipInside, Fingers(start)),
+                                    (did.Gap ?? 0) - did.TargetGap - did.Lifted, did.Touching.Length, did.Tilt == 0 ? turned : 0, Palm(shown), Fingers(shown), took, own, did.Lifted, MathF.Max(Palm(start) + HandContactDrag.TipInside, Fingers(start)),
                                     Vector3.Distance(palm.CentreOf(shown[palm.Hand]), palm.CentreOf(pose[palm.Hand]))));
                             }
                     }

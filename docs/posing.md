@@ -159,27 +159,38 @@ drag.Keep();   // pose is the one shown
   side changes. A layer under cloth is left out, as it is still inside there. A palm still settles only on the outer layer (`IsOuter`, a ray of 8 cm):
   skin that close to other skin has no room for a hand.
 - `HandContactDrag` never blocks for long: `FullBudget`, `LiftBudget` and `OtherBudget` (ms) cut the full solve's search. The quick one has no limit in time.
-  Half of the releases take under 8 to 27 ms, by character. The slowest are whole arms that can't hold the hand anywhere near a heavy body, where one solve alone can take 10 ms: at least two
-  places are tried whatever the budgets say, and 95% take under 27 to 41 ms on most bodies and 82 on `hrbody_chubby` (before hands were backed out 20 to 36), all on a PC other
-  programs kept at full load. The first release in a game takes some more, when .NET compiles it.
+  Half of the releases take under 3 to 8 ms, by character, and 95% under 18 to 31 on most bodies and 38 to 42 on `hrbody_chubby`, on a PC busy with other programs, the drag's own solve
+  included. The slowest are whole arms that can't hold the hand anywhere near a heavy body: the drag's own solve alone then takes up to 16 ms, and one for the skin that is out of reach 7 to 10. At least
+  five places are tried whatever the budgets say. The first release in a game takes some more, when .NET compiles it.
+- **To get under that on the heaviest bodies** a release would have to go over several frames. The class has what it takes: nothing is kept before `Keep`, and a hand goes on from how it was shown. It
+  would need its search to be left and taken up again (the places backed out to, with the depths known so far, are one such list already), the caller to go on calling it with the same aim until it says it
+  is done, and the pose of the last drag frame shown until then. Beside the frame it would need a drag of its own (`ReachWay` and `IContactArm` are for one thread at a time) and surfaces nobody changes
+  meanwhile. Neither is built.
 - `IContactArm` is what it drags with; `ContactArm` is the plain one, a plugin's own drag can stand in. It hands over the drag's `ReachWay` as `Way`: the
   hand settles on a way of its own in there, so that the drag's own solve and the settling one never swap theirs. One `Keep` a frame keeps both,
-  whether a hand settled or not.
-- While dragged the palm keeps the last frame's turn until another scores clearly better (under 70% of it, and a point less). The full solve on release
-  goes by the same rule and turns the hand no more than 30° from there (`FineTurns`), so letting go doesn't turn it away from what was shown.
+  whether a hand settled or not, and the pose shown with them.
+- **After `Apply` in full the drag's last solve is the one the pose comes from**: where the limb alone took the hand on, that is the plain drag's, so a miss read there is the plain drag's too. Whether the hand
+  got to its spot is in `Last`.
+- **While dragged the pose shown goes toward the wanted one**, each joint by the same share of its way, and neither the palm nor a fingertip nor the elbow farther than 8 times as far as the mouse did
+  (`Pace`). So contact takes hold, changes its mind and ends without a jump: a hand that has to turn half round does so within about 5 cm of mouse. A mouse at rest moves nothing: call it in full then, as
+  on release, or the hand stays on its way. `Aim` is where the wrist is shown.
+- The palm keeps the last frame's turn and tilt, carried over the skin, until another scores better by more than turning there costs (a point for 5°). The full solve on release goes by the same rule, so
+  letting go doesn't turn the hand away from where it was going.
+- **A whole arm solves only the drag itself.** From there its limb alone takes the palm to the skin, lifts it for a finger and backs it out, the elbow swung aside if need be; the whole arm solves again where
+  that doesn't get there or the elbow would lie in a body.
 - A settled palm leaves no part of a finger more than 15 mm (`TipInside`) in a body: the finger is bent, lifted or, the
   thumb, swung aside. If that isn't enough the palm goes up from its gap, by at most 2 cm and only as far as needed
   (`Lifted`), unless a finger would then no longer touch. If that doesn't help either it goes to a spot up to 3 cm aside, still within 6 cm of the dragged
   palm, or takes another turn.
 - **A palm inside a body goes to the nearest skin however deep it was dragged** (up to 30 cm, `MaxBack`), while dragging too. Outside it still settles only
-  within 6 cm. Deep in the middle of a body the nearest skin can change sides, and the palm then goes over in one step.
+  within 6 cm. While dragged on it slides along the skin from there, and goes to the nearest skin again once that is less than half as far.
 - **A hand let go isn't left inside a body**, settled or out of reach. When nothing above has the fingers no deeper than 15 mm and the palm's middle outside, the
-  hand is backed out, to the nearest place found on fourteen straight ways all round and the way it came (`Lifted` says how far), and then may touch nothing. When the budgets are used up only
-  the way it came is left, and the hand may go much farther than it had to. What even that leaves in is told: `InsideFinger`, `InsideDepth`, and `PalmInside` for the palm's middle.
+  hand is backed out, to the nearest place found on fourteen straight ways all round and the way it came (`Lifted` says how far), and then may touch nothing. When the budgets are used up and five
+  places were tried only the way it came is left, and the hand may go farther than it had to. What even that leaves in is told: `InsideFinger`, `InsideDepth`, and `PalmInside` for the palm's middle.
 - **A settled hand backed out by more than 2 cm counts as out of reach** (`OutOfReach`): it isn't on its spot any more. `Miss` is how far the palm ends from its place there, in every
   out of reach result, `Aim` where the hand was backed out to, null when it stayed as dragged.
-- While dragging, only a settled palm's fingers are lifted for it, by how deep they are, so they move as steadily as the palm; deep ones can still show inside. A hand out of reach stays as
-  dragged until it is let go.
+- While dragging, only a settled palm's fingers are lifted for it, by how deep they are, so they move as steadily as the palm; deep ones can still show inside, and so can a hand on its way. A hand out of
+  reach goes back to where it is dragged until it is let go.
 - `HandDepth` looks at the palm and at whole fingers. Both leave out a finger's base joint: the thumb's lies 10 to 15 mm in
   the skin under any palm that rests well.
 
@@ -302,34 +313,65 @@ characters, 2026-12-22, each with itself at 0.9 in front:
 
 `-- palms <folder> [name] [timed]` lets hands go on a partner: the folder's next character in front at 45, 50, 55, 60 and 70 cm and at 0.9, 1 and 1.15, both hands,
 the limb and the whole arm, dragged to 3 cm off and 3 cm under the skin of shoulder, chest and waist. Without time budgets; `timed` has them. A finger counts as
-inside past 17 mm, as the bench looks at more places of it than the solve. It fails when a palm's middle or a finger past 20 mm is left in, named or not. Before hands were backed out, and now
-(2026-12-23):
+inside past 17 mm, as the bench looks at more places of it than the solve. It fails when a palm's middle or a finger past 20 mm is left in, named or not. Before hands were backed out, when they first were,
+and since a drag goes on from what it showed (2026-12-23):
 
 | | `reader` (37) | `reader-builds` (11) | `reader-tops` (6) |
 |---|---|---|---|
 | Hands let go | 13,320 | 3,960 | 2,160 |
 | with the palm's middle inside | 1,023 -> 0 | 305 -> 0 | 140 -> 0 |
 | its deepest | 98 -> 0 mm | 82 -> 0 | 63 -> 0 |
-| with a finger inside | 1,925 -> 2 | 544 -> 0 | 207 -> 0 |
-| its deepest | 150 -> 18 mm | 150 -> 16 | 94 -> 17 |
-| of those not named | 1,404 -> 2 | 269 -> 0 | 74 -> 0 |
-| Palms that settle, with nothing inside | 8,119 -> 9,031 | 2,670 -> 2,876 | 1,305 -> 1,400 |
-| within 2 mm of their gap | 6,999 -> 7,802 | 2,205 -> 2,348 | 919 -> 942 |
-| with a finger that touches | 7,805 -> 8,713 | 2,619 -> 2,816 | 1,240 -> 1,318 |
-| turned over 35 degrees by letting go, a quarter to a third of those that settle | 2,171 -> 2,322 | 886 -> 879 | 494 -> 495 |
-| Hands backed out by more than 2 cm | 443 | 223 | 95 |
-| how far, in the middle / 95 % / at most | 46 / 177 / 288 mm | 78 / 181 / 318 | 47 / 97 / 101 |
+| with a finger inside | 1,925 -> 2 -> 0 | 544 -> 0 -> 0 | 207 -> 0 -> 0 |
+| its deepest | 150 -> 18 -> 15 mm | 150 -> 16 -> 15 | 94 -> 17 -> 15 |
+| of those not named | 1,404 -> 2 -> 0 | 269 -> 0 -> 0 | 74 -> 0 -> 0 |
+| Palms that settle, with nothing inside | 8,119 -> 9,031 -> 9,347 | 2,670 -> 2,876 -> 3,131 | 1,305 -> 1,400 -> 1,604 |
+| within 2 mm of their gap | 6,999 -> 7,802 -> 8,274 | 2,205 -> 2,348 -> 2,622 | 919 -> 942 -> 1,182 |
+| with a finger that touches | 7,805 -> 8,713 -> 8,968 | 2,619 -> 2,816 -> 3,054 | 1,240 -> 1,318 -> 1,503 |
+| turned over 35 degrees by letting go | 2,171 -> 2,322 -> 1,774 | 886 -> 879 -> 754 | 494 -> 495 -> 518 |
+| Letting go moves the palm over 5 cm | - -> 1,528 -> 855 | - -> 669 -> 465 | - -> 261 -> 228 |
+| over 20 cm | - -> 27 -> 8 | - -> 13 -> 3 | 0 |
+| Hands backed out by more than 2 cm | - -> 443 -> 245 | - -> 223 -> 96 | - -> 95 -> 24 |
+| how far, in the middle / 95 % / at most | 46 / 177 / 288 -> 43 / 114 / 295 mm | 78 / 181 / 318 -> 55 / 155 / 292 | 47 / 97 / 101 -> 29 / 46 / 70 |
 
 - Most of what was inside came from hands that never settled: all of the palms on `reader` and 1,817 of the 1,925 fingers. A palm over 6 cm deep found no skin near enough and stayed where it was
   dragged, unnamed; one out of reach had only its fingers lifted. A settled palm could lie up to 11 mm in, in a hollow or behind a thin layer.
-- **With the default budgets**, 52 hands on each of four characters, on a PC at full load, before and after. None is left in (one finger at 18 mm in one of two runs), where 6 to 13 palms and 15 to 30
-  fingers were. Palms settled with nothing inside: 15 -> 15 on `hrbody_chubby`, 18 -> 24 on `cotton_kurta`, 20 -> 22 to 24 on `cotton_tabard`, 28 -> 28 on `vanilla_c0901`; about as many of
-  them at their gap (2 -> 3, 16 -> 18, 13 -> 15, 17 -> 18). The price is that letting go moves more hands far: over 5 cm 3 -> 25, 0 -> 5, 3 -> 5 and 3 -> 12, over 20 cm 0 -> 6, 0 -> 1, 0 and
-  0 -> 6, up to 61 cm when time runs out.
-- **While dragging**, a palm shown inside 920 times instead of 1,536 on `reader`, a finger 7,571 instead of 8,588. A hand out of reach still shows as dragged.
-- Drags in steps of 1 mm from 3 cm outside to 12 cm under the skin, 333,000 steps on `reader`: the palm shown moves over 5 cm in one 1,255 times instead of 1,472, over 2 cm 4,234
-  instead of 4,191. The few more come from over 6 cm deep, where the palm used to stay in the body and now follows the nearest skin; its longest step there is 192 mm, over to the
-  body's other side, before 96, the fall into the body. In the 315,000 with palm and hand nearly still a finger's joint turns over 5 degrees 787 times, over 10 137 and over 20 6 times, 24 at most.
+- **With the default budgets**, 52 hands on each of five characters, one after the other, old and new in turn, twice, on a busy PC. Before the drag went on from what it showed, and since; the drag's own
+  solve is in the times, which are the middle / 95 % / the longest (the first release, being compiled):
+
+  | | `hrbody_chubby` | `mens_overcoat` | `cotton_kurta` | `cotton_tabard` | `vanilla_c0901` |
+  |---|---|---|---|---|---|
+  | ms, before | 18 / 60 / 61, 19 / 65 / 81 | 10 / 27 / 30, 9 / 21 / 28 | 10 / 28 / 73, 12 / 38 / 75 | 12 / 26 / 60, 13 / 28 / 56 | 4 / 23 / 34, 6 / 26 / 44 |
+  | ms, since | 16 / 38 / 64, 17 / 42 / 62 | 5 / 25 / 31, 6 / 26 / 30 | 6 / 28 / 39, 8 / 31 / 51 | 6 / 23 / 42, 8 / 25 / 62 | 3 / 18 / 45, 3 / 22 / 42 |
+  | Hands that go over 5 cm | 25 or 26 -> 18 | 13 -> 5 | 4 or 5 -> 4 | 5 or 6 -> 5 or 6 | 12 -> 11 |
+  | over 20 cm | 5 or 6 -> 1 | 1 -> 1 | 0 or 1 -> 0 | 0 -> 0 | 5 or 6 -> 0 |
+  | the farthest | 389 -> 387 mm | 256 -> 211 | 275 -> 91 | 86 -> 91 | 606 -> 171 |
+  | Settled with nothing inside | 15 to 17 -> 29 | 24 -> 27 | 25 -> 32 | 25 -> 29 to 32 | 28 or 29 -> 39 |
+- **While dragging**, a palm shown inside 318 times on `reader`, 920 before and 1,536 before hands were backed out; a finger 7,143, 7,571 and 8,588 times.
+- Drags in steps of 1 mm from 3 cm outside to 12 cm under the skin, 333,000 steps on `reader`: the palm shown moves over 5 cm in one 2 times, before 1,255, and over 2 cm 19 times, before 4,234. The plain
+  drag itself does so 1,410 times. With the palm over 6 cm deep the longest step is 9 mm, before 192. In the 324,000 with palm and hand nearly still a finger's joint turns 8 degrees at most, before 24.
+
+`-- steady <folder> [name]` tells how steadily a hand is dragged: the left one, by its limb and by the whole arm, from the side to a partner's shoulder, chest and waist, 12 cm into them, and 20 cm along them
+3 cm under the skin, in steps of 1 and 5 mm. It is let go every 2 cm, and the drag goes on from the frame before. Nothing passes or fails. Before the drag went on from what it showed -> since (2026-12-23):
+
+| On `reader`, mm | in the middle | 99 % within | longest | over 2 cm / 5 cm, of 1,000 |
+|---|---|---|---|---|
+| the palm in 1 mm of mouse | 0.8 -> 0.8 | 13.9 -> 4.8 | 192 -> 63 | 7.5 / 1.4 -> 0.1 / 0 |
+| the fingertip that goes farthest | 1.0 -> 1.1 | 80 -> 8 | 507 -> 115 | 24 / 12 -> 0.1 / 0 |
+| the palm, more than 6 cm deep | 1.0 -> 1.1 | 75 -> 6.9 | 192 -> 8 | 22 / 14 -> 0 / 0 |
+| the palm as contact takes hold or ends | 39 -> 2.2 | 98 -> 6.8 | 120 -> 8 | 768 / 165 -> 0 / 0 |
+| a fingertip then | 170 -> 8 | 433 -> 8.3 | 507 -> 9 | 994 / 914 -> 0 / 0 |
+| the palm in 5 mm of mouse | 3.8 -> 4.2 | 50 -> 20 | 192 -> 41 | 34 / 9.2 -> 11 / 0 |
+| the fingertip that goes farthest | 5.4 -> 5.6 | 227 -> 41 | 507 -> 121 | 114 / 57 -> 243 / 0 |
+| the elbow in 5 mm | 2.2 -> 2.6 | 63 -> 30 | 314 -> 132 | 50 / 16 -> 33 / 0 |
+| the palm when let go | 0 -> 0 | 132 -> 118 | 441 -> 222 | 281 / 129 -> 258 / 103 |
+| the same, sliding along with contact on before and after | 0 -> 0 | 61 -> 96 | 307 -> 222 | 103 / 23 -> 149 / 38 |
+| a fingertip then, the fingers as they were | 0 -> 0 | 327 -> 386 | 769 -> 635 | 426 / 249 -> 254 / 197 |
+
+- The longest steps left are the plain drag's own, which goes up to 124 mm in one there. On `reader-builds` a palm goes 55 mm at most for 1 mm of mouse, before 187, on `reader-tops` 38, before 126.
+- **What letting go still moves** is mostly the rest of a way: a hand that contact turns round is let go before it got there. Before, it had made that way in one step while dragged. The fingers curl onto the
+  skin then too, which moves their tips by 6 to 7 cm in the middle.
+- Contact takes 0.15 ms of a frame in the middle on `reader`, 95% under 2.0 and 99% under 3.5, before 0.24, 3.4 and 5.6; on `reader-builds` 0.50, 3.5 and 7.0, before 0.82, 5.4 and 8.7. It leaves 195 and
+  572 KB of garbage, before 256 and 719.
 
 `-- limbs <folder> [name]` checks the sides, legs and palms on the face against the exact winding number, triangle by triangle, of the body built
 in the pose asked about. On the same 37, before and after the side became the winding number's and a leg's own hips stopped counting:

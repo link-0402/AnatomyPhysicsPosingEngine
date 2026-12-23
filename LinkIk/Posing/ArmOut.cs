@@ -7,7 +7,7 @@ namespace LinkIk.Posing;
 /// now and the other a hair on. With this (one object per drag, given to every <see cref="ArmReachSolver.Solve"/> of it) the arm stays on the way of
 /// the pose last kept until another costs less than half. Only <see cref="Keep"/> changes it, so solves in between, tried and thrown away, all give
 /// the same answer. A hand that <see cref="HandContactDrag"/> settles on a body lies elsewhere than the drag's own solve puts it, so each of the two
-/// has a way of its own in here, and the palm's turn is kept with them. One thread at a time.
+/// has a way of its own in here, and where the palm was shown is kept with them. One thread at a time.
 /// </summary>
 public sealed class ReachWay
 {
@@ -33,18 +33,18 @@ public sealed class ReachWay
     /// <summary>The way to stay on: the settling hand's first solve goes the drag's own.</summary>
     internal (float Swing, Vector3 Lean, float Bend)? Stay => Settling ? hand.Kept ?? own.Tried : own.Kept;
 
-    /// <summary>The palm's turn on the body in the pose last kept, and in the last one tried, in degrees; null for a hand that didn't settle.</summary>
-    internal float? Turn, TurnTried;
+    /// <summary>Where <see cref="HandContactDrag"/> showed the palm in the pose last kept, and in the last one tried; null before the first.</summary>
+    internal PalmPlace? Palm, PalmTried;
 
     /// <summary>A new frame's settling begins: nothing tried yet.</summary>
-    internal void Settle() => (Settling, hand.Tried, hand.Answer, TurnTried) = (true, null, null, null);
+    internal void Settle() => (Settling, hand.Tried, hand.Answer, PalmTried) = (true, null, null, null);
 
     /// <summary>The last solves are the pose shown: the next ones start from their ways. Once a frame, whether a hand settled in it or not.</summary>
     public void Keep()
     {
         own.Keep();
         hand.Keep();
-        Turn = TurnTried;
+        Palm = PalmTried;
     }
 }
 

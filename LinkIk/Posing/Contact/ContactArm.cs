@@ -17,7 +17,10 @@ public interface IContactArm
     /// <summary>The last stage a whole arm may run (<see cref="ArmReachSolver.Solve"/>); without a meaning for a limb alone.</summary>
     ArmStage ArmCap { get; set; }
 
-    /// <summary><paramref name="pose"/> (model space, the drag's start, never written to) with the hand brought to <paramref name="aim"/>, the elbow turned by <paramref name="bend"/> degrees.</summary>
+    /// <summary>
+    /// <paramref name="pose"/> (model space, never written to) with the hand brought to <paramref name="aim"/>, the elbow turned by <paramref name="bend"/> degrees. The drag's own solver is given the
+    /// drag's start, the limb beside a whole arm any pose of it, to go on from there.
+    /// </summary>
     MotionTransform[] MoveTo(MotionTransform[] pose, Vector3 aim, float bend);
 }
 
