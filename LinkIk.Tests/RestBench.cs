@@ -8,10 +8,11 @@ static class RestBench
 {
     /// <summary>
     /// One hand let go. Lengths in metres, angles in degrees, times in milliseconds of the processor. Back: how far past straight the most bent back base, middle and end joint lie, those
-    /// left out that lie no further back than where the drag began; Spare: how far the wrist is from the nearest limit.
+    /// left out that lie no further back than where the drag began; Spare: how far the wrist is from the nearest limit; Leaned: how deep the palm or a finger lies in the bodies as the pose let go of has them,
+    /// the back's skin leaned with it.
     /// </summary>
     sealed record Rest(string Name, string Pose, string Place, string Shape, bool Left, bool Whole, bool Settled, float[] Back, float Wrist, float Spare, float Turned, float Palm, float Finger, float Gap,
-        int Touching, double Took, double Frame);
+        int Touching, double Took, double Frame, float Leaned);
 
     /// <summary>How far back a base, a middle and an end joint may go, degrees.</summary>
     internal static readonly float[] Natural = [30, 5, 10];
@@ -34,9 +35,10 @@ static class RestBench
             string Joint(int j) => $"{100f * on.Count(r => r.Back[j] > Natural[j] + .5f) / on.Length,5:F1}% {At(on.Select(r => r.Back[j]), .5),3:F0} {on.Max(r => r.Back[j]),3:F0}";
             Console.WriteLine($"{name,-22} {of.Length,6} {on.Length,6} | {Joint(0)} | {Joint(1)} | {Joint(2)} | {100f * on.Count(r => r.Back[0] > 10) / on.Length,5:F1}% | {At(on.Select(r => r.Wrist), .5),4:F0} {At(on.Select(r => r.Wrist), .95),4:F0} {100f * on.Count(r => r.Spare < 15) / on.Length,5:F1}% | " +
                 $"{At(on.Select(r => r.Turned), .5),4:F0} {At(on.Select(r => r.Turned), .95),4:F0} {on.Max(r => r.Turned),4:F0} | {of.Count(r => r.Palm > .0005f),4} {of.Count(r => r.Finger > HandContactDrag.TipInside + .002f),4} {of.Max(r => r.Finger) * 1000,4:F0} {100f * on.Count(r => r.Finger > HandContactDrag.FingerRadius + .002f) / on.Length,5:F1}% | " +
-                $"{on.Count(r => MathF.Abs(r.Gap) <= .002f),6} {on.Count(r => r.Touching > 0),6} {on.Count(r => r.Touching > 2),6} {on.Sum(r => r.Touching),6} | {of.Average(r => r.Frame),5:F2} {of.Average(r => r.Took),5:F1} {At(of.Select(r => (float)r.Took), .95),5:F1}");
+                $"{on.Count(r => MathF.Abs(r.Gap) <= .002f),6} {on.Count(r => r.Touching > 0),6} {on.Count(r => r.Touching > 2),6} {on.Sum(r => r.Touching),6} | {of.Average(r => r.Frame),5:F2} {of.Average(r => r.Took),5:F1} {At(of.Select(r => (float)r.Took), .95),5:F1} | " +
+                $"{of.Count(r => r.Leaned > HandContactDrag.TipInside + .002f),4} {of.Max(r => r.Leaned) * 1000,4:F0}");
         }
-        Console.WriteLine("drops, settled | bent back past where the drag began: base joints over 30, middle over 5, end over 10 (share, median, worst) | base over 10 | wrist off its rest (median, 95 %, within 15 of a limit) | letting go turns the hand (median, 95 %, most) | palm in, finger in, mm, over 10 mm of those settled | at gap, touch, three fingers, fingers | ms a frame, a release, 95 %");
+        Console.WriteLine("drops, settled | bent back past where the drag began: base joints over 30, middle over 5, end over 10 (share, median, worst) | base over 10 | wrist off its rest (median, 95 %, within 15 of a limit) | letting go turns the hand (median, 95 %, most) | palm in, finger in, mm, over 10 mm of those settled | at gap, touch, three fingers, fingers | ms a frame, a release, 95 % | in the leaned bodies, mm");
         foreach (var by in new Func<Rest, string>[] { r => r.Place, r => r.Pose, r => r.Shape, r => r.Left ? "left" : "right", r => r.Whole ? "whole arm" : "limb" })
             foreach (var group in rests.GroupBy(by).OrderBy(g => g.Key)) Line(group.Key, group);
         Line("all", rests);
@@ -45,6 +47,8 @@ static class RestBench
         foreach (var r in rests.Where(r => r.Settled).OrderByDescending(r => Enumerable.Range(0, 3).Max(j => r.Back[j] - Natural[j])).Take(12)) Console.WriteLine(Say(r));
         Console.WriteLine("the deepest fingers:");
         foreach (var r in rests.OrderByDescending(r => r.Finger).Take(8)) Console.WriteLine(Say(r));
+        Console.WriteLine("the deepest in the leaned bodies:");
+        foreach (var r in rests.OrderByDescending(r => r.Leaned).Take(8)) Console.WriteLine($"{Say(r)}, {r.Leaned * 1000:F0} mm leaned");
         bool good = rests.Length > 0 && !rests.Any(r => r.Palm > .0005f) && !rests.Any(r => r.Settled && Enumerable.Range(0, 3).Any(j => r.Back[j] > Natural[j] + .5f));
         Console.WriteLine(good ? "\nrests: no joint bent back too far, no palm inside" : "\nrests: FAILED");
         return good;
@@ -176,7 +180,8 @@ static class RestBench
                             rests.Add(new(Path.GetFileNameWithoutExtension(file), $"{body}, {held}", name, shape, side == "_l", whole, did is { Snapped: true, OutOfReach: false }, Back(rig, palm, began, let),
                                 Degrees(rig.Bones[palm.Hand].Reference.Rotation, locals[palm.Hand].Rotation), MathF.Min(Spare(limit.Twist, wrist.X), MathF.Min(Spare(limit.SwingY, wrist.Y), Spare(limit.SwingZ, wrist.Z))),
                                 Degrees(shown[palm.Hand].Rotation, let[palm.Hand].Rotation), -surface.Signed(palm.CentreOf(let[palm.Hand]), .15f, out _, true),
-                                palm.Fingers.Chains.Max(c => ContactBench.Along(c, let).Max(x => -surface.Signed(x, .15f, out _, true))), (did.Gap ?? 0) - did.TargetGap - did.Lifted, did.Touching.Length, took, frame));
+                                palm.Fingers.Chains.Max(c => ContactBench.Along(c, let).Max(x => -surface.Signed(x, .15f, out _, true))), (did.Gap ?? 0) - did.TargetGap - did.Lifted, did.Touching.Length, took, frame,
+                                palm.Fingers.Chains.SelectMany(c => ContactBench.Along(c, let)).Append(palm.CentreOf(let[palm.Hand])).Max(x => Enumerable.Range(0, obstacle.Exact.Parts).Max(part => obstacle.Exact.Depth(part, x, .06f, let) - .06f))));
                         }
                     }
                 }

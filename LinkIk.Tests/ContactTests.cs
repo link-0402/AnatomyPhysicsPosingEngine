@@ -1263,12 +1263,12 @@ static class ContactTests
 
     static void WholeArmLeansOnlyForAPartner()
     {
-        foreach (int actor in new[] { 1, 0 })
+        foreach (var (name, actor, bone, leans) in new[] { ("past the limb's reach the back leans to a partner", 1, "j_sebo_c", true), ("but not onto its own chest, which would lean with it", 0, "j_sebo_c", false),
+            ("nor onto its other arm", 0, "j_ude_b_r", false), ("onto its own thigh, which stays, it does", 0, "j_asi_a_l", true), ("onto its hips too", 0, "j_kosi", true) })
         {
-            var (result, _, settled) = Drop(Here(new Shell(Wall(.5f), actor)), new(.4f, 1.22f, .47f), true);
+            var (result, _, settled) = Drop(Here(On(Wall(.5f), bone, actor)), new(.4f, 1.22f, .47f), true);
             float lean = Lean(settled);
-            Check(actor == 1 ? "past the limb's reach the back leans to a partner" : "but never onto its own body, which would lean with it",
-                result is { Snapped: true, OutOfReach: false } && (actor == 1 ? lean > .5f : lean < .01f), $"{lean:F2} degrees; {Describe(result)}");
+            Check(name, result is { Snapped: true, OutOfReach: false } && (leans ? lean > .5f : lean < .01f), $"{lean:F2} degrees; {Describe(result)}");
         }
     }
 

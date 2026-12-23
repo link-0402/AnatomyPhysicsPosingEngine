@@ -182,7 +182,7 @@ internal sealed record PalmPlace(Vector3 Aim, MotionTransform[] Pose, ContactSpo
 /// tilted 35° and 70° with the fingers lifted (the heel kept at the gap) at the best turn, the full solve's best two while its time budget (<see cref="FullBudget"/>) lasts. What turning away from the
 /// kept one costs (<see cref="WayWeight"/>) counts, so what can't win any more isn't tried. The drag's own limb solves each; for a whole arm its limb does from the plain drag's pose, the body
 /// left as the drag has it. Only where that doesn't get there, or takes the arm into a body, the whole arm solves the best few until one does, kept from leaning the back (<see cref="IContactArm.ArmCap"/>) for a spot
-/// on the actor's own body (<see cref="OwnActor"/>), whose surface stays as it was built. Each is scored by how far the wrist goes past its range
+/// on the actor's own body (<see cref="OwnActor"/>) that would lean with it, as the surface stays as it was built; on the hips and legs it may. Each is scored by how far the wrist goes past its range
 /// (<see cref="JointLimits"/>, taking in where the drag began), how high the elbow rises, how deep the arm and the palm sink into the surface
 /// (<see cref="ContactSurface"/>), how far the hand misses its place, how near an end of its range the wrist is, how deep straight fingers would dig
 /// in, a little by how far it turns from the plain drag's hand and by its tilt, the palm turned only as far as the wrist goes; the best is kept, the
@@ -304,6 +304,8 @@ public sealed class HandContactDrag
     private readonly Func<int, bool>? locked;
     // The middle joints and the tips of the index, middle and little finger held straight, in the hand bone's frame.
     private readonly Vector3[] straight;
+    // The bones the back doesn't take along as it leans, by name: the hips, the legs and what hangs from them.
+    private readonly HashSet<string> stays;
 
     private HandContactDrag(PoseRig skeleton, PalmRig palm, IContactArm drag, IContactArm? limb, Func<int, bool>? locked)
     {
@@ -312,6 +314,11 @@ public sealed class HandContactDrag
         this.drag = drag;
         this.limb = limb;
         this.locked = locked;
+        var root = palm.Upper;
+        for (var b = root; b >= 0; b = skeleton.Bones[b].Parent)
+            if (skeleton.Bones[b].Name.StartsWith("j_sebo_"))
+                root = b;
+        stays = [.. skeleton.Bones.Where((_, b) => !Under(b, root)).Select(bone => bone.Name)];
         var rest = skeleton.RestModel();
         var (wrist, back) = (rest[palm.Hand].Position, Quaternion.Inverse(Quaternion.Normalize(rest[palm.Hand].Rotation)));
         straight = [.. palm.Fingers.Chains.Where(chain => chain.Finger is HandFinger.Index or HandFinger.Middle or HandFinger.Little).Select(chain => PalmRig.Points(chain, rest))
@@ -326,6 +333,13 @@ public sealed class HandContactDrag
     public static HandContactDrag? For(PoseRig skeleton, string hand, IContactArm drag, IContactArm? limb = null, Func<int, bool>? locked = null) =>
         PalmRig.For(skeleton, hand) is { } palm ? new HandContactDrag(skeleton, palm, drag, limb, locked) : null;
 
+    private bool Under(int bone, int root)
+    {
+        while (bone >= 0 && bone != root)
+            bone = skeleton.Bones[bone].Parent;
+        return bone >= 0;
+    }
+
     public PalmRig Palm { get; private set; }
 
     /// <summary>The bodies near the hand, once their build is ready; nothing settles before.</summary>
@@ -333,7 +347,7 @@ public sealed class HandContactDrag
 
     public ContactFit Fit { get; set; } = ContactFit.Natural;
 
-    /// <summary>The posed actor's object index: a spot on its own body keeps a whole arm from leaning the back. -1 for none.</summary>
+    /// <summary>The posed actor's object index: a spot on its own body, but for the hips and legs, keeps a whole arm from leaning the back. -1 for none.</summary>
     public int OwnActor { get; set; } = -1;
 
     // Where the bones are drawn, null when that is where they are built, and the way back out of a gaze's turn of the chest.
@@ -1302,7 +1316,8 @@ public sealed class HandContactDrag
         public Candidate Best(ContactSpot spot)
         {
             // A whole arm doesn't lean the back onto the actor's own body: its surface, built when the drag began, wouldn't lean with it.
-            var cap = spot.Actor >= 0 && spot.Actor == owner.OwnActor ? ArmStage.Clavicle : ArmStage.Back;
+            // The hips and legs don't lean, so on them it may.
+            var cap = spot.Actor >= 0 && spot.Actor == owner.OwnActor && !owner.stays.Contains(spot.Bone) ? ArmStage.Clavicle : ArmStage.Back;
             owner.drag.ArmCap = cap;
             var tried = new List<Candidate>(16);
             Candidate? best = null;
