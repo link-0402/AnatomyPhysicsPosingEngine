@@ -1,4 +1,4 @@
-# LinkIk fixture format, version 1
+# APE fixture format, version 1
 
 A fixture is a recording of characters' bones frame by frame. It also holds, once per body, the rig, the
 surface mesh and the capsules needed to skin that body offline, plus a record per frame for each hand that
@@ -70,7 +70,7 @@ Take the list from `header.bodies`; don't assume `0..n-1`.
 
 | Field | Meaning |
 |---|---|
-| `format` | `"linkik-fixture"` |
+| `format` | `"linkik-fixture"` (the library's first name) |
 | `version` | `1` (this document) |
 | `label` | free text given at start |
 | `writer.name`, `writer.version` | the program that wrote it, and its version |

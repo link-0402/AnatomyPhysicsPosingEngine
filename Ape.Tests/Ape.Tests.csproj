@@ -1,0 +1,25 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- A plain console runner (prints "ok" / "FAIL" lines, ends with "all passed" or "N failed", exit code = failures).
+       No test packages, so it restores and builds without a package feed. -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <!-- Keep a change of JIT tier from dominating whichever provider happens to run first. -->
+    <TieredCompilation>false</TieredCompilation>
+    <!-- CrowdBench asks Windows for its own thread's time. -->
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <RootNamespace>Ape.Tests</RootNamespace>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\Ape\Ape.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <EmbeddedResource Include="Data\miqote-f-rig.json" LogicalName="miqote-f-rig.json" />
+  </ItemGroup>
+
+</Project>

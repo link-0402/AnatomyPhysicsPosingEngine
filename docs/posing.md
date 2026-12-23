@@ -1,6 +1,6 @@
 # Posing solvers
 
-Solves for an editor: a bone dragged or turned by hand on a pose that stands still. `LinkIk.Posing`, pure. They always
+Solves for an editor: a bone dragged or turned by hand on a pose that stands still. `Ape.Posing`, pure. They always
 answer: an aim out of reach is come as near to as the arm or leg goes. For a live hand that rests on a moving body, and
 for whether an arm is really clear of it, use `ArmSolver` ([arm.md](arm.md)), which may refuse.
 
@@ -289,7 +289,7 @@ Each guard's `PosedSurface` shares the surface it was given: a second limb costs
 
 ## Tests
 
-`dotnet run --project LinkIk.Tests/LinkIk.Tests.csproj -c Debug -- posingtests` runs only these. They cover drags on a made
+`dotnet run --project Ape.Tests/Ape.Tests.csproj -c Debug -- posingtests` runs only these. They cover drags on a made
 body and on a real Miqo'te rig.
 
 `-- steadytests` runs what a swing has to be worth and when the one kept is left: a body whose depth is told by how far the knee has swung.

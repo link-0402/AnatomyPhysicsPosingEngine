@@ -23,7 +23,7 @@ again once its size or write time has changed.
 
 ## In the game
 
-`LinkIk.Game` fills these records from a drawn character and gives its live pose. It is the only project here that
+`Ape.Game` fills these records from a drawn character and gives its live pose. It is the only project here that
 touches the game, and it finds Dalamud by path. Penumbra is asked over IPC and may be missing.
 
 ```csharp

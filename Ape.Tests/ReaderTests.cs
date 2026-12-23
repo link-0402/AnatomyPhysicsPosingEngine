@@ -1,0 +1,291 @@
+using Ape;
+using System.Numerics;
+using static MadeFiles;
+
+// The body reader on made-up files. ReaderCases runs it on real ones.
+static class ReaderTests
+{
+    static readonly BoneTransform Still = new(default, Quaternion.Identity, Vector3.One);
+    static BoneTransform Up(float y) => Still with { At = new(0, y, 0) };
+
+    // A trunk of three bones 30 cm apart, a hand beside it, and a face that repeats the bone it hangs from.
+    static readonly SkeletonInput Body = new(["n_root", "j_kosi", "j_sebo_c", "j_kao", "j_te_l", "my_ring_l"], [-1, 0, 1, 2, 2, 4],
+        [Still, Up(.9f), Up(.3f), Up(.3f), Still with { At = new(.5f, 0, 0) }, Up(-.02f)]);
+    static readonly SkeletonInput Face = new(["j_kao", "j_f_eye_l"], [-1, 0], [Up(9), Up(.05f)]);
+
+    static (string, byte)[][] On(int count, string bone) => [.. Enumerable.Repeat(new[] { (bone, (byte)255) }, count)];
+
+    /// <summary>A closed ball of outward triangles.</summary>
+    static Mesh Ball(string material, Vector3 at, float radius, string bone)
+    {
+        var positions = new List<Vector3> { Vector3.UnitY, -Vector3.UnitY };
+        const int rings = 11, around = 24;
+        for (int r = 1; r <= rings; r++)
+            for (int a = 0; a < around; a++)
+            {
+                var (s, c) = MathF.SinCos(MathF.PI * r / (rings + 1));
+                var (x, z) = MathF.SinCos(MathF.Tau * a / around);
+                positions.Add(new(x * s, c, z * s));
+            }
+        int At(int r, int a) => 2 + (r - 1) * around + a % around;
+        var triangles = new List<int>();
+        for (int a = 0; a < around; a++)
+        {
+            triangles.AddRange([0, At(1, a), At(1, a + 1), 1, At(rings, a + 1), At(rings, a)]);
+            for (int r = 1; r < rings; r++)
+                triangles.AddRange([At(r, a), At(r + 1, a), At(r + 1, a + 1), At(r, a), At(r + 1, a + 1), At(r, a + 1)]);
+        }
+        return new(material, [.. positions.Select(p => at + p * radius)], [.. positions], On(positions.Count, bone), [new([.. triangles])]);
+    }
+
+    public static void Run(Action<string, bool, string> check)
+    {
+        void Check(string name, bool ok, string detail = "") => check(name, ok, detail);
+        static bool Near(Vector3 a, Vector3 b, float tolerance = 1e-4f) => Vector3.Distance(a, b) <= tolerance;
+
+        // ---- Model files
+        Vector3[] square = [new(0, 1, 0), new(.01f, 1, 0), new(.01f, 1.01f, 0), new(0, 1.01f, 0), new(0, 2, .5f)];
+        var normals = Enumerable.Repeat(Vector3.UnitZ, 5).ToArray();
+        (string, byte)[][] blends = [[("j_kosi", 255)], [("j_kosi", 128), ("j_sebo_c", 127)], [("j_sebo_c", 255)], [("j_te_l", 255)], [("j_kosi", 255)]];
+        byte[] flat = Model(["atr_a", "atr_b"], new Mesh("/mt_c0201b0001_a.mtrl", square, normals, blends,
+            [new([0, 1, 2]), new([0, 2, 3], 2)], [(2, 4)]), new Mesh("/mt_c0201e0001_top_a.mtrl", square, normals, blends, [new([2, 1, 0])], Wide: true));
+        var all = DrawnModel.Read(flat, uint.MaxValue, 0);
+        Check("reader: a model's vertices, weights and triangles", all.Meshes.Length == 2 && all.Meshes[0].Positions.SequenceEqual(square) &&
+            all.Meshes[0].Triangles.SequenceEqual([0, 1, 2, 0, 2, 3]) && all.Meshes[0].Normals.All(n => Near(n, Vector3.UnitZ)) &&
+            all.Meshes[0].Slots == 4 && all.Bones[all.Meshes[0].Bones[5]] == "j_sebo_c" && all.Meshes[0].Weights[5] == 127 &&
+            all.Meshes[0].Bones[1] == -1);
+        Check("reader: eight bones a vertex, and each mesh's material", all.Meshes[1].Slots == 8 && all.Meshes[1].Weights[9] == 127 &&
+            all.Meshes[1].Material == "/mt_c0201e0001_top_a.mtrl" && all.Meshes[1].Triangles.SequenceEqual([2, 1, 0]));
+        Check("reader: a part whose attribute is off isn't drawn", DrawnModel.Read(flat, 1, 0).Meshes[0].Triangles.SequenceEqual([0, 1, 2]));
+        Check("reader: an enabled shape swaps its vertex", DrawnModel.Read(flat, uint.MaxValue, 1).Meshes[0].Triangles.SequenceEqual([0, 1, 4, 0, 2, 3]));
+
+        byte[] old = [.. flat];
+        old[0] = 5;
+        string refused = "";
+        try { DrawnModel.Read(old, 1, 0); } catch (NotSupportedException e) { refused = e.Message; }
+        Check("reader: an old model is refused by name", refused.Contains("Dawntrail"), refused);
+
+        bool longName = false;
+        try { DrawnModel.Read(Model([], new Mesh(new string('m', 600), square, normals, blends, [new([0, 1, 2])])), 1, 0); } catch (InvalidDataException) { longName = true; }
+        Check("reader: a name without an end is refused", longName);
+
+        // Any prefix, and any byte turned over, is read or refused. Nothing else may come out of it.
+        int bad = 0;
+        string worst = "";
+        void Try(byte[] bytes, string what, Action<byte[]> read)
+        {
+            try { read(bytes); }
+            catch (Exception e) when (e is InvalidDataException or NotSupportedException) { }
+            catch (Exception e) { bad++; worst = $"{what}: {e.GetType().Name}"; }
+        }
+        void ReadModel(byte[] b) => DrawnModel.Read(b, uint.MaxValue, 1);
+        for (int n = 0; n < flat.Length; n++) Try(flat[..n], $"cut at {n}", ReadModel);
+        var random = new Random(3);
+        for (int i = 0; i < flat.Length; i++)
+            foreach (byte with in new byte[] { 0, 1, 0x7F, 0x80, 0xFF, (byte)random.Next(256) })
+            {
+                byte[] turned = [.. flat];
+                turned[i] = with;
+                Try(turned, $"byte {i} = {with}", ReadModel);
+            }
+        Check("reader: a damaged model is refused, never read outside of", bad == 0, bad == 0 ? $"{flat.Length * 7} files" : $"{bad}, {worst}");
+
+        // ---- Race files
+        var twice = Matrix4x4.CreateScale(2);
+        var raise = Matrix4x4.CreateTranslation(0, 1, 0);
+        byte[] races = Races((101, -1, []), (201, 0, [("j_kosi", twice), ("j_te_l", twice)]), (801, 1, [("j_kosi", raise)]), (901, 0, [("j_kosi", raise)]));
+        var deformer = new RaceDeformer(races);
+        var chain = deformer.Onto(801, 101)!;
+        Check("reader: the oldest race's step comes first", Near(Vector3.Transform(Vector3.One, chain["j_kosi"]), new(2, 3, 2)),
+            Vector3.Transform(Vector3.One, chain["j_kosi"]).ToString());
+        Check("reader: a race's own entry says which bones move", !chain.ContainsKey("j_te_l") && deformer.Onto(201, 101)!.Count == 2);
+        Check("reader: races not above the character's don't reshape", deformer.Onto(801, 901) == null && deformer.Onto(101, 201) == null &&
+            deformer.Onto(1234, 101) == null && deformer.Onto(801, 801) == null);
+        bad = 0;
+        void ReadRaces(byte[] b)
+        {
+            var d = new RaceDeformer(b);
+            foreach (int to in new[] { 101, 201, 801, 901 }) d.Onto(to, 101);
+        }
+        ReadRaces(races);
+        for (int n = 0; n < races.Length; n++) Try(races[..n], $"cut at {n}", ReadRaces);
+        for (int i = 0; i < races.Length; i++)
+            foreach (byte with in new byte[] { 0, 1, 2, 0x7F, 0xFF })
+            {
+                byte[] turned = [.. races];
+                turned[i] = with;
+                Try(turned, $"byte {i} = {with}", ReadRaces);
+            }
+        Check("reader: a damaged race file is refused", bad == 0, worst);
+
+        // ---- A body
+        var chest = Ball("/mt_c0801b0001_a.mtrl", new(0, 1.2f, 0), .1f, "j_sebo_c");
+        var shirt = Ball("/mt_c0101e0001_top_a.mtrl", new(0, 1.2f, 0), .12f, "j_sebo_c");
+        var hand = Ball("/mt_c0101b0001_a.mtrl", new(.5f, 1.2f, 0), .04f, "j_te_l");
+        var ring = Ball("/mt_c0101a0001_rir_a.mtrl", new(.5f, 1.16f, 0), .01f, "my_ring_l");
+        var hair = Ball("/mt_c0801h0001_hir_a.mtrl", new(0, 1.7f, 0), .1f, "j_kao");
+        var eye = Ball("/mt_c0801f0001_iri_a.mtrl", new(.03f, 1.55f, .08f), .01f, "j_f_eye_l");
+        var files = new Dictionary<string, byte[]>
+        {
+            [RaceDeformer.GamePath] = Races((101, -1, []), (201, 0, [("j_te_l", raise)]), (801, 1, [("j_te_l", Matrix4x4.CreateTranslation(0, 0, .2f))])),
+            ["c0801e0001_top.mdl"] = Model([], chest),
+            ["c0801e0002_top.mdl"] = Model([], chest, shirt),
+            ["c0101e0001_glv.mdl"] = Model([], hand, ring),
+            ["c0801h0001_hir.mdl"] = Model([], hair),
+            ["c0801f0001_fac.mdl"] = Model([], eye),
+            ["c0801b0003_top.mdl"] = Model([], Ball("/mt_c0801b0001_a.mtrl", new(0, 1, 0), 1, "j_kosi")),
+            ["c0801e0003_top.mdl"] = Model([], chest with { Weights = [.. chest.Weights.Select((w, i) => i == 0
+                ? new (string, byte)[] { ("gone", 255) } : [("gone", 51), ("j_sebo_c", 204)])] }),
+            ["c0801e0004_top.mdl"] = Model([], chest with { Rigid = true, Weights = [] }),
+        };
+        var reader = new BodyReader(path => files.GetValueOrDefault(path));
+        ModelInput Drawn(string file) => new(file, file);
+        CharacterInput Wearing(params ModelInput[] models) => new(801, [Body, Face], models);
+        var dressed = reader.Read(Wearing(Drawn("c0801e0002_top.mdl"), Drawn("c0101e0001_glv.mdl"), Drawn("c0801h0001_hir.mdl"), Drawn("c0801f0001_fac.mdl")));
+        Check("reader: skeletons merge by name, the body's bone counts", dressed.Bones.Length == 7 && dressed.BoneNamed("j_f_eye_l") == 6 &&
+            Near(dressed.Bones[3].Reference.Translation, new(0, 1.5f, 0)) && dressed.Bones[6].Parent == 3 && dressed.BoneNamed("none") == -1);
+        Check("reader: nothing to complain about", dressed.Problems.Length == 0, string.Join(" ", dressed.Problems));
+        var covers = dressed.Meshes.Select(m => m.Cover).ToArray();
+        Check("reader: materials tell what a mesh is", covers.SequenceEqual([Cover.Skin, Cover.Cloth, Cover.Skin, Cover.Accessory, Cover.Hair, Cover.Eyes]),
+            string.Join(", ", covers));
+        int glove = dressed.Meshes[2].FirstVertex;
+        Check("reader: a men's glove takes both steps to a Miqo'te's hand", Near(dressed.Rest[glove], hand.Positions[dressed.Corners[dressed.Meshes[2].FirstCorner] - glove] + new Vector3(0, 1, .2f)));
+        Check("reader: areas and sides follow the bones", dressed.Areas[glove] == BodyArea.Hand && dressed.Sides[glove] == BodySide.Left &&
+            dressed.Areas[dressed.Meshes[4].FirstVertex] == BodyArea.Head);
+        Check("reader: a bone it doesn't know counts for the one it hangs from", dressed.Areas[dressed.Meshes[3].FirstVertex] == BodyArea.Hand);
+        var front = Enumerable.Range(0, dressed.Meshes[0].VertexCount).ToArray();
+        Check("reader: the chest is in front, the back behind", front.All(v => MathF.Abs(dressed.Normals[v].Z) < .01f ||
+            dressed.Areas[v] == (dressed.Normals[v].Z > 0 ? BodyArea.Chest : BodyArea.Back)));
+
+        var naked = reader.Read(Wearing(Drawn("c0801e0001_top.mdl"), Drawn("c0101e0001_glv.mdl") with { Hidden = true }, Drawn("c0801b0003_top.mdl")));
+        Check("reader: hidden gear and the low-poly body stay out", naked.Meshes.Length == 1 && naked.Problems.Length == 0);
+        int read = reader.FilesRead;
+        reader.Read(Wearing(Drawn("c0801e0001_top.mdl"), Drawn("c0801e0002_top.mdl")));
+        Check("reader: a file read once is kept", reader.FilesRead == read);
+
+        var lame = reader.Read(Wearing(Drawn("c0801e0003_top.mdl"), Drawn("nothing.mdl"), Drawn("c0801e0004_top.mdl")));
+        Check("reader: a lost bone's share goes to the others", lame.SkinWeights[0] == 255 && lame.SkinBones[0] == 2 &&
+            lame.Meshes[0].CornerCount == (chest.Parts[0].Triangles.Length - 24 * 3));
+        Check("reader: what is missing is said", lame.Problems.Length == 3 && lame.Problems.Any(p => p.Contains("gone")) && lame.Problems.Any(p => p.StartsWith("24 triangles")) &&
+            lame.Problems.Any(p => p.Contains("nothing.mdl")), string.Join(" / ", lame.Problems));
+        var lamed = Wearing(Drawn("c0801e0003_top.mdl"), Drawn("nothing.mdl"), Drawn("c0801e0004_top.mdl"));
+        Check("reader: the light way says the same of a body with gaps", reader.Measure(lamed) is { Whole: false } light && light.Problems.SequenceEqual(lame.Problems) &&
+            CrowdBench.Digest(light.Shape) == CrowdBench.Digest(lame.Shape()) && CrowdBench.Digest(new BodyReader(path => files.GetValueOrDefault(path)).Measure(lamed).Shape) == CrowdBench.Digest(lame.Shape()));
+        Check("reader: a mesh without bones goes with the character", lame.Meshes.Length == 2 &&
+            lame.SkinBones[lame.Meshes[1].FirstVertex * 8] == 0 && lame.SkinWeights[lame.Meshes[1].FirstVertex * 8] == 255);
+        var unnamed = reader.Read(Wearing(new ModelInput("c0801e0001_top.mdl", "strange.mdl")));
+        Check("reader: a model that doesn't say its race is read as it is, and said", unnamed.Meshes.Length == 1 && unnamed.Problems.Length == 1);
+
+        string disk = Path.Combine(Path.GetTempPath(), $"ape-{Guid.NewGuid():N}.mdl");
+        try
+        {
+            File.WriteAllBytes(disk, files["c0801e0001_top.mdl"]);
+            var mod = new ModelInput(disk, "chara/equipment/e0001/model/c0801e0001_top.mdl");
+            int before = reader.Read(Wearing(mod)).Meshes.Length;
+            File.WriteAllBytes(disk, files["c0801e0002_top.mdl"]);
+            Check("reader: a mod's file is read again once it has changed", before == 1 && reader.Read(Wearing(mod)).Meshes.Length == 2);
+        }
+        finally { File.Delete(disk); }
+
+        // Bad numbers, and a way to the game's files that fails: the rest of the body stands and says so.
+        var stray = chest.Positions.ToArray();
+        stray[0] = new(1e20f, 0, 0);
+        files["c0801e0005_top.mdl"] = Model([], chest with { Positions = stray });
+        var far = reader.Read(Wearing(Drawn("c0801e0005_top.mdl")));
+        Check("reader: a vertex far away is left out, and said", far.Problems.Length == 1 && far.Problems[0].StartsWith("24 triangles") &&
+            far.Clearance(far.Surface()) != null, string.Join(" ", far.Problems));
+        files["broken.pbd"] = Races((101, -1, []), (801, 0, [("j_te_l", new Matrix4x4 { M11 = float.NaN })]));
+        var unshaped = reader.Read(Wearing(Drawn("c0101e0001_glv.mdl")) with { RaceFile = "broken.pbd" });
+        Check("reader: a race file with bad numbers is refused, and said", unshaped.Problems.Length == 1 && Near(unshaped.Rest[0], hand.Positions[unshaped.Corners[0]]),
+            string.Join(" ", unshaped.Problems));
+        var stranger = reader.Read(Wearing(Drawn("c0801e0001_top.mdl"), Drawn("c0101e0001_glv.mdl")) with { Race = 1234 });
+        Check("reader: a race the race file lacks is said once", stranger.Problems.Length == 1 && stranger.Problems[0].Contains("1234"), string.Join(" ", stranger.Problems));
+        var failing = new BodyReader(_ => throw new InvalidOperationException("no game")).Read(Wearing(Drawn("c0801e0001_top.mdl")));
+        Check("reader: a failing way to the game's files is a problem, not a crash", failing.Problems.Length == 1 && failing.Problems[0].Contains("no game"));
+        Check("reader: a body knows whether every file was read", !failing.Whole && !lame.Whole && dressed.Whole && far.Whole);
+        var bald = reader.Read(Wearing(Drawn("c0801h0001_hir.mdl")));
+        Check("reader: a body with nothing solid has no clearance", failing.Clearance(failing.Surface()) == null && bald.Clearance(bald.Surface()) == null);
+
+        files["c0801a0001_ear.mdl"] = Model([], Ball("/mt_c0801a0001_ear_a.mtrl", new(0, 1.5f, 0), .02f, "j_ex_earring_a_l"));
+        var earring = reader.Read(new(801, [new(["j_kao", "j_ex_earring_a_l"], [-1, 0], [Up(1.5f), Still])], [Drawn("c0801a0001_ear.mdl")]));
+        Check("reader: what dangles from an ear isn't solid", earring.Meshes.Length == 1 && earring.Clearance(earring.Surface()) == null);
+
+        // A vertex in the middle: 40 on each side's bone and 40 between them is 120 of the groin's, over a quarter.
+        var hips = new SkeletonInput(["j_kosi", "iv_inshin_l", "iv_inshin_r", "iv_kuritto"], [-1, 0, 0, 0], [Up(1), Still, Still, Still]);
+        files["c0801e0006_dwn.mdl"] = Model([], new Mesh("/mt_c0801b0001_a.mtrl", square, normals,
+            [.. Enumerable.Repeat(new (string, byte)[] { ("j_kosi", 135), ("iv_inshin_l", 40), ("iv_inshin_r", 40), ("iv_kuritto", 40) }, 5)], [new([0, 1, 2])]));
+        var middle = reader.Read(new(801, [hips], [Drawn("c0801e0006_dwn.mdl")]));
+        Check("reader: an area counts both its sides", middle.Areas.All(a => a == BodyArea.Groin), string.Join(", ", middle.Areas));
+
+        // ---- What the rest of the library gets
+        var surface = dressed.Surface();
+        int eyes = Enumerable.Range(0, surface.Rest.Length).First(v => dressed.Meshes[surface.Model[v]].Cover == Cover.Eyes);
+        int fingers = Enumerable.Range(0, surface.Rest.Length).First(v => surface.Model[v] == 2);
+        Check("reader: the surface keeps the labels", surface.Kind[eyes] == SurfaceSource.NoKind && surface.ArmSide[fingers] == 0 &&
+            surface.OwnSkin[fingers] && surface.Area[fingers] == (byte)BodyArea.Hand && surface.PieceCount == 6);
+        var solid = dressed.Clearance(surface)!;
+        var pose = Array.ConvertAll(dressed.Bones, b => b.Reference);
+        var points = new PointSurface(new BodySnapshot(new BodyPose(1, solid, pose, Vector3.One, Matrix4x4.Identity)));
+        var inside = points.Query(Sweep.Ball(new(0, 1.2f, 0), .01f));
+        var shirtFront = points.Query(Sweep.Ball(new(0, 1.2f, .15f), .01f));
+        var inHair = points.Query(Sweep.Ball(new(0, 1.7f, 0), .01f));
+        Check("reader: the clearance has skin and clothes, and no hair", inside.Quality == Quality.ProvenInside &&
+            MathF.Abs(shirtFront.Gap - .02f) < .004f && inHair.Quality == Quality.ProvenClear, $"{inside} / {shirtFront} / {inHair}");
+
+        var regions = solid.BoneRegions.ToArray();
+        Check("reader: the clearance knows the arms", BodyData.ArmRegions([new("j_sako_l", -1, default), new("j_ude_a_l", 0, default), new("j_te_l", 1, default),
+            new("my_ring_l", 2, default), new("n_hkata_r", 0, default)]).SequenceEqual([0, 1, 1, 1, 2]) && regions.All(r => r == BodyData.Trunk));
+
+        // ---- Spots
+        int triangle = dressed.Meshes[0].FirstCorner / 3 + 40;
+        var bary = new Vector3(.5f, .3f, .2f);
+        var spot = BodySpot.On(dressed, triangle, bary);
+        var turn = Matrix4x4.CreateFromYawPitchRoll(.4f, .3f, .2f) * Matrix4x4.CreateTranslation(.1f, .2f, .3f);
+        var bent = Array.ConvertAll(pose, m => m * turn);
+        Check("reader: a spot follows its bones", Near(spot.At(pose).At, spot.Rest) && Near(spot.At(pose).Facing, spot.RestFacing, 1e-3f) &&
+            Near(spot.At(bent).At, Vector3.Transform(spot.Rest, turn)) && Near(spot.At(bent).Facing, Vector3.TransformNormal(spot.RestFacing, turn), 1e-3f) &&
+            spot.Area is BodyArea.Chest or BodyArea.Back && spot.Cover == Cover.Skin);
+        // Skin stretched along one axis keeps facing square to itself: a slope of 45 degrees doubled in X.
+        int slope = Enumerable.Range(triangle, 400).First(t => dressed.Normals[dressed.Corners[t * 3]] is { X: > .4f, Y: > .4f });
+        var sloped = BodySpot.On(dressed, slope, Vector3.UnitX);
+        var wide = Array.ConvertAll(pose, m => m * Matrix4x4.CreateScale(2, 1, 1));
+        var square_ = Vector3.Normalize(sloped.RestFacing with { X = sloped.RestFacing.X / 2 });
+        Check("reader: a spot on stretched skin faces square to it", Near(sloped.At(wide).Facing, square_, 1e-3f), sloped.At(wide).Facing.ToString());
+        var again = spot.Rebind(naked);
+        var onShirt = BodySpot.On(dressed, dressed.Meshes[1].FirstCorner / 3 + 40, bary);
+        var bare = onShirt.Rebind(naked);
+        Check("reader: a spot is found again on the body read next", again != null && Near(again.Rest, spot.Rest) && Near(again.RestFacing, spot.RestFacing, 1e-3f));
+        Check("reader: a spot on a shirt lands on the skin once that's off", bare is { Cover: Cover.Skin } && Vector3.Distance(bare.Rest, onShirt.Rest) is > .015f and < .025f);
+        Check("reader: a spot with nothing left near it is gone", BodySpot.On(dressed, dressed.Meshes[2].FirstCorner / 3, bary).Rebind(naked) == null);
+
+        var mirrored = Array.ConvertAll(pose, m => m * Matrix4x4.CreateScale(-1, 1, 1));
+        Check("reader: a spot on a mirrored bone still faces out", Near(spot.At(mirrored).Facing, spot.RestFacing with { X = -spot.RestFacing.X }, 1e-3f));
+        int picked = Enumerable.Range(0, surface.TriCount).First(t => surface.Model[surface.Tri[t * 3]] == 1);
+        var fromSurface = BodySpot.On(dressed, surface, picked, bary);
+        Check("reader: a spot picked on the surface is the body's there", fromSurface is { Cover: Cover.Cloth } &&
+            Vector3.Distance(fromSurface.Rest, surface.RestAt(picked, bary)) < .003f);
+        files["c0801e0007_top.mdl"] = Model([], chest with { Normals = new Vector3[chest.Normals.Length] });
+        var plain = reader.Read(Wearing(Drawn("c0801e0007_top.mdl")));
+        var onPlain = spot.Rebind(plain);
+        Check("reader: a spot is found on a model without normals", onPlain != null && Near(onPlain.Rest, spot.Rest) && Vector3.Dot(onPlain.RestFacing, spot.RestFacing) > .95f);
+
+        // ---- Names
+        (string Material, char Kind, Cover Cover)[] materials = [
+            ("/mt_c0201b0001_bibo.mtrl", 'e', Cover.Skin), ("/mt_c0801f0002_fac_a.mtrl", 'f', Cover.Skin), ("/mt_c0801f0002_etc_a.mtrl", 'f', Cover.Lashes),
+            ("/mt_c0801f0002_iri_a.mtrl", 'f', Cover.Eyes), ("/mt_c1401t0001_a.mtrl", 't', Cover.Skin), ("/mt_c0801t0001_a.mtrl", 't', Cover.Fur),
+            ("/mt_c1801z0001_fac_a.mtrl", 'z', Cover.Skin), ("/mt_c0801h0010_hir_a.mtrl", 'h', Cover.Hair), ("/mt_c0801h0010_acc_b.mtrl", 'h', Cover.Accessory),
+            ("/mt_c0201e6023_glv_nails.mtrl", 'e', Cover.Nails), ("/mt_c0201e0279_dwn_pubes.mtrl", 'e', Cover.Hair), ("/mt_c0101a0001_nek_a.mtrl", 'a', Cover.Accessory),
+            ("/mt_c0201b0001_piercings.mtrl", 'e', Cover.Accessory), ("/mt_c0201e0279_top_lcfur.mtrl", 'e', Cover.Fur), ("/leather.mtrl", 'e', Cover.Cloth), ("/whatever.mtrl", 'a', Cover.Accessory), ("", ' ', Cover.Cloth)];
+        var wrong = materials.Where(m => BodyLabels.Of(m.Material, m.Kind) != m.Cover).Select(m => $"{m.Material} is {BodyLabels.Of(m.Material, m.Kind)}").ToArray();
+        Check("reader: covers by material name", wrong.Length == 0, string.Join(", ", wrong));
+        (string Bone, BodyArea Area)[] areas = [
+            ("j_kosi", BodyArea.Hips), ("iv_kougan_l", BodyArea.Groin), ("iv_koumon", BodyArea.Groin), ("iv_ko_c_l", BodyArea.Hand), ("j_ko_a_r", BodyArea.Hand),
+            ("j_kubi", BodyArea.Neck), ("j_kusu_b_l", BodyArea.Hand), ("iv_asi_ko_a_l", BodyArea.Foot), ("j_ex_h0010_ke_f", BodyArea.Hair),
+            ("nf_shrt_j_mune_l", BodyArea.Breast), ("nf_pnty_nf_iv_daitai_phys_l", BodyArea.Thigh), ("n_sippo_c", BodyArea.Tail), ("nf_hipprop_a", BodyArea.None)];
+        wrong = [.. areas.Where(a => BodyLabels.Area(a.Bone) != a.Area).Select(a => $"{a.Bone} is {BodyLabels.Area(a.Bone)}")];
+        Check("reader: areas by bone name", wrong.Length == 0, string.Join(", ", wrong));
+        Check("reader: a path says race and kind", BodyLabels.Model("chara/equipment/e0279/model/c0201e0279_dwn.mdl") == (201, 'e', 279) &&
+            BodyLabels.Model(@"C:\mods\C0801H0010_hir.mdl") == (801, 'h', 10) && BodyLabels.Model("ivcs_dwn_gen_a.mdl") == null && BodyLabels.Model("c\u0660\u0661\u0660\u0661e0001_top.mdl") == null && BodyLabels.Model(null) == null);
+        HandTests.Run(check);
+    }
+}

@@ -33,4 +33,4 @@ Slappy's `BodyCapsules` stayed behind: `PointSurface` replaces it here.
 
 ## Tests
 
-`dotnet run --project LinkIk.Tests/LinkIk.Tests.csproj -c Debug -- skintests` runs only these.
+`dotnet run --project Ape.Tests/Ape.Tests.csproj -c Debug -- skintests` runs only these.

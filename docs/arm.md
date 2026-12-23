@@ -290,19 +290,19 @@ toward its root needs the palm up, past that body's joints. Low on the front of 
 `ArmTests` in the suite uses a made-up body, `grasptests` its grasps alone. The rest needs game data that is not in the repository:
 
 ```powershell
-dotnet run --project LinkIk.Tests -c Release -- arm <recording> [frame] [right|left|cost]
-dotnet run --project LinkIk.Tests -c Release -- armoutfits <folder> [names]
-dotnet run --project LinkIk.Tests -c Release -- armclips <file> <recording>
-dotnet run --project LinkIk.Tests -c Release -- grip <recording> [frame]
-dotnet run --project LinkIk.Tests -c Release -- gripoutfits <folder> [names]
-dotnet run --project LinkIk.Tests -c Release -- way <recording> [frame]
-dotnet run --project LinkIk.Tests -c Release -- slide <recording> [frame] [right|left]
-dotnet run --project LinkIk.Tests -c Release -- slideoutfits <folder> [names]
-dotnet run --project LinkIk.Tests -c Release -- otherarm <recording> [frame] [outfits]
-dotnet run --project LinkIk.Tests -c Release -- pair <recording> [frame] [right|left] [front|back|beside]
-dotnet run --project LinkIk.Tests -c Release -- pairoutfits <recording> <folder> [names]
-dotnet run --project LinkIk.Tests -c Release -- lean <recording> [cm] [right|left]
-dotnet run --project LinkIk.Tests -c Release -- armcost <recording>
+dotnet run --project Ape.Tests -c Release -- arm <recording> [frame] [right|left|cost]
+dotnet run --project Ape.Tests -c Release -- armoutfits <folder> [names]
+dotnet run --project Ape.Tests -c Release -- armclips <file> <recording>
+dotnet run --project Ape.Tests -c Release -- grip <recording> [frame]
+dotnet run --project Ape.Tests -c Release -- gripoutfits <folder> [names]
+dotnet run --project Ape.Tests -c Release -- way <recording> [frame]
+dotnet run --project Ape.Tests -c Release -- slide <recording> [frame] [right|left]
+dotnet run --project Ape.Tests -c Release -- slideoutfits <folder> [names]
+dotnet run --project Ape.Tests -c Release -- otherarm <recording> [frame] [outfits]
+dotnet run --project Ape.Tests -c Release -- pair <recording> [frame] [right|left] [front|back|beside]
+dotnet run --project Ape.Tests -c Release -- pairoutfits <recording> <folder> [names]
+dotnet run --project Ape.Tests -c Release -- lean <recording> [cm] [right|left]
+dotnet run --project Ape.Tests -c Release -- armcost <recording>
 ```
 
 The first two put a hand on spots all over the body, with any turn of the hand and with four given directions, and

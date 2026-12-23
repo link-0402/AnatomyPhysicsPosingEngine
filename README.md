@@ -1,9 +1,10 @@
-# LinkIk
+# APE: Anatomy, Physics & Posing Engine
 
-Arm IK for a hand that rests and slides on a body: the arm a person could make, or none.
+Reads and measures characters' bodies, keeps hands and limbs on them instead of in them, and solves poses a person could make.
+Physics is planned (hair against the body), not built yet.
 
 A C# library, shared by the plugins that need it as a git submodule with a `ProjectReference`, the way LinkUi is. Two
-projects: `LinkIk` is pure (`System.Numerics` only: no Dalamud, no game types), and `LinkIk.Game` is the only part that
+projects: `Ape` is pure (`System.Numerics` only: no Dalamud, no game types), and `Ape.Game` is the only part that
 touches the game.
 
 ## What it holds
@@ -21,7 +22,7 @@ touches the game.
   nearest skin, the skin round a spot, seating the hand. See [docs/surface.md](docs/surface.md).
 - **The body reader**: a character's whole surface from its model files, with bones, labels and lasting spots. It feeds
   the surface and the clearance. See [docs/reader.md](docs/reader.md).
-- **The game side** (`LinkIk.Game`): copies a drawn character for the body reader, follows its changes and gives its live
+- **The game side** (`Ape.Game`): copies a drawn character for the body reader, follows its changes and gives its live
   pose, of one with the whole body or of a crowd with only what was measured. See [docs/reader.md](docs/reader.md#in-the-game).
 - **The posing solvers**, for an editor: a hand, foot, hips, head or any bone dragged or turned by hand on a still pose.
   See [docs/posing.md](docs/posing.md).
@@ -36,9 +37,9 @@ fixtures, and the plugin's own interaction.
 ## Build and test
 
 ```powershell
-dotnet build LinkIk/LinkIk.csproj -c Debug
-dotnet build LinkIk.Game/LinkIk.Game.csproj -c Debug   # needs Dalamud's files (XIVLauncher's, or DALAMUD_HOME)
-dotnet run --project LinkIk.Tests/LinkIk.Tests.csproj -c Debug
+dotnet build Ape/Ape.csproj -c Debug
+dotnet build Ape.Game/Ape.Game.csproj -c Debug   # needs Dalamud's files (XIVLauncher's, or DALAMUD_HOME)
+dotnet run --project Ape.Tests/Ape.Tests.csproj -c Debug
 ```
 
 The suite prints one `ok` / `FAIL` line per test and ends with `all passed` or `N failed`.

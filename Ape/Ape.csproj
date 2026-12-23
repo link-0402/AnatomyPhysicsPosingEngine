@@ -1,0 +1,20 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- Pure: System.Numerics only. No Dalamud, no game types, no unsafe code, no packages. -->
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <Optimize>true</Optimize>
+    <DebugType>portable</DebugType>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <RootNamespace>Ape</RootNamespace>
+    <AssemblyName>Ape</AssemblyName>
+    <Version>0.1.0</Version>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="Ape.Tests" />
+    <InternalsVisibleTo Include="Ape.Game" />
+  </ItemGroup>
+
+</Project>
