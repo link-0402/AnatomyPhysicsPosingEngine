@@ -1,8 +1,8 @@
 using LinkIk.Posing;
 using System.Numerics;
 
-// What a swing out of a body has to be worth (LimbClear): a knee isn't taken far round for a few millimetres while the drag is watched, and the pose
-// the drag leaves behind comes out whenever a swing brings it out. On a body whose depth is told by how far the knee has swung.
+// What a swing out of a body has to be worth (LimbClear): the way it takes the knee aside and the way there from the swing kept, at one price. A move made
+// in one step comes out however far that is. On a body whose depth is told by how far the knee has swung.
 static class SteadyTests
 {
     static Action<string, bool, string> report = null!;
@@ -15,8 +15,11 @@ static class SteadyTests
         FarForLittleIsNotTaken();
         WorthItIsTaken();
         TheClearlyBetterSwingIsTaken();
-        LeftBehindClear();
-        LeftBehindAsDragged();
+        OutOnTheOtherSide();
+        BackAsTheNeedFades();
+        ASideIsKeptWhileItIsClear();
+        InOneStep();
+        AgainIsTheSame();
         AGrazeInSmallSteps();
     }
 
@@ -62,10 +65,10 @@ static class SteadyTests
         public float Off => Vector3.Cross(solved[chain.Mid].Position - solved[chain.Root].Position, Vector3.Normalize(solved[chain.End].Position - solved[chain.Root].Position)).Length() * 1000;
 
         /// <summary>The solve again, in a body this deep (mm) by the degrees swung. The degrees it was swung, and the way of the knee since the last one.</summary>
-        public (float Angle, float Step) Drag(Func<float, float> depth, bool left = false)
+        public (float Angle, float Step) Drag(Func<float, float> depth, bool once = false)
         {
             (body.Plain, body.Depth) = (solved, degrees => depth(degrees) / 1000);
-            var pose = Clear.Apply(solved, left);
+            var pose = Clear.Apply(solved, once);
             float step = last == null ? 0 : Vector3.Distance(last[chain.Mid].Position, pose[chain.Mid].Position) * 1000;
             last = pose;
             return (body.Turned(solved, pose), step);
@@ -102,35 +105,63 @@ static class SteadyTests
         Check("a swing kept is left only for one clearly better", MathF.Abs(begun - 10) < 1 && MathF.Abs(same - 10) < 1 && MathF.Abs(better - 30) < 1, $"{begun:F1}, {same:F1}, {better:F1}");
     }
 
-    static void LeftBehindClear()
+    static void OutOnTheOtherSide()
     {
-        // 3 mm that take the knee more than 10 cm: not while it is watched, but the pose left behind comes out.
+        // Swung to one side, which then stops helping, with the way out on the other.
+        foreach (float helps in new[] { 0f, 5 })
+        {
+            var leg = new Leg();
+            float first = leg.Drag(a => 60 * (1 - Math.Clamp(a / 20, 0, 1))).Angle;
+            float then = leg.Drag(a => a > 0 ? 60 - MathF.Min(a, helps) : 60 * (1 - Math.Clamp(-a / 20, 0, 1))).Angle;
+            Check($"a limb deep in a body goes to the side it gets out on, the old one worth {helps} mm", MathF.Abs(first - 20) < 2 && MathF.Abs(then + 20) < 2, $"{first:F1}, then {then:F1}");
+        }
+    }
+
+    static void BackAsTheNeedFades()
+    {
+        // The way out grows shorter by a degree at a time.
+        var leg = new Leg();
+        float off = 0, step = 0;
+        for (int need = 40; need > 0; need--)
+        {
+            var (angle, moved) = leg.Drag(a => 60 * (1 - Math.Clamp(a / need, 0, 1)));
+            (off, step) = (MathF.Max(off, MathF.Abs(angle - need)), MathF.Max(step, moved));
+        }
+        Check("a swing goes back as the need for it fades", off < 1.5f && step < 2 * leg.Off * MathF.PI / 180, $"{off:F2} degrees off the least at most, {step:F1} mm a step");
+    }
+
+    static void ASideIsKeptWhileItIsClear()
+    {
+        // Pushed on from 10 to 50 degrees on the one side, while the other gets from 70 to 1.
+        var leg = new Leg();
+        float least = 90;
+        for (int i = 0; i <= 40; i++)
+            least = MathF.Min(least, leg.Drag(a => 60 * (1 - MathF.Max(Math.Clamp(a / (10 + i), 0, 1), Math.Clamp(-a / MathF.Max(1, 70 - 2 * i), 0, 1)))).Angle);
+        float fresh = new Leg().Drag(a => 60 * (1 - MathF.Max(Math.Clamp(a / 50, 0, 1), Math.Clamp(-a, 0, 1)))).Angle;
+        Check("a limb that is out never changes sides, however near the other gets", least > 8 && fresh < 0, $"{least:F1} degrees at least, {fresh:F1} for a drag that comes there at once");
+    }
+
+    static void InOneStep()
+    {
+        // 3 mm that take the knee more than 10 cm: not while it is watched, but in one step it comes out.
         var leg = new Leg();
         Func<float, float> graze = a => 4 * (1 - Math.Clamp(a / 50, 0, 1));
         var (dragged, watched) = (leg.Drag(graze).Angle, leg.Clear.Last.After);
-        var (left, after) = (leg.Drag(graze, left: true).Angle, leg.Clear.Last.After);
+        var (once, after) = (leg.Drag(graze, once: true).Angle, leg.Clear.Last.After);
         Check("a graze far round is left while the drag is watched", MathF.Abs(dragged) < 1 && watched > .003f, $"{dragged:F1} degrees, {watched * 1000:F1} mm deep");
-        Check("the pose left behind comes out", left > 30 && after < .0013f, $"{left:F1} degrees, {after * 1000:F2} mm deep");
-        // Kept to one side by the drag, with the way out on the other.
-        leg = new Leg();
-        leg.Drag(a => 20 * (1 - Math.Clamp(a / 20, 0, 1)));
-        Func<float, float> other = a => a > 0 ? 20 - MathF.Min(a, 5) : 20 * (1 - Math.Clamp(-a / 20, 0, 1));
-        float kept = leg.Drag(other).Angle, out_ = leg.Drag(other, left: true).Angle;
-        Check("on the other side too", kept > -1 && MathF.Abs(out_ + 20) < 2, $"{kept:F1}, then {out_:F1}");
+        Check("a move made in one step comes out", once > 30 && after < .0013f, $"{once:F1} degrees, {after * 1000:F2} mm deep");
     }
 
-    static void LeftBehindAsDragged()
+    static void AgainIsTheSame()
     {
-        // Nothing brings it out: the knee stays where the drag had it, though a move made in one step would go to the other side.
+        // The frames after the mouse stops: two hollows that are no way out, the knee in the one a little deeper.
         var leg = new Leg();
-        leg.Drag(a => 20 * (1 - Math.Clamp(a / 20, 0, 1)));
         Func<float, float> deep = a => a > 0 ? 10 + MathF.Abs(a - 20) : 8 + MathF.Abs(a + 20);
-        var (dragged, last) = (leg.Drag(deep), leg.Clear.Last);
-        var left = leg.Drag(deep, left: true);
-        Check("a pose no swing brings out is left as it was dragged", MathF.Abs(dragged.Angle - 20) < 2 && left.Step < .5f && leg.Clear.Last.Angle * dragged.Angle > 0,
-            $"{dragged.Angle:F1}, then {left.Angle:F1}, {left.Step:F2} mm on, {last}");
+        leg.Drag(a => 20 * (1 - Math.Clamp(a / 20, 0, 1)));
+        float first = leg.Drag(deep).Angle, moved = 0;
+        for (int i = 0; i < 20; i++) moved = MathF.Max(moved, leg.Drag(deep).Step);
+        Check("a pose solved again and again leaves the knee where it is", MathF.Abs(first - 20) < 2 && moved < .1f, $"{first:F1} degrees, {moved:F3} mm");
     }
-
     static void AGrazeInSmallSteps()
     {
         // The body a little deeper each step up to 12 mm and back, with a hollow 40 degrees round that is always 3 mm less deep.

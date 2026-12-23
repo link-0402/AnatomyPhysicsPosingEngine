@@ -15,8 +15,8 @@ internal sealed class SwingOut
     // The scan's step in degrees.
     private const float Scan = 2.5f;
 
-    // The swing kept is left for one that costs under this share of it, and by no less than a tenth of a millimetre (metres).
-    private const float Better = .8f, Noise = 1e-4f;
+    // The swing kept is left for no less than this, in metres.
+    private const float Noise = 2e-4f;
 
     // Float noise in degrees.
     private const float Inside = 1e-3f;
@@ -49,12 +49,12 @@ internal sealed class SwingOut
     /// <summary>
     /// The swing (radians) that costs least, left in the pose; 0 with the pose as it was when none costs less. A swing costs the depth it leaves and
     /// <paramref name="price"/>, both in metres, the latter for each radian: the depth it has to win to be worth that turn. <paramref name="sunk"/> adds
-    /// to the number it is given the squares of the depths the pose as it stands sinks, in metres; <paramref name="may"/> says whether that pose may
-    /// be. Tried every <see cref="Scan"/>° outward to <paramref name="most"/> (radians) either way, or only to the <paramref name="side"/> (1 or -1)
-    /// asked for, and at the edges of what may be, then narrowed about the best; the best of all it tried is taken. The swing
-    /// <paramref name="last"/> kept (0 for none), followed to the best near it, stays until another costs less than <see cref="Better"/> of it.
+    /// to the number it is given the squares of the depths the pose as it stands sinks, in metres, and may stop once a number under zero has come up to
+    /// it; <paramref name="may"/> says whether that pose may be. The swing <paramref name="last"/> kept (0 for none) is followed to the best near it, and any other costs the way from there too,
+    /// <paramref name="stay"/> for each radian. Those are tried every <see cref="Scan"/>° outward to <paramref name="most"/> (radians) either way, and at
+    /// the edges of what may be, then narrowed about the best; the best of all it tried is taken.
     /// </summary>
-    public float Least(Func<bool> may, Func<float, float> sunk, int side, float last, float most, float price = Turning)
+    public float Least(Func<bool> may, Func<float, float> sunk, float stay, float last, float most, float price = Turning)
     {
         bool May(float angle)
         {
@@ -66,11 +66,23 @@ internal sealed class SwingOut
             PinSolver.Refresh(skeleton, local, model, root);
             return may();
         }
-        float Cost(float angle) => May(angle) ? MathF.Sqrt(sunk(0)) + price * MathF.Abs(angle) : float.PositiveInfinity;
+        // The swing followed, once there is one: what any other costs the way from.
+        float? followed = null;
+        // A swing that costs more than the limit is given up as soon as that shows, and is told as the limit or more.
+        float Cost(float angle, float limit = float.PositiveInfinity)
+        {
+            if (!May(angle))
+                return float.PositiveInfinity;
+            var way = price * MathF.Abs(angle) + (followed is { } near ? stay * MathF.Abs(angle - near) + Noise : 0);
+            if (!float.IsFinite(limit))
+                return way + MathF.Sqrt(sunk(0));
+            var room = MathF.Max(0, limit - way);
+            return sunk(-room * room) is var over && over < 0 ? way + MathF.Sqrt(over + room * room) : MathF.Max(limit, way);
+        }
         // Golden section about a swing, a scan step either way.
         (float Swing, float Cost) Narrow(float best, float lowest)
         {
-            var (a, b) = (MathF.Max(best - Scan * Rad, side > 0 ? 0 : -most), MathF.Min(best + Scan * Rad, side < 0 ? 0 : most));
+            var (a, b) = (MathF.Max(best - Scan * Rad, -most), MathF.Min(best + Scan * Rad, most));
             var (c, d) = (b - .618034f * (b - a), a + .618034f * (b - a));
             var (costC, costD) = (Cost(c), Cost(d));
             for (var i = 0; ; i++)
@@ -98,24 +110,39 @@ internal sealed class SwingOut
             var middle = (a + b) / 2;
             return Cost(middle) is var found && found < lowest ? (middle, found) : (best, lowest);
         }
-        var (best, lowest, cost) = (0f, Cost(0), 0f);
+        var (best, lowest, cost) = (0f, float.PositiveInfinity, 0f);
+        if (last != 0)
+        {
+            best = Math.Clamp(last, -most, most);
+            lowest = Cost(best);
+            for (var moved = Scan * Rad; moved >= .98f * Scan * Rad;)
+            {
+                var from = best;
+                (best, lowest) = Narrow(from, lowest);
+                moved = MathF.Abs(best - from);
+            }
+            if (float.IsFinite(lowest))
+                followed = best;
+        }
         void Take(float angle)
         {
-            cost = Cost(angle);
+            cost = Cost(angle, lowest);
             if (cost < lowest)
                 (best, lowest) = (angle, cost);
         }
+        Take(0);
         // Outward from none, both ways at each step, as long as a wider swing isn't dearer by its price alone.
-        var before = (On: float.IsFinite(lowest), Back: float.IsFinite(lowest));
+        var before = (On: float.IsFinite(cost), Back: float.IsFinite(cost));
         for (var step = Scan * Rad; step <= most + 1e-6f && price * step < lowest; step += Scan * Rad)
-            foreach (var angle in side == 0 ? [step, -step] : new[] { side * step })
+            for (var side = 1; side >= -1; side -= 2)
             {
+                var angle = side * step;
                 Take(angle);
-                ref var was = ref angle > 0 ? ref before.On : ref before.Back;
+                ref var was = ref side > 0 ? ref before.On : ref before.Back;
                 if (float.IsFinite(cost) == was)
                     continue;
                 // The best that may be often lies right at the range's edge, between two steps.
-                var (inside, outside) = was ? (angle - MathF.Sign(angle) * Scan * Rad, angle) : (angle, angle - MathF.Sign(angle) * Scan * Rad);
+                var (inside, outside) = was ? (angle - side * Scan * Rad, angle) : (angle, angle - side * Scan * Rad);
                 was = !was;
                 for (var i = 0; i < 12; i++)
                     if ((inside + outside) / 2 is var middle && May(middle))
@@ -124,20 +151,8 @@ internal sealed class SwingOut
                         outside = middle;
                 Take(inside);
             }
-        (best, lowest) = Narrow(best, lowest);
-        if (last != 0)
-        {
-            var near = (Swing: Math.Clamp(last, -most, most), Cost: float.PositiveInfinity);
-            near.Cost = Cost(near.Swing);
-            for (var moved = Scan * Rad; moved >= .98f * Scan * Rad;)
-            {
-                var from = near.Swing;
-                near = Narrow(from, near.Cost);
-                moved = MathF.Abs(near.Swing - from);
-            }
-            if (lowest > Better * near.Cost - Noise && float.IsFinite(near.Cost))
-                best = near.Swing;
-        }
+        if (best != followed)
+            (best, _) = Narrow(best, lowest);
         if (best != 0)
             Cost(best);
         else
