@@ -14,9 +14,11 @@ public readonly record struct LimbClearing(float Angle, float Before, float Afte
 /// Where the limb and the bodies are is asked as they are drawn (<see cref="IArmObstacle.Drawn"/>); the swing is made on the bones as built, about the line
 /// that keeps the end where and as it is drawn (<see cref="DrawnPose.Line"/>).
 /// <para>
-/// One object per drag: it remembers the last swing (<see cref="Kept"/>), so a limb pushed on into a body never flips to the other side, nor to
-/// another swing on its own side until that costs less than half; a pose that is clear again without a swing forgets it. Every pose given is a solve from the drag's start, never one of this class's own answers. For a pose
-/// solved past what it touches the answer returns to no swing at once, as that pose needs none. One thread at a time.
+/// One object per drag: it remembers the last swing (<see cref="Kept"/>) and follows it, and a pose that is clear again without a swing forgets it. What a
+/// swing wins in depth has to be worth how far it takes the elbow or knee aside, and another one than the one followed the way there as well, at the same
+/// price (<see cref="Price"/>): so a limb pushed on into a body keeps its side while that brings it out, and leaves it for one that is worth the way. Every
+/// pose given is a solve from the drag's start, never one of this class's own answers. For a pose solved past what it touches the answer returns to no
+/// swing at once, as that pose needs none: whoever shows the poses takes the joint there. One thread at a time.
 /// </para>
 /// </summary>
 public sealed class LimbClear
@@ -24,8 +26,9 @@ public sealed class LimbClear
     /// <summary>How much deeper than at the drag's start the limb may sink before it is swung, in metres.</summary>
     public const float Sinks = .001f;
 
-    // From this many degrees on a swing's side is kept.
-    private const float SideFrom = 1;
+    // What a swing has to win in depth for each metre it takes the middle joint aside, and for each metre from the swing kept to it: 4 mm for 10 cm. Without
+    // it a limb that slides along a body goes far round for its last millimetre, and back.
+    private const float Price = .04f;
     // The widest swing in degrees, and how far off the line from root to end, as a share of the limb's length, the middle joint has to lie for
     // it: the straighter the limb, the less a swing moves it, until it only twists it.
     private const float Most = 90, Bent = .1f;
@@ -122,9 +125,10 @@ public sealed class LimbClear
 
     /// <summary>
     /// <paramref name="solved"/>, the drag's solve from its start (model space, never written to), with the limb brought out of the body: itself when
-    /// the limb sinks no deeper than at the start or no swing is better than none.
+    /// the limb sinks no deeper than at the start or no swing is better than none. <paramref name="once"/>: a move made in one step, whose way nobody
+    /// watches, so the limb is brought out however far that takes it and whatever was kept.
     /// </summary>
-    public MotionTransform[] Apply(MotionTransform[] solved)
+    public MotionTransform[] Apply(MotionTransform[] solved, bool once = false)
     {
         var seen = Seen(solved);
         var before = Sunk(seen);
@@ -144,7 +148,6 @@ public sealed class LimbClear
         var rest = skeleton.Bones[limb.End].Reference.Rotation;
         var range = JointLimits.For(skeleton, limb.End);
         var (from, now) = (JointLimits.Angles(rest, start[limb.End].Rotation), JointLimits.Angles(rest, local[limb.End].Rotation));
-        var side = MathF.Abs(Kept) >= SideFrom ? MathF.Sign(Kept) : 0;
         // The end keeps its turn as drawn, so what the swing turns above it its own joint takes up, with what the limb's bones hand on.
         var turned = drawn?.Given(solved, limb.End);
         Quaternion Held() => turned is { } was ? Quaternion.Normalize(Quaternion.Inverse(drawn!.Given(model, limb.End)) * was * holds) : holds;
@@ -152,16 +155,25 @@ public sealed class LimbClear
             (JointLimits.Excess(limit, angles, from) <= Inside || JointLimits.Excess(limit, angles, now) <= Inside);
         // Without a drawn pose the one swung is the one seen.
         seen = drawn == null ? model : seen;
+        // The ball that last sank a swing past what it may cost: looked at first, as most swings are given up for it again.
+        var deepest = 0;
+        var price = once ? SwingOut.Turning : MathF.Max(Price * off, SwingOut.Turning);
         var angle = new SwingOut(skeleton, local, model, limb.Root, line, start[limb.Root].Rotation).Least(May, cost =>
         {
             drawn?.Refresh(model, seen, path);
-            for (var s = 0; s < samples.Length; s++)
+            var limited = cost < 0;
+            for (var (i, s) = (0, deepest); i < samples.Length; i++, s = (s + 1) % samples.Length)
                 for (var p = 0; p < body.Parts; p++)
+                {
                     cost += MathF.Max(0, Deeper(s, p, seen) - Sinks) is var sunk ? sunk * sunk : 0;
+                    if (!limited || cost < 0)
+                        continue;
+                    deepest = s;
+                    return cost;
+                }
             return cost;
-        }, side, Kept * Rad, most);
-        // Under a degree the side stays the one it was.
-        Kept = side != 0 && MathF.Abs(angle) < SideFrom * Rad ? side * SideFrom : angle / Rad;
+        }, price, once ? 0 : Kept * Rad, most, price);
+        Kept = angle / Rad;
         if (angle == 0)
             return solved;
         PinSolver.HoldTurn(skeleton, local, model, limb.End, Held());

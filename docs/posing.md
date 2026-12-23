@@ -217,13 +217,20 @@ var body = new PosedSurface(surface, rig, start, chain.Bones, self, triangles: t
 var clear = LimbClear.For(rig, "j_asi_d_l", start, body, shape)!;
 // Each frame, after the solve. The same array when nothing touches.
 model = clear.Apply(model);
+// For a move made in one step, whose way nobody watches.
+model = clear.Apply(model, once: true);
 ```
 
 A limb deeper in a body than where the drag began (by more than 1 mm) turns about the line from its root to its end, as
 little as brings it out. The hand or foot keeps its place and turn, the elbow or knee its bend, and the joints stay in
-range; the very edge of the range is tried too. The side it goes to is kept until the limb is clear by itself, and on that side the turn, until another
-costs less than half. `Kept` is that turn, all a guard remembers: put it back after trying poses that aren't shown. When nothing clears the limb, it
-takes the turn it sinks least with, so a straight leg, or one at the end of its hip's range, may stay inside: look at `Last.After`.
+range; the very edge of the range is tried too. A turn costs the depth it leaves plus 4 mm for every 10 cm it takes the elbow or knee aside, and the
+cheapest one is taken: a graze of 4 mm doesn't send a knee 18 cm round and back. During a drag the last turn is followed as the body's surface moves, and
+any other costs the way there from it as well, at the same price. So a limb that is out never changes sides, and one that is still deep in a body does as
+soon as the other side is worth the way. `Kept` is that turn, all a guard remembers: put it back after trying poses that aren't shown.
+When nothing clears the limb it stays inside, as a straight leg may, or one at the end of its hip's range: look at `Last.After`.
+
+At the release the drag's own answer is the pose to leave behind: nothing has to be solved again. With `once: true` the way costs nothing and the last turn
+doesn't count: the limb comes out if any turn brings it out, however far. That is for moves made in one step.
 
 **A character that is drawn off its bones.** Customize+ scales, turns and shifts bones after the plugin has written them, and the surface is read as drawn.
 Hand both over as drawn, or the limb is looked for where it isn't seen:
@@ -256,10 +263,11 @@ jumped by up to 48 mm.
 The skin a limb grows out of is no obstacle to its upper part: a leg's own hips, buttocks and belly, an arm's own shoulder. Half way down the upper
 bone they don't count at all, from the middle joint on wholly, rising smoothly between. Everything else, the other leg included, counts everywhere.
 
-The knee can still step further than the drag, in one place: when the limb is clear by itself again it goes back to no swing at once. Mostly with the
-knees drawn up, where 3 mm of belly can take 18 degrees to get round.
-
-A limb pushed right through a body comes out on the far side in one step, as nothing touches it there any more.
+**The answer still jumps, so show it eased.** Where a limb is clear by itself again it goes back to no swing at once; one pushed right through a body
+comes out on the far side; and between two ways out every swing may lie in the body. Over 328 limbs in drags of feet, hands and hips the target went more than
+5 cm further than the plain drag in 526 of 73,898 steps of 6 mm, 53 cm at worst. Each answer hangs only on the drag's own path, so whoever shows it
+can take the joint there over time and never solve from an eased pose. `LimbEase` in Instant Pose does it: about the limb's line a joint goes as far as the
+drag moved the hand or foot in that frame, and half a metre a second besides, a frame counting for 25 ms at most. After the release it goes on until it is there.
 
 Each guard's `PosedSurface` shares the surface it was given: a second limb costs two bytes a triangle and its own actor's pieces.
 
@@ -267,6 +275,8 @@ Each guard's `PosedSurface` shares the surface it was given: a second limb costs
 
 `dotnet run --project LinkIk.Tests/LinkIk.Tests.csproj -c Debug -- posingtests` runs only these. They cover drags on a made
 body and on a real Miqo'te rig.
+
+`-- steadytests` runs what a swing has to be worth and when the one kept is left: a body whose depth is told by how far the knee has swung.
 
 `-- contacttests` runs the contact tests, on made shapes: the surface against brute force, trimming and skinning, a body
 that follows its pose, whole-arm drags against a surface, palms settling, limbs swung clear.
