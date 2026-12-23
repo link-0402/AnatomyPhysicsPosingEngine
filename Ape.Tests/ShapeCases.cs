@@ -24,6 +24,47 @@ static class ShapeCases
     static string Of(BodySpot? spot) => spot == null ? "-" : $"{spot.Rest.X * 1000:F0},{spot.Rest.Y * 1000:F0},{spot.Rest.Z * 1000:F0}";
     static string Of(BodyBall? ball) => ball == null ? "-" : $"{ball.Radius * 1000:F1} {ball.Middle.Rest.X * 1000:F0} {ball.Middle.Rest.Y * 1000:F0} {ball.Middle.Rest.Z * 1000:F0} {ball.Front.Rest.X * 1000:F0},{ball.Front.Rest.Y * 1000:F0},{ball.Front.Rest.Z * 1000:F0}{On(ball.On)}";
 
+    /// <summary>
+    /// For kneeling: how far the shin's front stands off the straight line from the knee's joint to the ankle's, at its first and last
+    /// cut, and how far skin and cloth go straight ahead of the knee's joint, as the first cut lies well below it. The mean of both
+    /// legs, first as measured, then on a body whose hips are 95 cm high.
+    /// </summary>
+    static string Kneeling(CharacterBody body, BodyShape shape)
+    {
+        float size = body.BoneNamed("n_hara") is var hara and >= 0 ? body.Bones[hara].Reference.Translation.Y / .95f : 1;
+        var (first, last, ahead, at, to) = (0f, 0f, 0f, 0f, 0f);
+        char on = 's', under = 's';
+        foreach (var leg in shape.Limbs.Where(l => l.Area == BodyArea.Shin))
+        {
+            string end = leg.Side == BodySide.Left ? "_l" : "_r";
+            var (knee, ankle) = (body.Bones[body.BoneNamed("j_asi_b" + end)].Reference.Translation, body.Bones[body.BoneNamed("j_asi_d" + end)].Reference.Translation);
+            var way = Vector3.Normalize(ankle - knee);
+            (float Off, float Along) Stands(BodySpot spot) => Vector3.Dot(spot.Rest - knee, way) is var along ? (Vector3.Distance(spot.Rest, knee + way * along), along / Vector3.Distance(knee, ankle)) : default;
+            var (a, b) = (Stands(leg.Cuts[0].Front), Stands(leg.Cuts[^1].Front));
+            (first, at, last, to, ahead) = (first + a.Off / 2, at + a.Along / 2, last + b.Off / 2, to + b.Along / 2, ahead + Ahead(body, knee) / 2);
+            (on, under) = (On(leg.Cuts[0].On), On(leg.Cuts[^1].On));
+        }
+        string By(float is_, float was) => $"{is_ * 1000:F1} at size 1 {is_ / size * 1000:F1} ({(is_ / size - was) * 1000:+0.0;-0.0})";
+        return $"\n    kneeling: size {size:F3} shin's first cut {at * 100:F0} % down {on} {By(first, .055f)}, last {to * 100:F0} % {under} {By(last, .045f)}; straight ahead of the knee {By(ahead, .055f)}";
+    }
+
+    /// <summary>How far ahead of a place the furthest skin or cloth is, 15 cm at most.</summary>
+    static float Ahead(CharacterBody body, Vector3 at)
+    {
+        float far = 0;
+        foreach (var mesh in body.Meshes.Where(m => m.Cover is Cover.Skin or Cover.Cloth))
+            for (int c = mesh.FirstCorner; c < mesh.FirstCorner + mesh.CornerCount; c += 3)
+            {
+                var (p, q, r) = (body.Rest[body.Corners[c]] - at, body.Rest[body.Corners[c + 1]] - at, body.Rest[body.Corners[c + 2]] - at);
+                static float Side(Vector3 a, Vector3 b) => a.X * b.Y - a.Y * b.X;
+                float u = Side(q, r), v = Side(r, p), w = Side(p, q), sum = u + v + w;
+                if (MathF.Abs(sum) < 1e-12f || u / sum < 0 || v / sum < 0 || w / sum < 0) continue;
+                float z = (p.Z * u + q.Z * v + r.Z * w) / sum;
+                if (z < .15f) far = MathF.Max(far, z);
+            }
+        return far;
+    }
+
     static (bool, string) One(string folder, string file)
     {
         string name = Path.GetFileNameWithoutExtension(file);
@@ -106,7 +147,7 @@ static class ShapeCases
         string text = $"{name,-13} arm {Limb(BodyArea.UpperArm),-17} {Limb(BodyArea.Forearm),-15} leg {Limb(BodyArea.Thigh),-19} {Limb(BodyArea.Shin),-17}" +
             $" torso {shape.Torso.Length} waist {Of(shape.Waist),-9} at {shape.Waist?.Middle.Y * 1000:F0} hips {Of(shape.Hips),-9} at {shape.Hips?.Middle.Y * 1000:F0}" +
             $" neck {Of(shape.Neck),-9} at {shape.Neck?.Middle.Y * 1000:F0} shoulder {shape.Shoulder(true)?.Rest.Y * 1000:F0} breast {Of(shape.Breast(true)),-31} nipples {Of(shape.Nipple(true)),-12} {Of(shape.Nipple(false)),-13} butt {Of(shape.Butt(true)),-31} sides {apart:F1}  {took:F0} ms, {follow:F0} us  {string.Join(" ", wrong)}" +
-            string.Concat(shape.Missing.Select(m => "\n    " + m));
+            Kneeling(body, shape) + string.Concat(shape.Missing.Select(m => "\n    " + m));
         return (wrong.Count == 0, text);
     }
 

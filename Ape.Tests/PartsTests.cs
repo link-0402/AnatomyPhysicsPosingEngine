@@ -86,6 +86,10 @@ static class PartsTests
         return Pipe(material, [.. places.Select(p => p + off)], around, r => float.IsNaN(end) ? radius : float.Lerp(radius, end, r / (rings - 1f)), Nearest(places, Hard, HardAt), tip is { } t ? HardAt(0) + new Vector3(0, 0, t) + off : null);
     }
 
+    /// <summary>The same on a body: of its first 3 cm only what lies below that height, against its middle, is its own, and the hips hold the rest.</summary>
+    static Mesh Grown(float below = .0001f, Vector3 off = default) => Shaft(Skin, .02f, 24, 33, off) is var whole ?
+        whole with { Weights = [.. whole.Weights.Select((w, i) => whole.Positions[i].Z < .1301f && whole.Positions[i].Y > .9f + off.Y + below ? [("j_kosi", 200), (w[0].Bone, (byte)55)] : w)] } : null!;
+
     static Mesh TailMesh(int around, int rings, float radius = .03f, string material = Fur, string[]? bones = null, float length = .62f) =>
         Line(TailRoot, TailRoot + TailWay * length, rings) is var places ? Pipe(material, places, around, _ => radius, Nearest(places, bones ?? Tail, TailAt), TailRoot + TailWay * (length + .02f)) : null!;
 
@@ -170,7 +174,7 @@ static class PartsTests
     }
 
     /// <summary>Somebody with all the parts, as files.</summary>
-    public static (CharacterInput Input, Dictionary<string, byte[]> Files) Everything() => Files(801, null, (Legs, [Shaft(Skin, .02f), .. Opening(), Small(), .. Balls()]), (TailModel, [TailMesh(8, 5)]),
+    public static (CharacterInput Input, Dictionary<string, byte[]> Files) Everything() => Files(801, null, (Legs, [Grown(), .. Opening(), Small(), .. Balls()]), (TailModel, [TailMesh(8, 5)]),
         (HairModel, [.. Both.Select(left => EarMesh(Hair, left, "j_mimi"))]), (FaceModel, [.. Lips(), Lick()]));
     static BodyParts Legged(params Mesh[] meshes) => Body(801, null, (Legs, meshes)).Parts();
     static BodyParts Whole(ushort race, SkeletonInput? skeleton = null) => Body(race, skeleton, (Legs, [Shaft(Skin, .02f), .. Opening(), .. Opening(off: new(0, 0, -.05f), bone: "iv_koumon", side: "iv_koumon"), Small(), .. Balls()]),
@@ -219,6 +223,18 @@ static class PartsTests
         var rootless = Shaft(Skin, .02f, 12, 17);
         var merged = Legged(rootless with { Weights = [.. rootless.Weights.Select((w, i) => rootless.Positions[i] is { Z: < .145f, Y: > .9f } ? [("j_kosi", 200), (w[0].Bone, (byte)55)] : w)] }).Shaft;
         Check("parts: no rings where it isn't closed", merged != null && merged.Rings[0].Middle.Rest.Z is > .14f and < .16f && ShaftOff(merged, Mean(.02f, 12)) < .5f, $"{merged?.Rings[0].Middle.Rest} {ShaftOff(merged, Mean(.02f, 12)):F2} mm");
+        Check("parts: how far its tip is along the bones' line", shaft is { Run: var far0 } && MathF.Abs(far0 - .18f) < 1e-5f && MathF.Abs(gap!.Run - .15f) < 1e-5f && shaft.Rings.All(r => MathF.Abs(r.Along * shaft.Run - (r.Middle.Rest.Z - .1f)) < 1e-4f), $"{shaft?.Run}");
+        foreach (var beside in new[] { default, high })
+        {
+            var grown = Legged(Grown(off: beside)).Shaft;
+            var root = grown?.Root;
+            var whole = Legged(Shaft(Skin, .02f, 24, 33, beside)).Shaft!;
+            Check("parts: where it leaves the body its root is the circle through what is there", root != null && Vector3.Distance(root.Middle.Rest, HardAt(0) + beside with { Z = root.Middle.Rest.Z - .1f }) < .0005f && MathF.Abs(root.Radius - .02f) < .0005f && root.Middle.Rest.Z < .101f && root.Along * grown!.Run < .001f &&
+                Vector3.Dot(root.Middle.RestFacing, Vector3.UnitZ) > .999f, $"{root?.Middle.Rest} {root?.Radius:F4}, the first ring at {grown?.Rings[0].Middle.Rest}");
+            Check("parts: which isn't one of its rings and changes none", grown != null && grown.Rings[0].Middle.Rest.Z > .12f && !grown.Rings.Contains(root!) && grown.Tip.Rest == whole.Tip.Rest && grown.Rings.Where(r => r.Middle.Rest.Z > .135f).All(r => whole.Rings.Any(c => c.Middle.Rest == r.Middle.Rest && c.Radius == r.Radius)));
+        }
+        Check("parts: with less than half there it lies as far up as half is", Legged(Grown(-.008f)).Shaft is { } sunk && (sunk.Root == null || sunk.Root.Middle.Rest.Z > .125f), $"{Legged(Grown(-.008f)).Shaft?.Root?.Middle.Rest}");
+        Check("parts: rings from the first bone on need no root", shaft!.Rings[0].Along * shaft.Run < .001f && shaft.Root == null && cone!.Root == null);
         var torn = Legged(Shaft(Skin, .02f), Loose(Skin, Hard[5], HardAt(5), HardAt(4), default));
         Check("parts: a torn triangle moves nothing", Apart(shaft, torn.Shaft) < .01f, $"{Apart(shaft, torn.Shaft):F2} mm");
 
@@ -247,7 +263,7 @@ static class PartsTests
         CharacterBody Tailed(Mesh mesh, SkeletonInput? skeleton = null, string file = TailModel) => Body(801, skeleton, (file, [mesh]));
         Vector3 OnTail(Vector3 p) => TailRoot + TailWay * Vector3.Dot(p - TailRoot, TailWay);
         var tail = Tailed(TailMesh(4, 4)).Parts().Tail;
-        Check("parts: a tail of four rings of four corners", Off(tail, OnTail, _ => Mean(.03f, 4), .95f) < .1f && tail!.Rings.Length >= 15 && MathF.Abs(tail.Length - .64f) < .001f && tail.On == Ground.Skin, $"{Off(tail, OnTail, _ => Mean(.03f, 4), .95f):F2} mm, {tail?.Rings.Length} rings");
+        Check("parts: a tail of four rings of four corners", Off(tail, OnTail, _ => Mean(.03f, 4), .95f) < .1f && tail!.Rings.Length >= 15 && MathF.Abs(tail.Length - .64f) < .001f && MathF.Abs(tail.Run - .64f) < .001f && tail.Root == null && tail.On == Ground.Skin, $"{Off(tail, OnTail, _ => Mean(.03f, 4), .95f):F2} mm, {tail?.Rings.Length} rings");
         var stub = Tailed(TailMesh(12, 9, length: .4f)).Parts().Tail;
         Check("parts: one that ends before its last bone ends there", stub != null && MathF.Abs(stub.Length - .42f) < .001f && Vector3.Distance(stub.Tip.Rest, TailRoot + TailWay * .42f) < 1e-4f, $"{stub?.Length:F3}");
         // Down, across and up again: a cut through one side goes through the other as well.
@@ -356,7 +372,7 @@ static class PartsTests
         Check("parts: one lip is none, and it says so", Faced(Lips(has: upper => upper)) is { Lips: null } single && single.Missing.Any(m => m.StartsWith("Lips")) && Body(801, null, (Legs, Lips())).Parts().Lips == null);
 
         var gaping = Array.ConvertAll(Body(801, null, (FaceModel, Lips())).Bones, b => b.Name.StartsWith("j_f_") ? b.Reference * Matrix4x4.CreateTranslation(0, -.02f, 0) : b.Reference * Matrix4x4.CreateTranslation(.1f, 0, 0));
-        Check("parts: the back of the mouth is the tongue's root, faces the lips and goes with the head alone", lips.Back is { } inmost && Vector3.Distance(inmost.Rest, Tongue) < 1e-5f && Vector3.Dot(inmost.RestFacing, Vector3.Normalize(lips.Middle.Rest - Tongue)) > .999f && Vector3.Distance(inmost.At(gaping).At, Tongue + new Vector3(.1f, 0, 0)) < 1e-5f);
+        Check("parts: the back of the mouth is the tongue's root, faces the lips and goes with the head alone", lips!.Back is { } inmost && Vector3.Distance(inmost.Rest, Tongue) < 1e-5f && Vector3.Dot(inmost.RestFacing, Vector3.Normalize(lips.Middle.Rest - Tongue)) > .999f && Vector3.Distance(inmost.At(gaping).At, Tongue + new Vector3(.1f, 0, 0)) < 1e-5f);
         Check("parts: no tongue, no back, but lips", Body(801, Bones(b => b != "j_f_bero_01"), (FaceModel, Lips())).Parts().Lips is { Back: null } mute && LipsOff(mute) < .8f);
 
         // ---- Tongue
@@ -424,6 +440,7 @@ static class PartsTests
         {
             if (tube == null) return;
             foreach (var ring in tube.Rings) ring.At(model);
+            tube.Root?.At(model);
             tube.Tip.At(model);
         }
         static void Opening(BodyOpening? hole, Matrix4x4[] model)

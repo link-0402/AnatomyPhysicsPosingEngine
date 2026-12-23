@@ -18,7 +18,16 @@ public sealed record BodyRing(float Along, BodySpot Middle, float Radius, int Po
 /// tip, without those where the skin isn't closed, as where the part leaves the body. Length: from the first bone to the tip
 /// along the middles. Radius: the usual one (the median by length). On is Cloth if a mesh labelled cloth makes up its end.
 /// </summary>
-public sealed record BodyTube(int[] Bones, BodyRing[] Rings, BodySpot Tip, float Length, float Radius, Ground On);
+public sealed record BodyTube(int[] Bones, BodyRing[] Rings, BodySpot Tip, float Length, float Radius, Ground On) {
+    /// <summary>How far the tip is along the bones' line, at rest: a ring's Along times this is its distance from the first bone.</summary>
+    public float Run { get; init; }
+
+    /// <summary>
+    /// Where a shaft leaves the body: the cut nearest the first bone that skin still goes at least half round, as the circle
+    /// through that skin. Not one of Rings. Null when they begin at the first bone already, when less is there, and for other parts.
+    /// </summary>
+    public BodyRing? Root { get; init; }
+}
 
 /// <summary>An opening: the middle of its mouth where the skin goes in, else its place on the skin, and up to 24 spots on each side that go with its sides' bones, the nearest first.</summary>
 public sealed record BodyOpening(BodySpot Spot, BodySpot[] Left, BodySpot[] Right) {
@@ -109,7 +118,7 @@ public sealed class BodyParts {
     /// <summary>All there are.</summary>
     internal IEnumerable<BodySpot> Spots() {
         var openings = new[] { Front, Rear }.OfType<BodyOpening>().SelectMany(o => o.Left.Concat(o.Right).Append(o.Spot).Concat(o.Inner is { } inner ? [inner] : []));
-        var tubes = ears.Append(Shaft).Append(Tail).Append(Tongue).OfType<BodyTube>().SelectMany(t => t.Rings.Select(r => r.Middle).Append(t.Tip));
+        var tubes = ears.Append(Shaft).Append(Tail).Append(Tongue).OfType<BodyTube>().SelectMany(t => t.Rings.Append(t.Root).OfType<BodyRing>().Select(r => r.Middle).Append(t.Tip));
         return openings.Concat(tubes).Concat(Lips is { } l ? new[] { l.Upper, l.Lower, l.LeftCorner, l.RightCorner, l.Middle, l.Back }.OfType<BodySpot>() : [])
             .Concat(testicles.OfType<BodyBall>().SelectMany(b => new[] { b.Middle, b.Front })).Concat(Clit is { } clit ? [clit] : []);
     }
@@ -135,7 +144,7 @@ public sealed class BodyParts {
         Clit = Button();
 
         (Shaft, int chain) = Tube("Shaft", [Row("iv_ochinko_", "abcdef"), Row("iv_funyachin_phy_", "abcd")],
-            mesh => mesh.Cover is Cover.Skin or Cover.Cloth or Cover.Fur && !Shell(mesh));
+            mesh => mesh.Cover is Cover.Skin or Cover.Cloth or Cover.Fur && !Shell(mesh), rooted: true);
         ShaftSoft = chain == 1;
         using (scratch.Open()) {
             bool[] lefts = Balls("_l"), rights = Balls("_r");
@@ -166,7 +175,7 @@ public sealed class BodyParts {
         bool[] Lip(string start) => Array.ConvertAll(body.Bones, b => b.Name.StartsWith(start, StringComparison.Ordinal) && b.Name.Contains("lip"));
 
         // The row of bones that carries the most.
-        (BodyTube?, int) Tube(string name, string[][] rows, Func<BodyMesh, bool> take) {
+        (BodyTube?, int) Tube(string name, string[][] rows, Func<BodyMesh, bool> take, bool rooted = false) {
             using var some = scratch.Open();
             (Source Source, int[] Bones, List<Face> Faces, float[] Hold, float Least) best = default;
             float most = 0;
@@ -187,7 +196,7 @@ public sealed class BodyParts {
                 (most, row) = (whole, i);
                 best = (source, bones, faces, hold, Share(scratch, held, .98f) / 2);
             }
-            var tube = row >= 0 ? Along(best.Source, best.Bones!, best.Faces!, best.Hold!, best.Least) : null;
+            var tube = row >= 0 ? Along(best.Source, best.Bones!, best.Faces!, best.Hold!, best.Least, rooted) : null;
             if (tube != null) return (tube, row);
             missing.Add($"{name}: {(!known ? "the skeleton lacks its bones" : row < 0 ? "no skin goes with its bones" : "the skin doesn't go round its bones")}.");
             return (null, -1);
@@ -399,7 +408,7 @@ public sealed class BodyParts {
     /// </summary>
     readonly record struct Slice(Vector3 Middle, Vector3 Way, float Radius, bool Closed, List<(Edge Edge, float Length)> Edges);
 
-    static BodyTube? Along(Source source, int[] bones, List<Face> faces, float[] hold, float least) {
+    static BodyTube? Along(Source source, int[] bones, List<Face> faces, float[] hold, float least, bool rooted) {
         var body = source.Body;
         var skin = faces.FindAll(f => f.Piece < 0);
         var line = Line.Through(bones.Select(b => Place(body, b)));
@@ -445,15 +454,17 @@ public sealed class BodyParts {
 
         float end = End(kept);
         var rings = new List<(float Along, BodyRing Ring)>();
-        foreach (float along in line.Cuts(end, steps)) {
-            if (Cut(kept, along) is not { Closed: true } cut) continue;
-            var carried = new SortedDictionary<int, float>();
-            float whole = cut.Edges.Sum(e => e.Length);
-            foreach (var (edge, length) in cut.Edges) Carry(body, carried, edge.Face, (edge.AtP + edge.AtQ) / 2, length / whole);
-            var first = cut.Edges.MaxBy(e => e.Length).Edge.Face;
-            rings.Add((along, new(along / end, BodySpot.In(body, body.Areas[first.A], body.Sides[first.A], body.Meshes[body.MeshOf(first.A)].Cover, cut.Middle, cut.Way, carried), cut.Radius, cut.Edges.Count)));
-        }
+        foreach (float along in line.Cuts(end, steps))
+            if (Cut(kept, along) is { Closed: true } cut) rings.Add((along, Ring(along, cut)));
         if (rings.Count < 2) return null;
+
+        // From the first ring back to the first bone, as long as enough of it is skin of its own.
+        BodyRing? foot = null;
+        if (rooted)
+            foreach (float along in line.Cuts(rings[0].Along, steps * 4).Where(s => s < rings[0].Along).Reverse()) {
+                if (Cut(kept, along) is not { } cut || Arc(along, cut) is not { } arc) break;
+                foot = Ring(along, arc);
+            }
 
         // Of the corners at the very end the one that faces ahead the most.
         var last = line.At(end).Way;
@@ -462,7 +473,56 @@ public sealed class BodyParts {
         var middles = rings.Select(r => r.Ring.Middle.Rest).Append(tipSpot.Rest).ToArray();
         float run = rings[0].Along + middles.Zip(middles.Skip(1), Vector3.Distance).Sum();
         float usual = Share(source.Scratch, rings.Select((r, i) => (r.Ring.Radius, (i + 1 < rings.Count ? rings[i + 1].Along : end) - (i > 0 ? rings[i - 1].Along : 0))), .5f);
-        return new(bones, [.. rings.Select(r => r.Ring)], tipSpot, run, usual, kept.Count > skin.Count ? Ground.Cloth : Ground.Skin);
+        return new(bones, [.. rings.Select(r => r.Ring)], tipSpot, run, usual, kept.Count > skin.Count ? Ground.Cloth : Ground.Skin) { Run = end, Root = foot };
+
+        BodyRing Ring(float along, Slice cut) {
+            var carried = new SortedDictionary<int, float>();
+            float whole = cut.Edges.Sum(e => e.Length);
+            foreach (var (edge, length) in cut.Edges) Carry(body, carried, edge.Face, (edge.AtP + edge.AtQ) / 2, length / whole);
+            var first = cut.Edges.MaxBy(e => e.Length).Edge.Face;
+            return new(along / end, BodySpot.In(body, body.Areas[first.A], body.Sides[first.A], body.Meshes[body.MeshOf(first.A)].Cover, cut.Middle, cut.Way, carried), cut.Radius, cut.Edges.Count);
+        }
+
+        // The cut as the circle through it, if it goes at least half round that: the middle of an open cut leans to its closed side.
+        Slice? Arc(float along, Slice cut) {
+            // How far off the circle skin can lie and still be round it, by its radius: measured cuts are 1 to 4 % off.
+            const float near = .2f;
+            // Finer than a ring's: of 16 sides 8 are touched by much less than half.
+            const int parts = 16, ways = 48;
+            var points = source.Scratch.List<(Vector2 At, float Size)>();
+            var (sum, whole) = (Vector2.Zero, 0f);
+            foreach (var (edge, length) in cut.Edges)
+                for (int i = 0; i < parts; i++) {
+                    points.Add((Vector2.Lerp(edge.P, edge.Q, (i + .5f) / parts), length / parts));
+                    (sum, whole) = (sum + points[^1].At * points[^1].Size, whole + points[^1].Size);
+                }
+            var from = sum / whole;
+            // Least squares: |p|^2 = 2 middle . p + something, as BodyShape's ball.
+            float xx = 0, xy = 0, yy = 0, x = 0, y = 0;
+            foreach (var (at, size) in points) {
+                var d = at - from;
+                (xx, xy, yy) = (xx + size * d.X * d.X, xy + size * d.X * d.Y, yy + size * d.Y * d.Y);
+                (x, y) = (x + size * d.X * d.LengthSquared() / 2, y + size * d.Y * d.LengthSquared() / 2);
+            }
+            float det = xx * yy - xy * xy;
+            if (!(det > (xx + yy) * (xx + yy) * 1e-4f)) return null;
+            var middle = from + new Vector2(x * yy - y * xy, y * xx - x * xy) / det;
+            float radius = MathF.Sqrt(points.Sum(p => Vector2.DistanceSquared(p.At, middle) * p.Size) / whole);
+            ulong sides = 0;
+            foreach (var (at, _) in points) {
+                var d = at - middle;
+                if (MathF.Abs(d.Length() - radius) <= radius * near) sides |= 1ul << ((int)MathF.Floor((MathF.Atan2(d.Y, d.X) / MathF.Tau + 1) * ways) % ways);
+            }
+            if (BitOperations.PopCount(sides) < ways / 2) return null;
+            var (place, way) = line.At(along);
+            var (left, front) = Axes(way);
+            return cut with { Middle = place + left * middle.X + front * middle.Y, Radius = radius };
+        }
+
+        static (Vector3 Left, Vector3 Front) Axes(Vector3 way) {
+            var left = Vector3.Normalize(Vector3.Cross(MathF.Abs(way.Y) < .9f ? Vector3.UnitY : Vector3.UnitZ, way));
+            return (left, Vector3.Cross(way, left));
+        }
 
         IEnumerable<(Face Face, Vector3 Bary, Vector3 At)> Held(List<Face> some) {
             foreach (var f in some) {
@@ -482,8 +542,7 @@ public sealed class BodyParts {
         // body's and the cards' ends, about where a hand closes on it.
         Slice? Cut(List<Face> some, float along, Vector3? around = null) {
             var (at, way) = line.At(along);
-            var left = Vector3.Normalize(Vector3.Cross(MathF.Abs(way.Y) < .9f ? Vector3.UnitY : Vector3.UnitZ, way));
-            var front = Vector3.Cross(way, left);
+            var (left, front) = Axes(way);
             var edges = source.Scratch.List<(Edge Edge, float Length)>();
             var (sum, whole) = (Vector2.Zero, 0f);
             bool goesOn = false;

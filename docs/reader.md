@@ -232,7 +232,11 @@ float half = parts.Front!.HalfWidth(model, at, way);          // how far its sid
   distance from there, both by length, so few or uneven corners don't matter. Fur that stands out in cards counts by its
   length too: a Miqo'te's tail reads 21 mm, between its body (about 19) and the ends of the cards (about 36). Where the skin isn't closed
   because the part goes over into the body there is no ring: a shaft's and an Elezen ear's first one can lie well past
-  `Along` 0. `Tip` is the furthest skin along the last bone's way.
+  `Along` 0. `Tip` is the furthest skin along the last bone's way. `Run` is how far it is along the bones' line, so a ring lies
+  `Along` times `Run` from the first bone.
+- A shaft's **`Root`** is where it leaves the body: the cut nearest the first bone that its own skin still goes at least half round, a
+  ring of its own beside `Rings`. Its middle and radius are the circle's through that skin, since the middle of an open cut leans to
+  its closed side. Null when the rings begin at the first bone, and for every other part.
 - The **shaft** is on the row of bones that carries more skin, `ShaftSoft` when that is the soft one. It needs skin. Cloth on
   the same bones counts only as its end piece: if it goes round the line where the skin doesn't, and mostly there. Clothes go
   round further out than the skin all along, and a piercing goes round nothing. `On` is `Cloth` when there is an end piece.
@@ -283,6 +287,6 @@ ways on the real ones to the bit and measures a crowd. `crowddigest <folder>...`
 two versions of the library.
 
 `partstests` and `parts <folder>` do the same for the parts. It fails when one of the game's own bodies lacks the tail or ears
-its race has or has one it hasn't, a woman has a shaft, a face no lips, left and right ears differ by over 2 mm on the game's own
+its race has or has one it hasn't, a woman has a shaft, one that goes over into the body has no root, a face no lips, left and right ears differ by over 2 mm on the game's own
 bodies, a face with a tongue's bones has no tongue, testicles or a clit are missing on the bodies that have them or found on others, a spot is off the mesh or faces in, the lips aren't in order from top to bottom, the corners not left and right of them, or the back of the mouth not
 straight in from them.

@@ -22,6 +22,19 @@ static class PartsCases
     static string P(Vector3 v) => $"{v.X * 1000:F0},{v.Y * 1000:F0},{v.Z * 1000:F0}";
     static string Yz(BodySpot spot) => $"{spot.Rest.Y * 1000:F0},{spot.Rest.Z * 1000:F0}";
     static string Of(BodyTube? tube) => tube == null ? "-" : $"{tube.Rings.Length} {tube.Length * 1000:F0} r{tube.Radius * 1000:F1} ({string.Join(" ", tube.Rings.Select(r => $"{r.Radius * 1000:F0}"))}) from {tube.Rings[0].Along:F2} tip {P(tube.Tip.Rest)}{(tube.On == Ground.Cloth ? "c" : "")}";
+    /// <summary>How long the line is against the bones on it, and where the shaft leaves the body.</summary>
+    static string Root(CharacterBody body, BodyTube tube)
+    {
+        float bones = tube.Bones.Zip(tube.Bones.Skip(1), (a, b) => Vector3.Distance(body.Bones[a].Reference.Translation, body.Bones[b].Reference.Translation)).Sum();
+        string root = tube.Root is { } r ? $"r{r.Radius * 1000:F1} {P(r.Middle.Rest)}, {r.Along * tube.Run * 1000:F1} along, the first ring r{tube.Rings[0].Radius * 1000:F1} {P(tube.Rings[0].Middle.Rest)} {(tube.Rings[0].Along - r.Along) * tube.Run * 1000:F1} further" : "-";
+        return $"\n    shaft: run {tube.Run * 1000:F1}, bones {bones * 1000:F1}, past them {tube.Run / bones - 1:F3}, root {root}";
+    }
+    /// <summary>The lips' middle against the middle of the bones at the middle of both lips.</summary>
+    static string Joints(CharacterBody body, BodyLips lips)
+    {
+        var joints = new[] { "j_f_ulip_01_l", "j_f_ulip_01_r", "j_f_dlip_01_l", "j_f_dlip_01_r" }.Select(body.BoneNamed).Where(b => b >= 0).Select(b => body.Bones[b].Reference.Translation).ToArray();
+        return joints.Length == 4 ? $" (off their joints {P(lips.Middle.Rest - joints.Aggregate((a, b) => a + b) / 4)})" : "";
+    }
     static string Of(BodyBall? ball) => ball == null ? "-" : $"r{ball.Radius * 1000:F1} {P(ball.Middle.Rest)}";
     static string Of(BodyOpening? hole, Matrix4x4[] pose) => hole == null ? "-" : $"{P(hole.Spot.Rest)} w{hole.HalfWidth(pose, hole.Spot.Rest, -hole.Spot.RestFacing) * 1000:F1} {hole.Left.Length}+{hole.Right.Length}";
 
@@ -51,6 +64,10 @@ static class PartsCases
         if (vanilla && ears.Any(e => race is 5 or 6 or 7 or 8 or 17 or 18 != (e != null))) wrong.Add("EARS");
         if (woman && parts.Shaft != null) wrong.Add("SHAFT");
         if (!never && parts.Lips == null) wrong.Add("LIPS");
+        if (name is "tbse_x" or "hrbody_chubby" != (parts.Shaft != null)) wrong.Add("SHAFT");
+        // Both go over into the body before the first ring, about as thick there.
+        if (parts.Shaft is { } own && !(own.Root is { } root && root.Along < own.Rings[0].Along && MathF.Abs(root.Radius / own.Rings[0].Radius - 1) < .2f)) wrong.Add("ROOT");
+        if (new[] { parts.Tail, parts.Tongue, parts.Ear(true), parts.Ear(false) }.Any(t => t?.Root != null)) wrong.Add("ROOT OF ANOTHER PART");
         BodyBall? one = parts.Testicle(true), two = parts.Testicle(false);
         if (never && new object?[] { parts.Tongue, parts.Clit, one, two }.Any(p => p != null)) wrong.Add("MEASURED");
         if (!never && body.BoneNamed("j_f_bero_01") >= 0 != (parts.Tongue != null)) wrong.Add("TONGUE");
@@ -106,9 +123,9 @@ static class PartsCases
         if (off > 1) wrong.Add("OFF THE MESH");
         wrong.AddRange(spots.Where(s => Vector3.Dot(s.Spot.RestFacing, s.Out) <= 0).Select(s => $"{s.Name} at {P(s.Spot.Rest)} FACES IN"));
 
-        string mouth = parts.Lips is { } m ? $"{Yz(m.Upper)} {Yz(m.Middle)} {Yz(m.Lower)} {P(m.LeftCorner.Rest)} {P(m.RightCorner.Rest)} back {(m.Back is { } b ? Yz(b) : "-")}" : "-";
+        string mouth = parts.Lips is { } m ? $"{Yz(m.Upper)} {Yz(m.Middle)} {Yz(m.Lower)} {P(m.LeftCorner.Rest)} {P(m.RightCorner.Rest)} back {(m.Back is { } b ? Yz(b) : "-")}{Joints(body, m)}" : "-";
         string text = $"{name,-14} front {Of(parts.Front, pose)} rear {Of(parts.Rear, pose)} shaft {(parts.ShaftSoft ? "soft " : "")}{Of(parts.Shaft)} testicles {Of(one)} {Of(two)} clit {(parts.Clit is { } c ? P(c.Rest) : "-")} tail {Of(parts.Tail)} ear {Of(ears[0])} differ {apart:F1} lips {mouth} tongue {Of(parts.Tongue)}  {took:F0} ms, {follow:F0} us  {string.Join(" ", wrong)}" +
-            string.Concat(parts.Missing.Select(x => "\n    " + x));
+            (parts.Shaft is { } drawn ? Root(body, drawn) : "") + string.Concat(parts.Missing.Select(x => "\n    " + x));
         return (wrong.Count == 0, text);
     }
 }
