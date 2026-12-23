@@ -15,8 +15,10 @@ public readonly record struct LimbClearing(float Angle, float Before, float Afte
 /// that keeps the end where and as it is drawn (<see cref="DrawnPose.Line"/>).
 /// <para>
 /// One object per drag: it remembers the last swing (<see cref="Kept"/>), so a limb pushed on into a body never flips to the other side, nor to
-/// another swing on its own side until that costs less than half; a pose that is clear again without a swing forgets it. Every pose given is a solve from the drag's start, never one of this class's own answers. For a pose
-/// solved past what it touches the answer returns to no swing at once, as that pose needs none. One thread at a time.
+/// another swing on its own side until that is clearly better; a pose that is clear again without a swing forgets it. A swing has to be worth how far
+/// it takes the elbow or knee (<see cref="Price"/>), but for the pose the drag leaves behind, which comes out when any swing brings it out. Every pose
+/// given is a solve from the drag's start, never one of this class's own answers. For a pose solved past what it touches the answer returns to no swing
+/// at once, as that pose needs none: whoever shows the poses takes the joint there. One thread at a time.
 /// </para>
 /// </summary>
 public sealed class LimbClear
@@ -24,6 +26,11 @@ public sealed class LimbClear
     /// <summary>How much deeper than at the drag's start the limb may sink before it is swung, in metres.</summary>
     public const float Sinks = .001f;
 
+    // What a swing has to win in depth for each metre it takes the middle joint aside: 4 mm for 10 cm. Without it a limb that slides along a body goes far
+    // round for its last millimetre, and back.
+    private const float Price = .04f;
+    // Up to here a limb counts as brought out: what a swing that costs a little stops short of.
+    private const float Clear = Sinks + .0003f;
     // From this many degrees on a swing's side is kept.
     private const float SideFrom = 1;
     // The widest swing in degrees, and how far off the line from root to end, as a share of the limb's length, the middle joint has to lie for
@@ -122,9 +129,25 @@ public sealed class LimbClear
 
     /// <summary>
     /// <paramref name="solved"/>, the drag's solve from its start (model space, never written to), with the limb brought out of the body: itself when
-    /// the limb sinks no deeper than at the start or no swing is better than none.
+    /// the limb sinks no deeper than at the start or no swing is better than none. <paramref name="left"/>: the pose is one that is left behind (a
+    /// drag's release, a move made in one step), so a limb the drag's own answer leaves in the body is brought out whatever way that takes, if one does.
     /// </summary>
-    public MotionTransform[] Apply(MotionTransform[] solved)
+    public MotionTransform[] Apply(MotionTransform[] solved, bool left = false)
+    {
+        var pose = Swung(solved, Price);
+        if (!left || Last.After <= Clear)
+            return pose;
+        var (kept, last) = (Kept, Last);
+        Kept = 0;
+        var other = Swung(solved, 0);
+        if (Last.After <= Clear)
+            return other;
+        (Kept, Last) = (kept, last);
+        return pose;
+    }
+
+    // The limb swung where a swing has to win the price for each metre it takes the middle joint aside.
+    private MotionTransform[] Swung(MotionTransform[] solved, float price)
     {
         var seen = Seen(solved);
         var before = Sunk(seen);
@@ -159,7 +182,7 @@ public sealed class LimbClear
                 for (var p = 0; p < body.Parts; p++)
                     cost += MathF.Max(0, Deeper(s, p, seen) - Sinks) is var sunk ? sunk * sunk : 0;
             return cost;
-        }, side, Kept * Rad, most);
+        }, side, Kept * Rad, most, MathF.Max(price * off, SwingOut.Turning));
         // Under a degree the side stays the one it was.
         Kept = side != 0 && MathF.Abs(angle) < SideFrom * Rad ? side * SideFrom : angle / Rad;
         if (angle == 0)

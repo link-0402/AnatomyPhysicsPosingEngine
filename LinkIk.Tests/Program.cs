@@ -73,6 +73,12 @@ if (args.Contains("posingtests")) {
     return failed;
 }
 
+if (args.Contains("steadytests")) {
+    SteadyTests.Run(Check);
+    Console.WriteLine(failed == 0 ? "all passed" : $"{failed} failed");
+    return failed;
+}
+
 if (args.Contains("contacttests")) {
     ContactTests.Run(Check);
     Console.WriteLine(failed == 0 ? "all passed" : $"{failed} failed");
@@ -360,6 +366,7 @@ PartsTests.Run(Check);
 CrowdTests.Run(Check);
 PosingTests.Run(Check);
 ContactTests.Run(Check);
+SteadyTests.Run(Check);
 FixtureTests.Run(Check);
 HumanBench.Run(Check);
 
