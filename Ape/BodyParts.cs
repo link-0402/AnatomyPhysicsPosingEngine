@@ -25,6 +25,15 @@ public sealed record BodyOpening(BodySpot Spot, BodySpot[] Left, BodySpot[] Righ
     /// <summary>The middle of its canal, some way in: from Spot to there is the way it runs. Null: it has none deep enough to tell.</summary>
     public BodySpot? Inner { get; init; }
 
+    /// <summary>
+    /// The way it goes in now (model space): along its canal, from Spot to Inner. Where no canal is deep enough to tell: straight
+    /// in, against the way the skin round its mouth faces. That is rougher, but it turns with the skin there as the canal would.
+    /// </summary>
+    public Vector3 Into(ReadOnlySpan<Matrix4x4> model) {
+        var (at, facing) = Spot.At(model);
+        return Inner is { } inner && inner.At(model).At - at is var way && way.LengthSquared() > 1e-10f ? Vector3.Normalize(way) : -facing;
+    }
+
     /// <summary>Spots a side, and how many it takes to say where the side is.</summary>
     internal const int Most = 24, Fewest = 4;
 

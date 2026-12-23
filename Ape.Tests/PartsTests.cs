@@ -297,6 +297,20 @@ static class PartsTests
             Check($"parts: and its canal runs in from there, {lean * 1000:F0} mm forward", MathF.Abs(into.Y - .015f) < .001f && Vector3.Distance(into / into.Y * .02f, new(0, .02f, lean)) < .001f && Vector3.Dot(canal!.Inner!.RestFacing, Vector3.Normalize(into)) < -.999f, $"{into}");
         }
         Check("parts: one that isn't deep doesn't say which way it runs", Legged(Pocket(.012f, .007f)).Front is { Spot.Inside: true, Inner: null });
+        {
+            // The way in is asked for all the same: a plug has to point somewhere.
+            var shallowBody = Body(801, null, (Legs, [Pocket(.012f, .007f)]));
+            var shallow = shallowBody.Parts().Front;
+            var still = Array.ConvertAll(shallowBody.Bones, b => b.Reference);
+            var tip = Matrix4x4.CreateRotationX(.3f);
+            var tipped = Array.ConvertAll(still, b => b * tip);
+            Check("parts: but it goes in against the way the skin round it faces", shallow != null && shallow.Into(still).Y > .999f, $"{shallow?.Into(still)}");
+            Check("parts: and that turns with the skin", shallow != null && Vector3.Distance(shallow.Into(tipped), Vector3.TransformNormal(shallow.Into(still), tip)) < .0001f && shallow.Into(tipped).Z > .25f, $"{shallow?.Into(tipped)}");
+            var deepBody = Body(801, null, (Legs, [Pocket(.012f, lean: .006f)]));
+            var deep = deepBody.Parts().Front;
+            var deepStill = Array.ConvertAll(deepBody.Bones, b => b.Reference);
+            Check("parts: a deep one goes in along its canal", deep is { Inner: { } far } && Vector3.Distance(deep.Into(deepStill), Vector3.Normalize(far.Rest - deep.Spot.Rest)) < .0001f && deep.Into(deepStill).Z > .2f, $"{deep?.Into(deepStill)}");   // (lean .006 over .015 deep)
+        }
         // As deep as the disc is told apart from, but as round as a body is.
         var dip = Legged(Sheet(Skin, 41, 101, (x, z) => Hole + new Vector3((x - .5f) * .08f, .003f * (1 + MathF.Cos(Math.Clamp((z - .5f) * 2, -1, 1) * MathF.PI)), (z - .5f) * .1f), -Vector3.UnitY,
             p => Some("iv_omanko", Vector2.Distance(new(p.X, p.Z), new(Hole.X, Hole.Z - .01f)) < .013f ? .5f : 0))).Front;

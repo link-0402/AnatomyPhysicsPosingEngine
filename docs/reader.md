@@ -221,7 +221,8 @@ float half = parts.Front!.HalfWidth(model, at, way);          // how far its sid
   disc of 20 mm radius rolled along the outside of the cut. Where it doesn't get in, at least 3 mm deep, the skin goes in:
   `Spot` is halfway between the two places the disc rests on, and not on the skin. Without such a fold it is the middle of the
   bone's skin. `Inner` is the middle between the canal's walls at three quarters of its depth: from `Spot` to there is the way it
-  runs. Null when it goes in less than 10 mm. In a cleft that narrows slowly the mouth is the cleft's (Hrothgar rear: about 2 cm outside its end). `Left` and `Right`
+  runs. Null when it goes in less than 10 mm. `Into(bones)` is the way in for any opening, posed: along the canal, and where `Inner`
+  is null straight in, against the way the skin round the mouth faces. In a cleft that narrows slowly the mouth is the cleft's (Hrothgar rear: about 2 cm outside its end). `Left` and `Right`
   have up to 24 spots on the skin its side bones carry (three quarters of each side's peak), each for as much skin as the
   others. `HalfWidth` takes of each side the distance a fifth of the spots are nearer than, within 3 cm along the line and
   7 cm off it, and the mean of both. NaN: under four spots on a side. Sides
