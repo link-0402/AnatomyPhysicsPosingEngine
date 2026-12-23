@@ -20,7 +20,7 @@ public sealed record BodyRing(float Along, BodySpot Middle, float Radius, int Po
 /// </summary>
 public sealed record BodyTube(int[] Bones, BodyRing[] Rings, BodySpot Tip, float Length, float Radius, Ground On);
 
-/// <summary>An opening: its place on the skin, and up to 24 spots on each side that go with its sides' bones, the nearest first.</summary>
+/// <summary>An opening: the middle of its mouth where the skin goes in, else its place on the skin, and up to 24 spots on each side that go with its sides' bones, the nearest first.</summary>
 public sealed record BodyOpening(BodySpot Spot, BodySpot[] Left, BodySpot[] Right) {
     /// <summary>Spots a side, and how many it takes to say where the side is.</summary>
     internal const int Most = 24, Fewest = 4;
@@ -174,7 +174,9 @@ public sealed class BodyParts {
             var middle = Middle(points);
             float ahead = points.Max(p => Vector3.Dot(p.Facing, way)) * .85f;
             var nearest = points.Where(p => Vector3.Dot(p.Facing, way) >= ahead).MinBy(p => Vector3.DistanceSquared(p.At, middle));
-            var spot = BodySpot.On(body, nearest.Face.Triangle, SurfaceMesh.ClosestOn(middle, body.Rest[nearest.Face.A], body.Rest[nearest.Face.B], body.Rest[nearest.Face.C]));
+            // Which skin goes with the bone only says roughly where: the opening is where the skin goes in there.
+            var spot = BodyFold.Mouth(source, Part(source, b => b == own, 0, 0).Hold, peak, middle) ??
+                BodySpot.On(body, nearest.Face.Triangle, SurfaceMesh.ClosestOn(middle, body.Rest[nearest.Face.A], body.Rest[nearest.Face.B], body.Rest[nearest.Face.C]));
 
             if (left < 0 || right < 0 || !source.Sound[left] || !source.Sound[right]) return new(spot, [], []);
             var onLeft = Part(source, b => b == left, 1, 0).Hold;

@@ -84,7 +84,8 @@ static class PartsCases
             if (!(lips.Upper.Rest.Y > at && at > lips.Lower.Rest.Y)) wrong.Add("LIPS OUT OF ORDER");
             if (!(lips.LeftCorner.Rest.X > MathF.Max(lips.Upper.Rest.X, lips.Lower.Rest.X) + .005f && lips.RightCorner.Rest.X < MathF.Min(lips.Upper.Rest.X, lips.Lower.Rest.X) - .005f)) wrong.Add("CORNERS");
         }
-        float off = spots.Count == 0 ? 0 : spots.Max(s => ShapeCases.Off(body, s.Spot.Rest)) * 1000;
+        // An opening's mouth lies between the skin before and behind it.
+        float off = spots.Where(s => !s.Spot.Inside).Select(s => ShapeCases.Off(body, s.Spot.Rest)).DefaultIfEmpty().Max() * 1000;
         if (off > 1) wrong.Add("OFF THE MESH");
         wrong.AddRange(spots.Where(s => Vector3.Dot(s.Spot.RestFacing, s.Out) <= 0).Select(s => $"{s.Name} at {P(s.Spot.Rest)} FACES IN"));
 

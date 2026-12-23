@@ -276,6 +276,23 @@ static class PartsTests
         Check("parts: far from its sides or without a way there is no width", float.IsNaN(front.HalfWidth(rest, Hole + new Vector3(0, .05f, 0), Vector3.UnitY)) && float.IsNaN(front.HalfWidth(rest, Hole + new Vector3(.1f, 0, 0), Vector3.UnitY)) && float.IsNaN(front.HalfWidth(rest, Hole, default)));
         var lone = Legged(Opening(has: left => left)).Front;
         Check("parts: one side alone gives no width, but the place", lone is { Left.Length: 24, Right.Length: 0 } && float.IsNaN(lone.HalfWidth(rest, Hole, Vector3.UnitY)));
+        // The skin goes in 2 cm there, that wide from front to back, and the bone holds the skin a centimetre behind it the most.
+        static Mesh Pocket(float wide) => Sheet(Skin, 41, 101, (x, z) => Hole + new Vector3((x - .5f) * .08f, MathF.Abs(x - .5f) < .1f && MathF.Abs(z - .5f) * .1f < wide / 2 ? .02f : 0, (z - .5f) * .1f), -Vector3.UnitY,
+            p => Some("iv_omanko", Vector2.Distance(new(p.X, p.Z), new(Hole.X, Hole.Z - .01f)) < .013f ? .5f : 0));
+        foreach (float across in new[] { .004f, .012f, .022f })
+        {
+            var folded = Body(801, null, (Legs, [Pocket(across)]));
+            var mouth = folded.Parts().Front?.Spot;
+            Check($"parts: an opening {across * 1000:F0} mm wide is where the skin goes in, not where its bone holds the most", mouth != null && Vector3.Distance(mouth.Rest, Hole) < .0015f && mouth.RestFacing.Y < -.99f, $"{mouth?.Rest} {mouth?.RestFacing}");
+            var moved = Array.ConvertAll(folded.Bones, b => b.Reference);
+            moved[folded.BoneNamed("iv_omanko")] *= Matrix4x4.CreateTranslation(0, 0, -.01f);
+            // Halfway between the skin before it, which stays, and the skin behind it, which goes half as far as the bone.
+            Check("parts: and goes with the skin on both its sides", mouth != null && Vector3.Distance(mouth.At(moved).At, mouth.Rest - new Vector3(0, 0, across < .01f ? .005f : .0025f)) < .0005f, $"{mouth?.At(moved).At - mouth?.Rest}");
+        }
+        // As deep as the disc is told apart from, but as round as a body is.
+        var dip = Legged(Sheet(Skin, 41, 101, (x, z) => Hole + new Vector3((x - .5f) * .08f, .003f * (1 + MathF.Cos(Math.Clamp((z - .5f) * 2, -1, 1) * MathF.PI)), (z - .5f) * .1f), -Vector3.UnitY,
+            p => Some("iv_omanko", Vector2.Distance(new(p.X, p.Z), new(Hole.X, Hole.Z - .01f)) < .013f ? .5f : 0))).Front;
+        Check("parts: a gentle dip isn't one: there it is where its bone holds the most", dip != null && !dip.Spot.Inside && MathF.Abs(dip.Spot.Rest.Z - Hole.Z + .01f) < .002f, $"{dip?.Spot.Rest}");
         var wide = Legged(Opening(apart: .03f));
         Check("parts: a wide patch is no opening, and it says so", wide.Front == null && wide.Missing.Any(m => m.Contains("wide patch")) && Legged(Opening(apart: .017f)).Front != null);
         // The cloth and the hair lie to one side, and hold more.

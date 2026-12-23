@@ -39,20 +39,35 @@ public sealed class BodySpot {
         int a = body.Corners[triangle * 3], b = body.Corners[triangle * 3 + 1], c = body.Corners[triangle * 3 + 2];
         var rest = body.Rest[a] * bary.X + body.Rest[b] * bary.Y + body.Rest[c] * bary.Z;
         var facing = Facing(body, a, b, c, bary);
+        int near = bary.X >= bary.Y && bary.X >= bary.Z ? a : bary.Y >= bary.Z ? b : c;
+        return new(body.Areas[near], body.Sides[near], body.Meshes[body.MeshOf(near)].Cover, rest, facing, Holds(body, rest, facing, Held(body, (a, bary.X), (b, bary.Y), (c, bary.Z))));
+    }
+
+    /// <summary>Halfway between two places on the skin, whatever they do, and so off it itself.</summary>
+    internal static BodySpot Between(CharacterBody body, (int Triangle, Vector3 Bary) one, (int Triangle, Vector3 Bary) other, Vector3 facing) {
+        var (a, b) = (On(body, one.Triangle, one.Bary), On(body, other.Triangle, other.Bary));
+        var rest = (a.Rest + b.Rest) / 2;
+        return new(a.Area, BodySide.Middle, a.Cover, rest, facing, Holds(body, rest, facing, Held(body, [.. Corners(one), .. Corners(other)]))) { Inside = true };
+
+        (int, float)[] Corners((int Triangle, Vector3 Bary) p) =>
+            [(body.Corners[p.Triangle * 3], p.Bary.X / 2), (body.Corners[p.Triangle * 3 + 1], p.Bary.Y / 2), (body.Corners[p.Triangle * 3 + 2], p.Bary.Z / 2)];
+    }
+
+    /// <summary>What each bone holds of these vertices, each counting by its share, and the middle of that.</summary>
+    static IEnumerable<(int Bone, float Weight, Vector3 At)> Held(CharacterBody body, params ReadOnlySpan<(int Vertex, float Share)> vertices) {
         var held = new SortedDictionary<int, (float Weight, Vector3 Sum)>();
-        foreach (var (vertex, share) in new[] { (a, bary.X), (b, bary.Y), (c, bary.Z) })
+        foreach (var (vertex, share) in vertices)
             for (int k = vertex * CharacterBody.Slots; k < (vertex + 1) * CharacterBody.Slots; k++)
                 if (body.SkinWeights[k] > 0 && share > 0) {
                     float weight = body.SkinWeights[k] * share / 255;
                     var (before, sum) = held.GetValueOrDefault(body.SkinBones[k]);
                     held[body.SkinBones[k]] = (before + weight, sum + body.Rest[vertex] * weight);
                 }
-        int near = bary.X >= bary.Y && bary.X >= bary.Z ? a : bary.Y >= bary.Z ? b : c;
-        return new(body.Areas[near], body.Sides[near], body.Meshes[body.MeshOf(near)].Cover, rest, facing, Holds(body, rest, facing, held.Select(h => (h.Key, h.Value.Weight, h.Value.Sum / h.Value.Weight))));
+        return held.Select(h => (h.Key, h.Value.Weight, h.Value.Sum / h.Value.Weight));
     }
 
     /// <summary>Not on the surface, so there is nothing to find again.</summary>
-    bool Inside { get; init; }
+    internal bool Inside { get; init; }
 
     /// <summary>A place inside the body that goes with these bones by these weights.</summary>
     internal static BodySpot In(CharacterBody body, BodyArea area, BodySide side, Cover cover, Vector3 rest, Vector3 facing, SortedDictionary<int, float> weights) =>
