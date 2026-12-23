@@ -27,8 +27,15 @@ public sealed class PosedHits {
     int round;
     Vector3 low, high;
 
-    /// <summary>The bones of the body the surface was made of at these places, model space, in the body's order. Only the surface's Bones are read.</summary>
-    public void Set(HitSurface surface, ReadOnlySpan<Matrix4x4> model) {
+    /// <summary>
+    /// The bones of the body the surface was made of at these places, model space, in the body's order. Only the surface's Bones are read.
+    /// False: there are too few, so they are another body's, and nothing is hit until the next Set.
+    /// </summary>
+    public bool Set(HitSurface surface, ReadOnlySpan<Matrix4x4> model) {
+        if (surface.Bones is [.., var last] && last >= model.Length) {
+            this.surface = null;
+            return false;
+        }
         if (this.surface != surface) {
             (this.surface, round) = (surface, 0);
             (skin, stretch) = (new Matrix4x4[surface.Bones.Length], new float[surface.Bones.Length]);
@@ -57,6 +64,7 @@ public sealed class PosedHits {
             balls[p] = (at, radius);
             (low, high) = (Vector3.Min(low, at - new Vector3(radius)), Vector3.Max(high, at + new Vector3(radius)));
         }
+        return true;
     }
 
     // Nothing grows by more. Exact for a scale that is the same all ways, however it is turned, and a little much for others. The
@@ -80,14 +88,15 @@ public sealed class PosedHits {
     /// <summary>
     /// The first place that a ball of this radius, going from here to there in model space, touches. Take: which of the surface's Parts
     /// count (HitSurface.Where), the others are passed through. One that touches already gives the nearest place, Along 0. Skin that
-    /// is met from its inside counts only right at the start. False: nothing, or no Set yet.
+    /// is met from its inside counts only right at the start, clothes from both sides. False: nothing, no Set yet, or a take that was
+    /// made for another surface.
     /// </summary>
     public bool Hit(Vector3 from, Vector3 to, float radius, ReadOnlySpan<bool> take, out SkinHit hit) => Hit(from, to, radius, take, out hit, true);
 
     /// <summary>For tests: without leaving any triangle out beforehand, or with skin met from its inside from further on.</summary>
     internal bool Hit(Vector3 from, Vector3 to, float radius, ReadOnlySpan<bool> take, out SkinHit hit, bool cull, float behind = Behind) {
         hit = default;
-        if (surface == null) return false;
+        if (surface == null || take.Length != surface.Parts.Length) return false;
         var (pathLow, pathHigh) = (Vector3.Min(from, to) - new Vector3(radius), Vector3.Max(from, to) + new Vector3(radius));
         if (cull && Apart(pathLow, pathHigh, low, high)) return false;
         var way = to - from;
@@ -111,7 +120,7 @@ public sealed class PosedHits {
                 float off = first == 0 ? Vector3.DistanceSquared(place, from) : 0;
                 if (first == along && off >= near) continue;
                 var normal = Vector3.Cross(b - a, c - a);
-                if (!surface.Parts[surface.PartOf[t]].Sheet && Vector3.Dot(normal, way) > Outward * normal.Length() * length && Vector3.DistanceSquared(place, from) > behind * behind) continue;
+                if (!surface.Parts[surface.PartOf[t]].TwoSided && Vector3.Dot(normal, way) > Outward * normal.Length() * length && Vector3.DistanceSquared(place, from) > behind * behind) continue;
                 (along, near, found, inPatch, at) = (first, off, t, p, place);
             }
         }
@@ -120,8 +129,8 @@ public sealed class PosedHits {
         var bary = SurfaceMesh.ClosestOn(at, x, y, z);
         var facing = Facing(surface.Patches[inPatch], found, bary, Vector3.Cross(y - x, z - x));
         int part = surface.PartOf[found];
-        // Which way a sheet is wound says nothing.
-        if (surface.Parts[part].Sheet && Vector3.Dot(facing, from + way * along - at) < 0) facing = -facing;
+        // Which way a sheet is wound says nothing, and clothes are met from inside too.
+        if (surface.Parts[part].TwoSided && Vector3.Dot(facing, from + way * along - at) < 0) facing = -facing;
         hit = new(along, at, facing, part, found, bary);
         return true;
     }

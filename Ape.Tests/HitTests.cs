@@ -43,6 +43,10 @@ static class HitTests
         return new(material, positions, [.. positions.Select(_ => Z)], On(36, bone), [new(triangles)]);
     }
 
+    /// <summary>Two in one mesh.</summary>
+    static Mesh Join(Mesh a, Mesh b) => new(a.Material, [.. a.Positions, .. b.Positions], [.. a.Normals, .. b.Normals], [.. a.Weights, .. b.Weights],
+        [new([.. a.Parts[0].Triangles, .. b.Parts[0].Triangles.Select(i => i + a.Positions.Length)])]);
+
     static CharacterBody Body(params Mesh[] meshes)
     {
         const string file = "c0801e0000_top.mdl";
@@ -216,6 +220,31 @@ static class HitTests
         bool Side(Vector3 way) => both.Hit(spot - way * .3f, spot + way * .1f, .01f, All(clothHits), out var hit) && Near(hit.At, spot) && Near(hit.Facing, -way) && clothHits.Parts[hit.Part] is { Sheet: true, Cover: Cover.Cloth };
         Check("hits: a sheet from both sides, facing where the ball is", Side(Z) && Side(-Z) && clothHits.Parts.Length == 2 && clothHits.Parts.Count(p => p.Sheet) == 1);
 
+        // A skirt is no sheet: it goes all the way round, and a drop comes up into it.
+        var skirt = Body(Box(Cloth, Y, .1f, "j_kosi"));
+        var skirtHits = HitSurface.From(skirt)!;
+        both.Set(skirtHits, Rest(skirt));
+        bool Meet(Vector3 from, Vector3 to, Vector3 at, Vector3 facing) => both.Hit(from, to, .01f, All(skirtHits), out var hit) && Near(hit.At, at) && Near(hit.Facing, facing, 1e-4f);
+        Check("hits: clothes that go all the way round are met from inside too, facing in", skirtHits.Parts is [{ Sheet: false }] && Meet(front - Z * .08f, front + Z * .1f, front, -Z) && Meet(front + Z * .08f, front - Z * .1f, front, Z));
+
+        // A flat piece that touches a closed one in a single corner. Vertices at one spot are made one, and it is in both.
+        var hung = HitSurface.From(Body(Join(Box(Skin, Y, .1f, "j_kosi"), Sheet(Skin, new(.2f, 1.2f, .1f), "j_kosi"))))!;
+        int flats = hung.PartOf.Count(p => hung.Parts[p].Sheet);
+        Check("hits: pieces that share only a corner stay two", flats == 50 && hung.PartOf.Length == 350, $"{flats} of {hung.PartOf.Length} flat, wanted 50 of 350");
+
+        // A model can name a bone in two of a vertex's slots.
+        (string, byte)[] split = [("j_kosi", 129), ("j_sebo_c", 63), ("j_sebo_c", 63)], thirds = [("j_kosi", 100), ("j_sebo_c", 78), ("j_sebo_c", 77)];
+        CharacterBody Twice((string, byte)[] on) => Body(new Mesh(Skin, [new(0, .97f, 0), new(.03f, 1.03f, 0), new(-.03f, 1.03f, 0)], [Z, Z, Z], [on, on, on], [new([0, 1, 2])]));
+        var twice = Twice(split);
+        var twiceHits = HitSurface.From(twice)!;
+        var torn = Rest(twice);
+        torn[hip] *= Matrix4x4.CreateTranslation(0, 0, -.3f);
+        torn[twice.BoneNamed("j_sebo_c")] *= Matrix4x4.CreateTranslation(0, 0, .3f);
+        both.Set(twiceHits, torn);
+        var (twiceAt, twiceRadius) = both.Ball(0);
+        float beyond = both.Vertices(0).ToArray().Max(v => Vector3.Distance(v, twiceAt) - twiceRadius);
+        Check("hits: a bone named twice counts with all it holds", beyond <= 0 && twiceHits.FirstHold[^1] == 6 && Name(twice, HitSurface.From(Twice(thirds))!.Parts[0]) == "j_sebo_c", $"{beyond * 1000:F1} mm out of its ball, {twiceHits.FirstHold[^1]} holds");
+
         // ---- The bones that hold a place
         var shared = Body(new Mesh(Skin, [new(0, .9f, 0), new(.2f, 1.1f, 0), new(-.2f, 1.1f, 0)], [Z, Z, Z], [[("j_kosi", 255)], [("j_kosi", 100), ("j_sebo_c", 155)], [("j_sebo_c", 255)]], [new([0, 1, 2])]));
         var sharedHits = HitSurface.From(shared)!;
@@ -228,6 +257,23 @@ static class HitTests
         Check("hits: a place's bones by their share", touched && count == 2 && holds[0].Bone == shared.BoneNamed("j_sebo_c") && MathF.Abs(holds[0].Weight - (1 - hips)) < 1e-4f && holds[1].Bone == shared.BoneNamed("j_kosi") && MathF.Abs(holds[1].Weight - hips) < 1e-4f,
             $"{count}: {holds[0]} {holds[1]}, wanted {hips:F4}");
         Check("hits: into too short a span the largest", sharedHits.Holding(held, holds.AsSpan(5, 1)) == 1 && holds[5] == holds[0] && sharedHits.Holding(held, []) == 0);
+
+        // ---- Of another surface: a new one can come under the same measures, with more parts, more bones or fewer triangles
+        bool fine = true;
+        string thrown = "";
+        void Quiet(string what, Func<bool> refuses)
+        {
+            try { if (refuses()) return; thrown += $" {what}: taken"; }
+            catch (Exception e) { thrown += $" {what}: {e.GetType().Name}"; }
+            fine = false;
+        }
+        var mixed = new PosedHits();
+        Quiet("fewer parts", () => mixed.Set(clothHits, Rest(cloth)) && !mixed.Hit(spot + Z, spot - Z, .01f, all, out _) && !mixed.Hit(spot + Z, spot - Z, .01f, [], out _) && mixed.Hit(spot + Z, spot - Z, .01f, All(clothHits), out _));
+        Quiet("too few bones", () => mixed.Set(box, model) && !mixed.Set(clothHits, Rest(cloth).AsSpan(0, clothHits.Bones[^1])) && !mixed.Hit(spot + Z, spot - Z, .01f, All(clothHits), out _) && !mixed.Hit(Go(front + Z), Go(front - Z), .01f, all, out _));
+        Quiet("too few bones for the same one", () => mixed.Set(clothHits, Rest(cloth)) && !mixed.Set(clothHits, []) && !mixed.Hit(spot + Z, spot - Z, .01f, All(clothHits), out _) && mixed.Set(clothHits, Rest(cloth)) && mixed.Hit(spot + Z, spot - Z, .01f, All(clothHits), out _));
+        Quiet("another's hit", () => mixed.Hit(spot + Z, spot - Z, .01f, All(clothHits), out var other) && sharedHits.Holding(other, holds) == 0 && clothHits.Holding(other with { Triangle = -1 }, holds) == 0 &&
+            clothHits.Holding(other with { Part = 99 }, holds) == 0 && clothHits.Holding(other, holds) == 1);
+        Check("hits: what belongs to another surface is refused, never thrown on", fine, thrown);
 
         // ---- Any path against looking at every triangle
         var random = new Random(8);

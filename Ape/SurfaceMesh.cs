@@ -26,6 +26,7 @@ public sealed class SurfaceMesh {
     // triangles turned over at the build (nothing walks from triangle to triangle: the triangles over each edge, and
     // each triangle's piece, are only kept while building - PieceOf for the piece)
     public int[] Tri = Array.Empty<int>();                 // 3 a triangle
+    internal bool[] TriSheet = Array.Empty<bool>();        // its own piece's Sheet, also where two pieces share a corner (PieceOf goes by the corner)
     // per piece
     public sbyte[] Sign = Array.Empty<sbyte>();            // -1: its winding pointed in (turned over at the build)
     public bool[] Sheet = Array.Empty<bool>();             // too flat to tell: its winding kept as it was
@@ -163,8 +164,11 @@ public sealed class SurfaceMesh {
             m.Sheet[p] = Math.Abs(volume[p]) <= SheetVolume * Math.Pow(area[p], 1.5);
             m.Sign[p] = (sbyte)(m.Sheet[p] || volume[p] > 0 ? 1 : -1);
         }
-        for(var t = 0; t < count; t++)
+        m.TriSheet = new bool[count];
+        for(var t = 0; t < count; t++) {
+            m.TriSheet[t] = m.Sheet[triPiece[t]];
             if(m.Sign[triPiece[t]] < 0) (m.Tri[t * 3 + 1], m.Tri[t * 3 + 2]) = (m.Tri[t * 3 + 2], m.Tri[t * 3 + 1]);
+        }
         // normals: each welded vertex's from the turned triangles round it, weighted by their area; a triangle at each vertex
         var sum = new Vector3[n];
         m.FirstTri = new int[n];

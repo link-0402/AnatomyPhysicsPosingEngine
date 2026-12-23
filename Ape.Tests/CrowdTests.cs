@@ -408,12 +408,16 @@ static class CrowdTests
             clothes.Add(measures, (int)input.Race);
             return measures;
         }
-        // Clothes 13 can't be made a surface of, 20 are never whole, 21 only later, 30 come on another skeleton.
+        // Closed, whoever is being read takes a while.
+        using var gate = new ManualResetEventSlim(true);
+        var lacking = bare with { Models = [.. bare.Models, new("c0801e0099_dwn.mdl", "c0801e0099_dwn.mdl")] };
+        // Clothes 13 can't be made a surface of, the surface of 20 is never whole, 21's only later, of 22 a file is missing, 30 come on another skeleton.
         HitReading Make(CharacterInput input, bool only)
         {
             if (only) alone++; else both++;
+            gate.Wait(5000);
             if (input.Race == 13 && only) throw new InvalidOperationException("bad luck");
-            var made = reader.MeasureHits(bare, only);
+            var made = reader.MeasureHits(input.Race == 22 ? lacking : bare, only);
             if (made.Measures != null) clothes.Add(made.Measures, (int)input.Race);
             clothes.Add(made.Surface!, (int)input.Race);
             return input.Race switch
@@ -435,7 +439,7 @@ static class CrowdTests
             {
                 crowd.Update(who, now += 16);
                 foreach (nint one in ask) crowd.WantHits(one, now);
-                SpinWait.SpinUntil(() => crowd.Finished, 5000);
+                if (gate.IsSet) SpinWait.SpinUntil(() => crowd.Finished, 5000);
                 foreach (nint one in who)
                     if (crowd.Find(one) is { Hits: { } hits } person && Of(hits) != Of(person.Measures)) apart = true;
             }
@@ -533,15 +537,23 @@ static class CrowdTests
         Check("crowd hits: one that fails beside the measures doesn't cost them", both == reads.Item2 + 1 && plain == reads.Item1 && crowd.Find(6) is { Hits: null, HitsFailure: "bad luck", Failure: null, Measures: { } fresh } && fresh != good);
 
         room.Guests[7] = new(7, 107, 20);
-        before = alone;
+        reads = Read();
         ask = [7];
         Frames(1100, 7);
         var partly = crowd.Find(7)!.Hits;
         Frames(60_000, 7);
-        Check("crowd hits: one of a body not read whole will do meanwhile, and is tried again", partly != null && crowd.Find(7)!.Hits != null && both + alone > reads.Item2 + reads.Item3 + 2 && Of(crowd.Find(7)!.Hits) == 20);
+        Check("crowd hits: one of a body not read whole will do meanwhile, and is tried three times more", partly != null && crowd.Find(7)!.Hits == partly && Read() == (reads.Item1, reads.Item2 + 1, reads.Item3 + 3), $"{reads} then {Read()}");
         reads = Read();
         Frames(60_000, 7);
         Check("crowd hits: but not for good", Read() == reads);
+        // Its measures aren't whole either: every try is one for both.
+        room.Guests[13] = new(13, 113, 22);
+        ask = [13];
+        Frames(1100, 13);
+        (partly, measures) = (crowd.Find(13)!.Hits, crowd.Find(13)!.Measures);
+        Frames(120_000, 13);
+        Check("crowd hits: and beside measures that aren't whole no reading is made twice", partly != null && measures is { Whole: false } && crowd.Find(13) is { Hits: not null } lame && lame.Hits == partly && lame.Measures == measures &&
+            Read() == (reads.Item1, reads.Item2 + 4, reads.Item3), $"{reads} then {Read()}");
         ask = [];
         room.Guests[8] = new(8, 108, 21);
         Frames(1100, 8);
@@ -598,6 +610,43 @@ static class CrowdTests
             Check("crowd hits: and a file replaced later is still noticed at the next redraw", both == reads.Item2 + 2 && crowd.Find(12)!.Measures != measures && crowd.Find(12)!.Hits != null);
         }
         finally { File.Delete(mod); }
+
+        // A skeleton that isn't there whole for a frame, and a redraw while somebody else is being read.
+        foreach (bool asked in new[] { false, true })
+        {
+            nint one = asked ? 20 : 14, two = one + 1, newcomer2 = one + 2;
+            room.Guests[one] = new((uint)one, 100 + one, 70 + (ulong)one);
+            room.Guests[two] = new((uint)two, 100 + two, 70 + (ulong)one);
+            room.Guests[newcomer2] = new((uint)newcomer2, 100 + newcomer2, 90 + (ulong)one);
+            ask = asked ? [one, two, newcomer2] : [newcomer2];
+            Frames(2000, one, two);
+            measures = crowd.Find(one)!.Measures;
+            gate.Reset();
+            Frames(1200, one, two, newcomer2);
+            bool busy = crowd.Reading && !crowd.Finished;
+            crowd.Misfit(crowd.Find(one)!);
+            room.Guests[two] = room.Guests[two] with { Drawn = 300 + two };
+            Frames(1200, one, two, newcomer2);
+            busy &= crowd.Reading && !crowd.Finished;
+            gate.Set();
+            Frames(1100, one, two, newcomer2);
+            bool anew2 = crowd.Find(one)!.Measures is { } next && next != measures && !crowd.Find(one)!.Reading!.Stale;
+            ask = [one, two];
+            Frames(1100, one, two, newcomer2);
+            Check($"crowd hits: a redraw doesn't lose a reading that is due{(asked ? ", asked for all along" : "")}", busy && anew2 && crowd.Find(one)!.Hits != null && crowd.Find(one)!.Hits == crowd.Find(two)!.Hits, $"busy {busy}, read anew {anew2}, surface {crowd.Find(one)!.Hits != null}");
+        }
+        room.Guests[24] = new(24, 124, 120);
+        ask = [];
+        Frames(1100, 24);
+        for (int i = 0; i < 40; i++)
+        {
+            crowd.Misfit(crowd.Find(24)!);
+            Frames(32, 24);
+        }
+        reads = Read();
+        ask = [24];
+        Frames(1100, 24);
+        Check("crowd hits: bones given up on don't keep a surface away", crowd.Find(24)!.Hits != null && Read() == (reads.Item1, reads.Item2, reads.Item3 + 1), $"{reads} then {Read()}");
         Check("crowd hits: never of other clothes than the measures, in any frame", !apart);
     }
 }

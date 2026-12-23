@@ -41,7 +41,7 @@ var surface = HitSurface.From(body);                          // once an outfit,
 bool[] take = surface.Where(p => p.Area != BodyArea.Hand);    // once an outfit, what counts. The rest is passed through
 var hits = new PosedHits();                                   // one a person, used again
 
-hits.Set(surface, model);                                     // each frame, bones in model space, in body.Bones' order: only surface.Bones are read
+hits.Set(surface, model);                                     // each frame, bones in model space, in body.Bones' order: only surface.Bones are read. False: too few
 if (hits.Hit(from, to, .01f, take, out var hit)) {            // as often as needed
     var part = surface.Parts[hit.Part];                       // cover, area, side, the bone it follows most
     int count = surface.Holding(hit, bones);                  // the bones that carry the place, by share, to let a drop follow it
@@ -52,17 +52,23 @@ if (hits.Hit(from, to, .01f, take, out var hit)) {            // as often as nee
   there. In a crowd `LiveCrowd.WantHits` makes it, see [reader.md](reader.md#many-people).
 - **The first touch wins**, on a face, an edge or a corner of a triangle. `Along` is how far on the path. A ball that touches already gives
   the nearest place, `Along` 0.
-- **From inside** skin counts only within 2.5 cm of the path's start: a tip pressed onto the skin is a little way in. A flat piece of
-  cloth (`Sheet`) has no inside and is met from both sides; `Facing` is then the side the ball is on.
+- **From inside** skin counts only within 2.5 cm of the path's start: a tip pressed onto the skin is a little way in. Clothes
+  (`Cover.Cloth`) and anything flat (`Sheet`) are met from both sides, so a drop from below stays in the skirt; `Facing` is then the
+  side the ball is on.
 - **`Facing` is smooth**, and right on skin that is stretched more one way than another.
+- **What belongs to another surface is refused, never thrown on.** A new surface can come under the same `Measures`, with other `Parts`
+  and `Bones`: make `take` anew with it. `Hit` with a `take` of another length finds nothing, `Set` with fewer bones than the surface needs
+  returns false and nothing is hit until the next one, `Holding` gives 0 for a hit the surface can't have had. A `take` that is
+  as long by chance isn't noticed.
 - **Threads**: a `HitSurface` never changes, any thread may read it. A `PosedHits` belongs to one thread at a time.
 
-Measured with `hits` on 50 real characters in made-up poses against all of their triangles: 0.3 % of the hits missed, half of the places the same, 95 % within
-3 mm along the skin and within 0.5 mm of it. `Set` takes 10 to 30 microseconds and a path near the skin 7 to 26; 186 moving points and 24 people took 2 to 3.5 ms a frame,
+Measured with `hits` on 50 real characters in made-up poses against all of their triangles: 0.4 % of the hits missed, 0.1 % over 1 cm late, half of the places the same, 95 % within
+3 mm along the skin and within 0.6 mm of it. `Set` takes 10 to 30 microseconds and a path near the skin 7 to 26; 186 moving points and 24 people took 2 to 3.5 ms a frame,
 without garbage. A surface takes 0.3 MB for the game's own clothes and 0.6 to 2 for a mod's, a `PosedHits` 0.1 to 0.5, making one 10 ms and 30 to 170.
 
 ## Tests
 
 `dotnet run --project Ape.Tests/Ape.Tests.csproj -c Debug -- skintests` runs only these, `-- hittests` those of `HitSurface` and `PosedHits`.
-`-- hits <folder>` throws 2,000 balls at each real character (folders: see [reader.md](reader.md#tests)). It fails at 1 % missed, when the worst twentieth of the
+`-- hits <folder>` throws 2,000 balls at each real character (folders: see [reader.md](reader.md#tests)), at clothes from both sides, from wherever the ball has a clear way
+out. What it should hit is the first triangle in its way, whichever way that faces. It fails at 1 % missed, when the worst twentieth of the
 places is over 1 mm off the skin, and on garbage. Its times are printed, not judged.

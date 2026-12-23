@@ -4,14 +4,17 @@ namespace Ape;
 
 /// <summary>
 /// What a triangle of a HitSurface is. Bone: the one it follows most, an index into the body's bones, which tells a shaft from the
-/// labia, both Groin. Sheet: too flat to have an inside, so it is met from both sides.
+/// labia, both Groin. Sheet: too flat to have an inside, so it is met from both sides, as clothes always are.
 /// </summary>
-public readonly record struct HitPart(Cover Cover, BodyArea Area, BodySide Side, int Bone, bool Sheet);
+public readonly record struct HitPart(Cover Cover, BodyArea Area, BodySide Side, int Bone, bool Sheet) {
+    // The inner side of a skirt is out in the open too, though it goes all the way round.
+    internal bool TwoSided => Sheet || Cover == Cover.Cloth;
+}
 
 /// <summary>
 /// Where a moving ball first touches the skin. Along: 0 to 1, how far on its path. At and Facing are model space. Facing is smooth and
-/// points out of the body, on a Sheet to the side the ball is on. Part is an index into HitSurface.Parts, Bary the weights of the
-/// triangle's corners.
+/// points out of the body, on clothes and on a Sheet to the side the ball is on. Part is an index into HitSurface.Parts, Bary the
+/// weights of the triangle's corners.
 /// </summary>
 public readonly record struct SkinHit(float Along, Vector3 At, Vector3 Facing, int Part, int Triangle, Vector3 Bary);
 
@@ -70,12 +73,21 @@ public sealed class HitSurface {
         var source = new SurfaceSource();
         // By each mesh's own run: in a body made of scratch the arrays go on with somebody else's.
         var at = new int[body.Vertices];
+        Span<ushort> bones = stackalloc ushort[Slots];
+        Span<byte> weights = stackalloc byte[Slots];
         for (int m = 0; m < body.Meshes.Length; m++) {
             var mesh = body.Meshes[m];
             if (mesh.Cover is Cover.Hair or Cover.Lashes or Cover.Eyes || BodyShape.Shell(mesh)) continue;
-            for (int v = mesh.FirstVertex; v < mesh.FirstVertex + mesh.VertexCount; v++)
-                at[v] = Follows(v) ? source.AddVertex(body.Rest[v], body.SkinBones.AsSpan(v * Slots, Slots), body.SkinWeights.AsSpan(v * Slots, Slots),
-                    (byte)mesh.Cover, (byte)body.Areas[v], (byte)body.Sides[v], mesh.Cover == Cover.Skin, m, -1) : -1;
+            for (int v = mesh.FirstVertex; v < mesh.FirstVertex + mesh.VertexCount; v++) {
+                body.SkinBones.AsSpan(v * Slots, Slots).CopyTo(bones);
+                body.SkinWeights.AsSpan(v * Slots, Slots).CopyTo(weights);
+                // A model can name a bone in several slots of a vertex. From here on each is there once, with all it carries.
+                for (int k = 1; k < Slots; k++) {
+                    int same = bones[..k].IndexOf(bones[k]);
+                    if (same >= 0) (weights[same], weights[k]) = ((byte)(weights[same] + weights[k]), 0);
+                }
+                at[v] = Follows(v) ? source.AddVertex(body.Rest[v], bones, weights, (byte)mesh.Cover, (byte)body.Areas[v], (byte)body.Sides[v], mesh.Cover == Cover.Skin, m, -1) : -1;
+            }
             for (int c = mesh.FirstCorner; c < mesh.FirstCorner + mesh.CornerCount; c += 3) {
                 var (i, j, k) = (at[body.Corners[c]], at[body.Corners[c + 1]], at[body.Corners[c + 2]]);
                 if (i >= 0 && j >= 0 && k >= 0) source.AddTri(i, j, k);
@@ -134,7 +146,6 @@ public sealed class HitSurface {
                             ushort bone = place[mesh.Bones[k]];
                             holdBones.Add(bone);
                             holdWeights.Add(weight);
-                            // The reader names a bone once a vertex.
                             var (most, all) = share.GetValueOrDefault(bone);
                             share[bone] = (MathF.Max(most, weight / 255f), all + weight);
                         }
@@ -142,7 +153,7 @@ public sealed class HitSurface {
                     corners.Add(index);
                 }
                 int a = mesh.Tri[t * 3];
-                var part = new HitPart(body.Meshes[mesh.Model[a]].Cover, (BodyArea)mesh.Area[a], (BodySide)mesh.ArmSide[a], mesh.MainBone(a), mesh.Sheet[mesh.PieceOf(t)]);
+                var part = new HitPart(body.Meshes[mesh.Model[a]].Cover, (BodyArea)mesh.Area[a], (BodySide)mesh.ArmSide[a], mesh.MainBone(a), mesh.TriSheet[t]);
                 if (!parts.TryGetValue(part, out ushort number)) parts[part] = number = checked((ushort)parts.Count);
                 partOf.Add(number);
             }
@@ -167,9 +178,11 @@ public sealed class HitSurface {
 
     /// <summary>
     /// The bones that carry the place hit, indices into the body's bones, by their share, the largest first. All shares together are 1.
-    /// How many went into the span: 24 always fit, and of a shorter one the smallest are left out.
+    /// How many went into the span: 24 always fit, and of a shorter one the smallest are left out. None for a hit this surface can't
+    /// have had, as one kept from the surface before it.
     /// </summary>
     public int Holding(in SkinHit hit, Span<(int Bone, float Weight)> into) {
+        if ((uint)hit.Triangle >= PartOf.Length || PartOf[hit.Triangle] != hit.Part) return 0;
         Span<(int Bone, float Weight)> all = stackalloc (int, float)[3 * Slots];
         int count = 0, patch = PatchOf(hit.Triangle);
         for (int c = 0; c < 3; c++) {

@@ -48,17 +48,12 @@ static class HitBench
         return model;
     }
 
-    /// <summary>The first skin seen most ways faces away: the place lies in a body.</summary>
-    static bool Inside(PosedHits pose, Vector3 at, bool[] take)
+    /// <summary>In the open air: the ball has a clear way out, past everything from whichever side. What faces where isn't asked, as that is under test.</summary>
+    static bool Open(PosedHits pose, Vector3 at, float radius, bool[] take)
     {
-        int back = 0, seen = 0;
-        foreach (var way in new Vector3[] { new(1, .1f, 0), new(-1, .1f, 0), new(.1f, 1, 0), new(.1f, -1, 0), new(0, .1f, 1), new(0, .1f, -1) })
-            if (pose.Hit(at, at + way * 3, .0001f, take, out var hit, true, 10))
-            {
-                seen++;
-                if (Vector3.Dot(hit.Facing, way) > 0) back++;
-            }
-        return seen >= 5 && back * 2 > seen;
+        for (int i = 0; i < 27; i++)
+            if (i != 13 && !pose.Hit(at, at + Vector3.Normalize(new(i % 3 - 1, i / 3 % 3 - 1, i / 9 - 1)) * 3, radius, take, out _, true, float.PositiveInfinity)) return true;
+        return false;
     }
 
     static double Part(List<float> values, double at)
@@ -87,9 +82,9 @@ static class HitBench
     public static bool Table(string folder, string only)
     {
         var files = Directory.GetFiles(folder, "*.json").Order().Where(f => System.IO.Path.GetFileName(f).Contains(only)).ToArray();
-        Console.WriteLine($"{Poses * Paths} paths a body, of 1 to 12 cm through the open air at skin and clothes. off: from where all the triangles have it, skin: off all of them. mm, half / 95 % / 99 %");
+        Console.WriteLine($"{Poses * Paths} paths a body, of 1 to 12 cm through the open air at skin and clothes, these from both sides. missed: flown through, late: hit something over 1 cm further on. off: from where all the triangles have it, skin: off all of them. mm, half / 95 % / 99 %");
         List<float> place = [], skin = [];
-        int struck = 0, missed = 0, extra = 0, clear = 0;
+        int struck = 0, missed = 0, late = 0, extra = 0, clear = 0;
         bool sound = true;
         double memory = 0, making = 0, garbage = 0, largest = 0;
         var people = new List<(HitSurface Surface, Matrix4x4[] Pose, bool[] Take)>();
@@ -121,7 +116,7 @@ static class HitBench
             var (take, takeAll) = (thin.Where(Take), all.Where(Take));
             var (full, pose) = (new PosedHits(), new PosedHits());
             List<float> myPlace = [], mySkin = [];
-            int myStruck = 0, myMissed = 0, myExtra = 0;
+            int myStruck = 0, myMissed = 0, myLate = 0, myExtra = 0;
             var paths = new List<Path>();
             for (int q = 0; q < Poses; q++)
             {
@@ -138,11 +133,12 @@ static class HitBench
                     var normal = Vector3.Cross(b - a, c - a);
                     if (normal.LengthSquared() < 1e-14f) continue;
                     normal = Vector3.Normalize(normal);
+                    if (all.Parts[all.PartOf[t]].TwoSided && random.Next(2) == 0) normal = -normal;
                     float radius = random.Next(2) == 0 ? .0095f : .016f;
                     var from = a + normal * (radius + .002f + random.NextSingle() * .06f) + new Vector3(Any(), Any(), Any()) * .02f;
                     var way = Vector3.Normalize(-normal + new Vector3(Any(), Any(), Any()) * 1.2f) * (.01f + random.NextSingle() * .11f);
-                    if (full.Hit(from, from + way * .0001f, radius, takeAll, out _) || Inside(full, from, takeAll)) continue;
-                    var path = new Path(q, from, from + way, radius, full.Hit(from, from + way, radius, takeAll, out var truth), truth);
+                    if (full.Hit(from, from + way * .0001f, radius, takeAll, out _) || !Open(full, from, radius, takeAll)) continue;
+                    var path = new Path(q, from, from + way, radius, full.Hit(from, from + way, radius, takeAll, out var truth, true, float.PositiveInfinity), truth);
                     kept++;
                     paths.Add(path);
                     if (path.Hits) myStruck++;
@@ -152,12 +148,13 @@ static class HitBench
                         continue;
                     }
                     mySkin.Add(Off(all, full, hit.At, 1));
+                    if (path.Hits && (hit.Along - truth.Along) * way.Length() > .01f) myLate++;
                     if (path.Hits) myPlace.Add(Vector3.Distance(hit.At, truth.At));
                     else myExtra++;
                 }
             }
             double bytes = thin.Bytes / 1048576.0;
-            (struck, missed, extra, clear) = (struck + myStruck, missed + myMissed, extra + myExtra, clear + paths.Count - myStruck);
+            (struck, missed, late, extra, clear) = (struck + myStruck, missed + myMissed, late + myLate, extra + myExtra, clear + paths.Count - myStruck);
             (memory, largest, making, garbage) = (memory + bytes, Math.Max(largest, bytes), making + took, garbage + made / 1048576.0);
             place.AddRange(myPlace);
             skin.AddRange(mySkin);
@@ -178,7 +175,7 @@ static class HitBench
             if (made > 0) sound = false;
             people.Add((thin, poses[2], take));
             Console.WriteLine($"{name,-14} {all.PartOf.Length,6} triangles thinned to {thin.PartOf.Length,5} in {thin.Patches.Length,3} patches, {thin.Bones.Length,3} bones, {thin.Parts.Length,3} parts: {bytes:F2} MB, {pose.Bytes / 1024.0,3:F0} KB a person, made in {took,3:F0} ms | " +
-                $"{myStruck,4} hit, missed {myMissed,2}, extra {myExtra,2} | off {Part(myPlace, .5):F1} / {Part(myPlace, .95):F1} / {Part(myPlace, .99):F1}, skin {Part(mySkin, .5):F2} / {Part(mySkin, .95):F2} / {Part(mySkin, .99):F2} | " +
+                $"{myStruck,4} hit, missed {myMissed,2}, late {myLate,2}, extra {myExtra,2} | off {Part(myPlace, .5):F1} / {Part(myPlace, .95):F1} / {Part(myPlace, .99):F1}, skin {Part(mySkin, .5):F2} / {Part(mySkin, .95):F2} / {Part(mySkin, .99):F2} | " +
                 $"us: set {set:F0}, near {hits:F1}, away {away:F3}{(made > 0 ? $"  {made} B OF GARBAGE" : "")}");
         }
         if (people.Count == 0) { Console.WriteLine("hits: nobody"); return false; }
@@ -204,7 +201,7 @@ static class HitBench
             Console.WriteLine($"a frame of {count} people and 186 points in the air: {frame / 1000:F2} ms");
         }
         double share = 100.0 * missed / Math.Max(struck, 1), off = Part(skin, .95);
-        Console.WriteLine($"all {people.Count}: {struck} hits, missed {share:F2} %, extra {100.0 * extra / Math.Max(clear, 1):F2} % of {clear}; off {Part(place, .5):F1} / {Part(place, .95):F1} / {Part(place, .99):F1} mm, skin {Part(skin, .5):F2} / {off:F2} / {Part(skin, .99):F2} mm; " +
+        Console.WriteLine($"all {people.Count}: {struck} hits, missed {share:F2} %, late {100.0 * late / Math.Max(struck, 1):F2} %, extra {100.0 * extra / Math.Max(clear, 1):F2} % of {clear}; off {Part(place, .5):F1} / {Part(place, .95):F1} / {Part(place, .99):F1} mm, skin {Part(skin, .5):F2} / {off:F2} / {Part(skin, .99):F2} mm; " +
             $"{memory / people.Count:F2} MB an outfit, {largest:F2} the largest, made in {making / people.Count:F0} ms with {garbage / people.Count:F0} MB of garbage");
         sound &= struck > 0 && share < 1 && off <= 1;
         Console.WriteLine(sound ? "hits: all sound" : "hits: FAILED");

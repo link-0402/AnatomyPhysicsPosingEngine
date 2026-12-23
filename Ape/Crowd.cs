@@ -13,6 +13,7 @@ struct Retry() {
     public static Retry First => new() { at = 0, left = 4 };
 
     public readonly bool Waits => at != long.MaxValue;
+    public readonly bool Over => left <= 0;
     public readonly bool Due(long now) => now >= at && left > 0;
     public void Failed(long now) => at = Math.Min(at, now + AgainMs);
     public void Later(long now) => at = now + AgainMs;
@@ -91,7 +92,12 @@ sealed class Reading {
     /// </summary>
     public void Doubt() {
         Doubted = Files.Length > 0;
-        if (Sure) Retry = new();
+        if (Sure) {
+            // One that waits for its turn, as somebody else is being read, isn't dropped: nothing else would end Stale.
+            bool due = Stale && Retry.Waits;
+            Retry = new();
+            if (due) Retry.Now();
+        }
         if (Hits == null) HitsRetry = Retry.First;
     }
 }
@@ -163,8 +169,9 @@ sealed class Crowd<TPerson>(ICrowdGame game, Func<CharacterInput, BodyMeasures> 
 
     /// <summary>The bones that were read aren't the ones it has, under the same file names: a skeleton mod was updated.</summary>
     public void Misfit(TPerson person) {
-        // After a redraw a skeleton can still be missing: only what was looked at since counts.
-        if (!person.Redrawn && person.Reading is { } reading && reading.Measures == person.Measures && !reading.Retry.Waits) {
+        // After a redraw a skeleton can still be missing: only what was looked at since counts. Given up, it isn't Stale either, as
+        // no reading would come to end that.
+        if (!person.Redrawn && person.Reading is { } reading && reading.Measures == person.Measures && reading.Retry is { Waits: false, Over: false }) {
             reading.Stale = true;
             reading.Retry.Now();
         }
@@ -293,10 +300,11 @@ sealed class Crowd<TPerson>(ICrowdGame game, Func<CharacterInput, BodyMeasures> 
             (kept.Measures, kept.Stale) = (result.Measures, false);
             // The old one's surface goes with the old one.
             (kept.Hits, kept.HitsFailure, kept.HitsRetry) = (null, null, Retry.First);
-            if (result.Job.What == Make.Both) {
-                kept.HitsRetry.Started();
-                KeepHits(kept, result, now);
-            }
+        }
+        // Also when the old measures stay: it was a try for the surface as well, and may be the first to have one.
+        if (result.Job.What == Make.Both && kept.Measures != null) {
+            kept.HitsRetry.Started();
+            KeepHits(kept, result, now);
         }
         (kept.Failure, kept.Sure, kept.Files, kept.Stamp) = (result.Failure, whole, result.Job.Files, result.Stamp);
         if (!whole) kept.Retry.Failed(now);
