@@ -67,8 +67,8 @@ public sealed record BodyOpening(BodySpot Spot, BodySpot[] Left, BodySpot[] Righ
 public sealed record BodyLips(BodySpot Upper, BodySpot Lower, BodySpot LeftCorner, BodySpot RightCorner, BodySpot Middle, BodySpot? Back);
 
 /// <summary>
-/// The openings, shaft, tail, ears and lips, measured on the body's triangles at rest. The bones alone say nothing: skeletons
-/// have them for parts the body lacks. Nothing here is ever measured on Lalafell or children.
+/// The openings, shaft, testicles, tail, ears, lips and tongue, measured on the body's triangles at rest. The bones alone say
+/// nothing: skeletons have them for parts the body lacks. Nothing here is ever measured on Lalafell or children.
 /// </summary>
 public sealed class BodyParts {
     /// <summary>Directions round a cut's middle, and how many may be empty for it to be closed.</summary>
@@ -77,33 +77,48 @@ public sealed class BodyParts {
     const float Widest = .02f;
     /// <summary>Cuts a bone, and along a part with a single one.</summary>
     const int Steps = 4, Lone = 6;
+    /// <summary>
+    /// How far off a testicle's ball its skin can lie, by its radius, and how much of the whole ball has to have skin: a flat
+    /// patch fits a ball as well, but lies that near to a fifth of it at most. Measured ones have 46 to 59 %.
+    /// </summary>
+    const float Loose = .2f, Bare = .3f;
+    /// <summary>How far the clit can be off the opening's middle, and how far its skin goes round it: measured ones are 31 and 35 mm off and reach 8 to 9 mm.</summary>
+    const float Apart = .06f, Small = .015f;
 
     readonly BodyTube?[] ears = new BodyTube?[2];
+    readonly BodyBall?[] testicles = new BodyBall?[2];
 
     public BodyOpening? Front { get; }
     public BodyOpening? Rear { get; }
+    /// <summary>The middle of the skin its bone carries the most of. Only beside a measured front opening.</summary>
+    public BodySpot? Clit { get; }
     /// <summary>On the bones that carry most of the drawn shaft.</summary>
     public BodyTube? Shaft { get; }
     /// <summary>Those bones are the soft ones (iv_funyachin_phy_*).</summary>
     public bool ShaftSoft { get; }
+    /// <summary>Round and bare, as the skin of its own bones lies.</summary>
+    public BodyBall? Testicle(bool left) => testicles[left ? 1 : 0];
     public BodyTube? Tail { get; }
     public BodyTube? Ear(bool left) => ears[left ? 1 : 0];
     public BodyLips? Lips { get; }
+    /// <summary>From where it leaves the bottom of the mouth to its tip. It is flat: the radius is the mean one.</summary>
+    public BodyTube? Tongue { get; }
     /// <summary>What couldn't be measured and why, for a person to read.</summary>
     public string[] Missing { get; }
 
     /// <summary>All there are.</summary>
     internal IEnumerable<BodySpot> Spots() {
         var openings = new[] { Front, Rear }.OfType<BodyOpening>().SelectMany(o => o.Left.Concat(o.Right).Append(o.Spot).Concat(o.Inner is { } inner ? [inner] : []));
-        var tubes = ears.Append(Shaft).Append(Tail).OfType<BodyTube>().SelectMany(t => t.Rings.Select(r => r.Middle).Append(t.Tip));
-        return openings.Concat(tubes).Concat(Lips is { } l ? new[] { l.Upper, l.Lower, l.LeftCorner, l.RightCorner, l.Middle, l.Back }.OfType<BodySpot>() : []);
+        var tubes = ears.Append(Shaft).Append(Tail).Append(Tongue).OfType<BodyTube>().SelectMany(t => t.Rings.Select(r => r.Middle).Append(t.Tip));
+        return openings.Concat(tubes).Concat(Lips is { } l ? new[] { l.Upper, l.Lower, l.LeftCorner, l.RightCorner, l.Middle, l.Back }.OfType<BodySpot>() : [])
+            .Concat(testicles.OfType<BodyBall>().SelectMany(b => new[] { b.Middle, b.Front })).Concat(Clit is { } clit ? [clit] : []);
     }
 
     internal static BodyParts Measure(CharacterBody body, Scratch scratch) => new(body, scratch);
 
     BodyParts(CharacterBody body, Scratch scratch) {
         if (body.Race / 100 is 11 or 12 || body.Race % 100 == 4) {
-            Missing = ["Openings, shaft, tail, ears and lips: never measured on Lalafell or children."];
+            Missing = ["Openings, shaft, testicles, tail, ears, lips and tongue: never measured on Lalafell or children."];
             return;
         }
         var missing = new List<string>();
@@ -117,10 +132,17 @@ public sealed class BodyParts {
 
         Front = Opening("Front opening", "iv_omanko", "iv_inshin");
         Rear = Opening("Rear opening", "iv_koumon", "iv_koumon");
+        Clit = Button();
 
         (Shaft, int chain) = Tube("Shaft", [Row("iv_ochinko_", "abcdef"), Row("iv_funyachin_phy_", "abcd")],
             mesh => mesh.Cover is Cover.Skin or Cover.Cloth or Cover.Fur && !Shell(mesh));
         ShaftSoft = chain == 1;
+        using (scratch.Open()) {
+            bool[] lefts = Balls("_l"), rights = Balls("_r");
+            var bare = Bared([.. lefts.Zip(rights, (l, r) => l || r)]) with { Step = .005f };
+            testicles[1] = Round("Left testicle", bare, lefts, rights, true);
+            testicles[0] = Round("Right testicle", bare, rights, lefts, false);
+        }
         (Tail, _) = Tube("Tail", [Row("n_sippo_", "abcde"), Row("j_sippo_", "abcde")], mesh => Kind(mesh) == 't');
         foreach (bool left in new[] { true, false }) {
             string end = left ? "_l" : "_r";
@@ -132,6 +154,12 @@ public sealed class BodyParts {
         bool[] upper = Lip("j_f_u"), lower = Lip("j_f_d");
         if (!upper.Contains(true) || !lower.Contains(true)) missing.Add("Lips: the skeleton lacks their bones.");
         else if ((Lips = Mouth(body, scratch, upper, lower)) == null) missing.Add("Lips: no skin of the face goes with their bones.");
+        (Tongue, _) = Tube("Tongue", [["j_f_bero_01", "j_f_bero_02", "j_f_bero_03"]], mesh => Kind(mesh) == 'f' && mesh.Cover is Cover.Skin or Cover.Mouth && !Shell(mesh));
+        // The bottom of the mouth, on a face whose tongue has no skin of its own.
+        if (Tongue is { } tongue && tongue.Radius * 2 > tongue.Length) {
+            missing.Add("Tongue: its bones carry something wider than long.");
+            Tongue = null;
+        }
         Missing = [.. missing];
 
         static string[] Row(string name, string letters, string end = "") => [.. letters.Select(letter => name + letter + end)];
@@ -163,6 +191,55 @@ public sealed class BodyParts {
             if (tube != null) return (tube, row);
             missing.Add($"{name}: {(!known ? "the skeleton lacks its bones" : row < 0 ? "no skin goes with its bones" : "the skin doesn't go round its bones")}.");
             return (null, -1);
+        }
+
+        bool[] Balls(string end) => Array.ConvertAll(body.Bones, b => (b.Name.Contains("kougan") || b.Name.Contains("kintama")) && b.Name.EndsWith(end, StringComparison.Ordinal));
+
+        BodyBall? Round(string name, Source source, bool[] own, bool[] other, bool left) {
+            using var some = scratch.Open();
+            int root = Enumerable.Range(0, own.Length).FirstOrDefault(b => own[b] && source.Sound[b], -1);
+            if (root < 0) {
+                missing.Add($"{name}: the skeleton lacks its bones.");
+                return null;
+            }
+            var points = Points(source, own, .15f, other);
+            if (points.Count == 0 || Ball(source, points, Place(body, root), float.PositiveInfinity, BodyArea.Groin, left) is not { } ball) {
+                missing.Add($"{name}: no skin goes with its bones.");
+                return null;
+            }
+            float on = 0;
+            foreach (ref readonly var p in CollectionsMarshal.AsSpan(points))
+                if (MathF.Abs(Vector3.Distance(p.At, ball.Middle.Rest) - ball.Radius) <= ball.Radius * Loose) on += p.Size;
+            if (on >= Bare * 4 * MathF.PI * ball.Radius * ball.Radius) return ball;
+            missing.Add($"{name}: the skin on its bones isn't round.");
+            return null;
+        }
+
+        // The skin of the meshes that go with any of these bones.
+        Source Bared(bool[] own) => Read(body, scratch, mesh => mesh.Cover == Cover.Skin && !Shell(mesh) && follows[mesh].Zip(own).Any(b => b.First && b.Second));
+
+        BodySpot? Button() {
+            if (Front == null) {
+                missing.Add("Clit: no opening was measured beside it.");
+                return null;
+            }
+            using var some = scratch.Open();
+            var own = Array.ConvertAll(body.Bones, b => b.Name.StartsWith("iv_kuritto", StringComparison.Ordinal) || b.Name.StartsWith("nf_clit", StringComparison.Ordinal));
+            var points = Points(Bared(own) with { Step = .001f }, own, .15f);
+            float peak = points.Count > 0 ? Share(scratch, points.Select(p => (p.Share, p.Size)), .98f) : 0;
+            points.RemoveAll(p => p.Share < peak * .75f);
+            if (points.Count == 0) {
+                missing.Add("Clit: no skin goes with its bone.");
+                return null;
+            }
+            var (middle, way) = (Middle(points), Vector3.Zero);
+            foreach (var p in points) way += p.Facing * p.Size;
+            if (Vector3.Distance(middle, Front.Spot.Rest) <= Apart && middle.Z > Front.Spot.Rest.Z && Share(scratch, points.Select(p => (Vector3.Distance(p.At, middle), p.Size)), .95f) <= Small) {
+                var nearest = points.Where(p => Vector3.Dot(p.Facing, way) > 0).DefaultIfEmpty(points[0]).MinBy(p => Vector3.DistanceSquared(p.At, middle));
+                return BodySpot.On(body, nearest.Face.Triangle, nearest.Bary);
+            }
+            missing.Add("Clit: the skin on its bone isn't a small place in front of the opening.");
+            return null;
         }
 
         // The skin its bone carries at least three quarters as much of as where it carries the most.

@@ -70,7 +70,7 @@ public sealed class CharacterBody {
     readonly Lock measuring = new();
     BodyShape? shape;
 
-    /// <summary>Limbs, torso, breasts and butt as the skin has them, or what is worn. Measured once, some tenths of a second at most.</summary>
+    /// <summary>Limbs, torso, neck, breasts and butt as the skin has them, or what is worn. Measured once, some tenths of a second at most.</summary>
     public BodyShape Shape() {
         lock (measuring) return shape ??= BodyShape.Measure(this, new());
     }
@@ -78,7 +78,7 @@ public sealed class CharacterBody {
     readonly Lock measuringParts = new();
     BodyParts? parts;
 
-    /// <summary>Openings, shaft, tail, ears and lips. Measured once, some tenths of a second at most.</summary>
+    /// <summary>Openings, shaft, testicles, tail, ears, lips and tongue. Measured once, some tenths of a second at most.</summary>
     public BodyParts Parts() {
         lock (measuringParts) return parts ??= BodyParts.Measure(this, new());
     }

@@ -86,7 +86,7 @@ if (crowd.Pose(address) is { Measures: { } body } person) {
   the reading thread then looks at the files' size and time, and reads again only if one differs. Without a redraw it isn't.
 - **On the game's thread** each `Update` looks at or copies one person. So everybody is looked at about once a second, and a
   redraw first. Somebody not named for two seconds is forgotten.
-- **`Pose` reads only the bones needed**, about 50 of 270. `BodyMeasures.NeededBy(spots)` says which some spots need: hand that
+- **`Pose` reads only the bones needed**, about 60 of 270. `BodyMeasures.NeededBy(spots)` says which some spots need: hand that
   array over, kept, to read fewer. All others in `Pose.Bones` hold anything, also ones a caller looks up by name.
 - **`Times`** has the milliseconds of the last frame, with Penumbra's answers apart.
 - **A surface to hit** ([surface.md](surface.md#something-flying-against-a-body)) is made only for whom it is asked, with `WantHits(address)` each frame after
@@ -186,6 +186,8 @@ var (side, facing) = shape.Waist!.Left.At(model);
 - A **cut** has four spots, straight out from its middle. At the hips `Back` lies between the cheeks and at the chest `Front`
   between the breasts, but `Width` and `Depth` are the whole cut's.
 - **Shoulder**: the skin straight over the joint.
+- **Neck**: one cut, a fifth of the way from the neck's bone to the head's. Only skin counts: over a collar it is taken higher,
+  up to a third of the way. Under a higher one it is null.
 - **Breast** and **butt**: the ball that lies closest to the skin that is mostly the part's own (least squares, by area; what
   both sides' bones carry about alike, such as a neck cloth in front of both breasts, is neither's), and
   the front of the part. A breast's front is the middle of the outer 3 %, or the skin of the nipple's own bone. A cheek is
@@ -193,13 +195,17 @@ var (side, facing) = shape.Waist!.Left.At(model);
   most, and its front is straight behind its middle. The ball's middle lies inside and can't be found again on another body
   with `Rebind`: measure that one. Its size grows with the bones that carry it. A body without butt bones, as all vanilla
   ones, has its cheeks found by their place: the back of the hips and the top of the thighs, each side.
+- **Nipple**: where bare skin stands out the most over the ring of skin 8 to 14 mm round it. It has to be 3 mm at least and 1.3
+  times the next best place's; real ones are 3.5 to 6.7 mm. It is looked for within 35 mm of the breast's front, and without a breast on that side of
+  the chest. Null on most of the game's own chests, which are smooth, where the skin ends beside it, and under cloth, even if the
+  whole skin is there below it. A piercing doesn't count as cloth over it. `Breast.Front` stays what it was, up to 11 mm away.
 
 `On` says what a measure rests on. Skin counts where it goes all the way round, whatever is worn over it. Where it doesn't,
 `Cloth`: the innermost piece of cloth that goes round, with the skin beside it, so a belt, a cuff or a long top doesn't count
 as long as it is a piece of its own. A wide sleeve with no skin under it measures as wide as it is. Skirts, tails, hair, fur,
 nails, accessories and what follows a bone the reader doesn't know are never counted.
 
-`Missing` says what couldn't be measured and why. Breasts and butt are never measured on Lalafell and children (xx04). The
+`Missing` says what couldn't be measured and why. Neck, breasts, nipples and butt are never measured on Lalafell and children (xx04). The
 game's men have no skin that goes with the breast bones, so they have no breasts here.
 
 Checked on 48 bodies against exact cuts and fits made another way: every spot on the skin within 3 mm, breasts within 1 to 3 mm
@@ -209,7 +215,7 @@ butts 15 to 20 mm smaller that stand out behind the cheek: the best place lies o
 
 ## Parts
 
-`body.Parts()` measures the openings, shaft, tail, ears and lips, once at rest as `Shape` does: a background thread the first
+`body.Parts()` measures the openings, shaft, testicles, tail, ears, lips and tongue, once at rest as `Shape` does: a background thread the first
 time (10 to 150 ms), and afterwards about 0.01 ms a frame for all of it, without garbage. The skeleton says nothing about
 what a body has: every IVCS skeleton has shaft bones and some races without a tail have tail bones. Only skin that goes with
 the bones counts. What isn't there is null, and `Missing` says why. Nothing here is ever measured on Lalafell and children
@@ -221,7 +227,7 @@ var (at, radius) = parts.Tail!.Rings[3].At(model);            // each frame, bon
 float half = parts.Front!.HalfWidth(model, at, way);          // how far its sides stand off that line now
 ```
 
-- A **tube** (`Shaft`, `Tail`, `Ear`) is a part along a row of bones. It is cut square to the bones' line four times a bone,
+- A **tube** (`Shaft`, `Tail`, `Ear`, `Tongue`) is a part along a row of bones. It is cut square to the bones' line four times a bone,
   and past the last bone to where the skin ends; an ear on one bone six times. A ring has the middle of its cut and the mean
   distance from there, both by length, so few or uneven corners don't matter. Fur that stands out in cards counts by its
   length too: a Miqo'te's tail reads 21 mm, between its body (about 19) and the ends of the cards (about 36). Where the skin isn't closed
@@ -232,6 +238,10 @@ float half = parts.Front!.HalfWidth(model, at, way);          // how far its sid
   round further out than the skin all along, and a piercing goes round nothing. `On` is `Cloth` when there is an end piece.
 - The **tail** has to be a tail model's. **Ears** are found wherever they lie: a Miqo'te's in the hair's model with a small
   part in the face, a Viera's in one of their own, an Elezen's in the face. Other races have none of their own bones.
+- The **tongue** is the face's, from where it leaves the bottom of the mouth to its tip: 42 to 80 mm long. It is flat, so its radius
+  (8 to 16 mm) is more than half its thickness. Null when it is wider than long.
+- A **testicle** is a ball like a breast, on the skin its own bones carry. That skin has to lie on the ball and go round at least 30 % of
+  it: other bodies hang a flat patch on these bones, or trousers. Not measured in clothes.
 - An **opening** is no hole in the mesh. Weights say roughly where it is: the middle of the skin its bone carries at least three
   quarters as much of as at its peak, by area. That can lie a centimetre beside it, so the body is cut down its middle there, and a
   disc of 20 mm radius rolled along the outside of the cut. Where it doesn't get in, at least 3 mm deep, the skin goes in:
@@ -243,6 +253,8 @@ float half = parts.Front!.HalfWidth(model, at, way);          // how far its sid
   others. `HalfWidth` takes of each side the distance a fifth of the spots are nearer than, within 3 cm along the line and
   7 cm off it, and the mean of both. NaN: under four spots on a side. Sides
   more than 4 cm apart at rest are a wide patch some body hangs on those bones, and no opening.
+- The **clit** is the middle of the skin its bone carries at least three quarters as much of as at its peak. Only beside a measured front
+  opening, in front of it, at most 6 cm away and 15 mm in reach: elsewhere a coat or half the groin hangs on that bone.
 - **Lips** are looked for on what is seen first from the front: the face runs on into the mouth, and its teeth are often skin by
   their name. `Upper` and `Lower` are the middle of the skin each lip's bones carry at least half of, in the middle third of
   the mouth. The corners are where both lips' bones hold the skin alike. `Middle` is at the height where the lips meet, as far
@@ -263,7 +275,7 @@ numbers are off, not the reading. The game has models of their own for these rac
 `shapetests` measures made-up bodies of known build, `shape <folder>` the real ones: one line a body with the sizes. It fails
 when a limb, a woman's breast or a cheek is missing, the torso has a hole, the waist isn't narrower than the hips (Lalafell
 aside), a cheek's front lies near the body's middle, left and right differ by over 3 mm on the game's own bodies, or a spot is
-off the mesh or faces in. A second folder has 11 more: body mods of other sizes, men, a coat, a skirt.
+off the mesh or faces in. A grown body needs a neck, and nipples have to be there on the bare chests and nowhere else. A second folder has 11 more: body mods of other sizes, men, a coat, a skirt.
 A third has one body in six of the game's tops.
 
 `crowdtests` measures made-up bodies the light way and runs `LiveCrowd`'s rules on a made-up game, those for surfaces included. `crowd <folder>...` compares both
@@ -272,5 +284,5 @@ two versions of the library.
 
 `partstests` and `parts <folder>` do the same for the parts. It fails when one of the game's own bodies lacks the tail or ears
 its race has or has one it hasn't, a woman has a shaft, a face no lips, left and right ears differ by over 2 mm on the game's own
-bodies, a spot is off the mesh or faces in, the lips aren't in order from top to bottom, the corners not left and right of them, or the back of the mouth not
+bodies, a face with a tongue's bones has no tongue, testicles or a clit are missing on the bodies that have them or found on others, a spot is off the mesh or faces in, the lips aren't in order from top to bottom, the corners not left and right of them, or the back of the mouth not
 straight in from them.

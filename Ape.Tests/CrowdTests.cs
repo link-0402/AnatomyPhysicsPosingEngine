@@ -71,8 +71,8 @@ static class CrowdTests
         var (shape, parts) = (measures.Shape, measures.Parts);
         bool same = shape.Spots().Concat(parts.Spots()).All(s => s.At(a) == s.At(b));
         foreach (bool left in new[] { true, false })
-            foreach (var ball in new[] { shape.Breast(left), shape.Butt(left) }.OfType<BodyBall>()) same &= ball.At(a) == ball.At(b);
-        foreach (var ring in new[] { parts.Shaft, parts.Tail, parts.Ear(true), parts.Ear(false) }.OfType<BodyTube>().SelectMany(t => t.Rings)) same &= ring.At(a) == ring.At(b);
+            foreach (var ball in new[] { shape.Breast(left), shape.Butt(left), parts.Testicle(left) }.OfType<BodyBall>()) same &= ball.At(a) == ball.At(b);
+        foreach (var ring in new[] { parts.Shaft, parts.Tail, parts.Ear(true), parts.Ear(false), parts.Tongue }.OfType<BodyTube>().SelectMany(t => t.Rings)) same &= ring.At(a) == ring.At(b);
         foreach (var opening in new[] { parts.Front, parts.Rear }.OfType<BodyOpening>())
             same &= opening.HalfWidth(a, opening.Spot.At(a).At, Vector3.UnitY).Equals(opening.HalfWidth(b, opening.Spot.At(b).At, Vector3.UnitY));
         return same;

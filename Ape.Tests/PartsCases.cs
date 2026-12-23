@@ -2,7 +2,7 @@ using Ape;
 using System.Diagnostics;
 using System.Numerics;
 
-// "parts <folder> [name]": the measured openings, shaft, tail, ears and lips of real characters, and whether they lie on their mesh.
+// "parts <folder> [name]": the measured openings, shaft, testicles, tail, ears, lips and tongue of real characters, and whether they lie on their mesh.
 static class PartsCases
 {
     public static bool Table(string folder, string only)
@@ -22,6 +22,7 @@ static class PartsCases
     static string P(Vector3 v) => $"{v.X * 1000:F0},{v.Y * 1000:F0},{v.Z * 1000:F0}";
     static string Yz(BodySpot spot) => $"{spot.Rest.Y * 1000:F0},{spot.Rest.Z * 1000:F0}";
     static string Of(BodyTube? tube) => tube == null ? "-" : $"{tube.Rings.Length} {tube.Length * 1000:F0} r{tube.Radius * 1000:F1} ({string.Join(" ", tube.Rings.Select(r => $"{r.Radius * 1000:F0}"))}) from {tube.Rings[0].Along:F2} tip {P(tube.Tip.Rest)}{(tube.On == Ground.Cloth ? "c" : "")}";
+    static string Of(BodyBall? ball) => ball == null ? "-" : $"r{ball.Radius * 1000:F1} {P(ball.Middle.Rest)}";
     static string Of(BodyOpening? hole, Matrix4x4[] pose) => hole == null ? "-" : $"{P(hole.Spot.Rest)} w{hole.HalfWidth(pose, hole.Spot.Rest, -hole.Spot.RestFacing) * 1000:F1} {hole.Left.Length}+{hole.Right.Length}";
 
     static (bool, string) One(string folder, string file)
@@ -50,6 +51,14 @@ static class PartsCases
         if (vanilla && ears.Any(e => race is 5 or 6 or 7 or 8 or 17 or 18 != (e != null))) wrong.Add("EARS");
         if (woman && parts.Shaft != null) wrong.Add("SHAFT");
         if (!never && parts.Lips == null) wrong.Add("LIPS");
+        BodyBall? one = parts.Testicle(true), two = parts.Testicle(false);
+        if (never && new object?[] { parts.Tongue, parts.Clit, one, two }.Any(p => p != null)) wrong.Add("MEASURED");
+        if (!never && body.BoneNamed("j_f_bero_01") >= 0 != (parts.Tongue != null)) wrong.Add("TONGUE");
+        // How large they are on the bodies that have them, and which show a clit.
+        float? large = name switch { "tbse_x" => .027f, "hrbody_chubby" => .059f, _ => null };
+        if (new[] { one, two }.Any(b => (b != null) != (large != null) || b != null && MathF.Abs(b.Radius - large!.Value) > .002f) || one != null && two != null && !(one.Middle.Rest.X > two.Middle.Rest.X)) wrong.Add("TESTICLES");
+        if (name is "worn" or "long_skirt" != (parts.Clit != null)) wrong.Add("CLIT");
+        else if (parts.Clit is { } clit && !(clit.Rest.Z > parts.Front!.Spot.Rest.Z + .02f && MathF.Abs(clit.Rest.X) < .003f)) wrong.Add("CLIT ELSEWHERE");
 
         // What the left ear has against the right one, seen in a mirror.
         static Vector3 Mirror(Vector3 p) => p with { X = -p.X };
@@ -72,7 +81,9 @@ static class PartsCases
             // The sides are folded skin and face all ways.
             spots.AddRange(hole.Left.Concat(hole.Right).Select(s => (what + "'s side", s, s.RestFacing)));
         }
-        foreach (var (what, tube) in new[] { ("shaft", parts.Shaft), ("tail", parts.Tail), ("left ear", ears[0]), ("right ear", ears[1]) })
+        if (parts.Clit != null) spots.Add(("clit", parts.Clit, -Vector3.UnitY));
+        foreach (var ball in new[] { one, two }.OfType<BodyBall>()) spots.Add(("testicle", ball.Front, ball.Front.Rest - ball.Middle.Rest));
+        foreach (var (what, tube) in new[] { ("shaft", parts.Shaft), ("tail", parts.Tail), ("left ear", ears[0]), ("right ear", ears[1]), ("tongue", parts.Tongue) })
         {
             if (tube == null) continue;
             spots.Add((what + "'s tip", tube.Tip, tube.Rings[^1].Middle.RestFacing));
@@ -86,6 +97,8 @@ static class PartsCases
             // Straight in from the lips: 52 to 100 mm on the game's own.
             var deep = lips.Back is { } back ? lips.Middle.Rest - back.Rest : default;
             if (deep.Z is < .04f or > .12f || MathF.Abs(deep.X) > .005f || MathF.Abs(deep.Y) > .03f) wrong.Add($"MOUTH'S BACK {P(deep)}");
+            // The tongue ends inside the mouth, 10 to 25 mm behind the lips.
+            if (parts.Tongue is { } tongue && !(tongue.Tip.Rest.Z < lips.Middle.Rest.Z && tongue.Tip.Rest.Z > lips.Middle.Rest.Z - .03f && MathF.Abs(tongue.Tip.Rest.X) < .003f)) wrong.Add($"TONGUE'S TIP {P(tongue.Tip.Rest)}");
             if (!(lips.LeftCorner.Rest.X > MathF.Max(lips.Upper.Rest.X, lips.Lower.Rest.X) + .005f && lips.RightCorner.Rest.X < MathF.Min(lips.Upper.Rest.X, lips.Lower.Rest.X) - .005f)) wrong.Add("CORNERS");
         }
         // An opening's mouth lies between the skin before and behind it.
@@ -94,7 +107,7 @@ static class PartsCases
         wrong.AddRange(spots.Where(s => Vector3.Dot(s.Spot.RestFacing, s.Out) <= 0).Select(s => $"{s.Name} at {P(s.Spot.Rest)} FACES IN"));
 
         string mouth = parts.Lips is { } m ? $"{Yz(m.Upper)} {Yz(m.Middle)} {Yz(m.Lower)} {P(m.LeftCorner.Rest)} {P(m.RightCorner.Rest)} back {(m.Back is { } b ? Yz(b) : "-")}" : "-";
-        string text = $"{name,-14} front {Of(parts.Front, pose)} rear {Of(parts.Rear, pose)} shaft {(parts.ShaftSoft ? "soft " : "")}{Of(parts.Shaft)} tail {Of(parts.Tail)} ear {Of(ears[0])} differ {apart:F1} lips {mouth}  {took:F0} ms, {follow:F0} us  {string.Join(" ", wrong)}" +
+        string text = $"{name,-14} front {Of(parts.Front, pose)} rear {Of(parts.Rear, pose)} shaft {(parts.ShaftSoft ? "soft " : "")}{Of(parts.Shaft)} testicles {Of(one)} {Of(two)} clit {(parts.Clit is { } c ? P(c.Rest) : "-")} tail {Of(parts.Tail)} ear {Of(ears[0])} differ {apart:F1} lips {mouth} tongue {Of(parts.Tongue)}  {took:F0} ms, {follow:F0} us  {string.Join(" ", wrong)}" +
             string.Concat(parts.Missing.Select(x => "\n    " + x));
         return (wrong.Count == 0, text);
     }

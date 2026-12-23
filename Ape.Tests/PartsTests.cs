@@ -13,6 +13,9 @@ static class PartsTests
 
     // Bones by their place in the body, metres. The hard shaft runs forward, the soft one down, the tail back and down.
     static readonly Vector3 TailRoot = new(0, 1, -.1f), TailWay = Vector3.Normalize(new(0, -.5f, -.87f)), Hole = new(0, .85f, 0), Mouth = new(0, 1.42f, .1f), Tongue = Mouth + new Vector3(0, -.004f, -.06f);
+    static readonly Vector3 Bud = Hole + new Vector3(0, 0, .033f);
+    static Vector3 TongueAt(float i) => Tongue + new Vector3(0, 0, .015f * i);
+    static Vector3 BallAt(bool left) => new(left ? .02f : -.02f, .84f, .08f);
     static Vector3 HardAt(int i) => new(0, .9f, .1f + i * .03f);
     static Vector3 SoftAt(int i) => new(0, .88f - i * .025f, .1f);
     static Vector3 TailAt(int i) => TailRoot + TailWay * i * .15f;
@@ -23,7 +26,7 @@ static class PartsTests
 
     static SkeletonInput Bones(Func<string, bool>? has = null, BoneTransform? root = null, Func<int, Vector3>? tail = null)
     {
-        var all = new List<(string Name, Vector3 At)> { ("n_root", default), ("j_kosi", new(0, 1, 0)), ("j_kao", new(0, 1.45f, 0)), ("j_f_bero_01", Tongue), ("iv_omanko", Hole + new Vector3(0, .03f, 0)), ("iv_koumon", Hole + new Vector3(0, .03f, -.05f)) };
+        var all = new List<(string Name, Vector3 At)> { ("n_root", default), ("j_kosi", new(0, 1, 0)), ("j_kao", new(0, 1.45f, 0)), ("j_f_bero_01", Tongue), ("j_f_bero_02", TongueAt(1)), ("j_f_bero_03", TongueAt(2)), ("iv_omanko", Hole + new Vector3(0, .03f, 0)), ("iv_koumon", Hole + new Vector3(0, .03f, -.05f)), ("iv_kuritto", Bud + new Vector3(0, .03f, 0)) };
         for (int i = 0; i < 6; i++) all.Add((Hard[i], HardAt(i)));
         for (int i = 0; i < 4; i++) all.Add((Soft[i], SoftAt(i)));
         for (int i = 0; i < 5; i++) all.Add((Tail[i], (tail ?? TailAt)(i)));
@@ -31,7 +34,7 @@ static class PartsTests
         {
             var side = new Vector3(end == "_l" ? 1 : -1, 1, 1);
             var ear = EarAt(end == "_l");
-            all.AddRange([("iv_inshin" + end, Hole + new Vector3(.007f, 0, 0) * side), ("iv_koumon" + end, Hole + new Vector3(0, .03f, -.05f)), ("j_mimi" + end, ear),
+            all.AddRange([("iv_kougan" + end, BallAt(end == "_l") + new Vector3(0, .025f, 0)), ("iv_inshin" + end, Hole + new Vector3(.007f, 0, 0) * side), ("iv_koumon" + end, Hole + new Vector3(0, .03f, -.05f)), ("j_mimi" + end, ear),
                 ("j_zera_a" + end, ear), ("j_zera_b" + end, ear + EarWay * side * .1f), ("j_zerb_a" + end, ear), ("j_zerb_b" + end, ear + EarWay * side * .1f),
                 ("j_f_ulip_01" + end, Mouth + new Vector3(.005f, .01f, 0) * side), ("j_f_dlip_01" + end, Mouth + new Vector3(.005f, -.01f, 0) * side)]);
         }
@@ -114,6 +117,21 @@ static class PartsTests
         .. Both.Where(left => has?.Invoke(left) ?? true).Select(left => Sheet(material, 9, 3, (z, y) => Hole + off + new Vector3(left ? apart : -apart, y * .01f, (z - .5f) * .04f), left ? -Vector3.UnitX : Vector3.UnitX,
             _ => Some(side + (left ? "_l" : "_r"), sides)))];
 
+    /// <summary>A little skin in front of the opening that its bone carries, less further out.</summary>
+    static Mesh Small(string material = Skin, Vector3 off = default, float round = .012f, float flat = 0) => Sheet(material, 25, 25, (x, z) => Bud + off + new Vector3(x - .5f, 0, z - .5f) * round * 2, -Vector3.UnitY,
+        p => Some("iv_kuritto", .76f * MathF.Max(flat, 1 - Vector3.Distance(p, Bud + off) / round)));
+
+    const float BallRadius = .025f;
+    /// <summary>The lower half of a ball and a little more, as skin that hangs from the body.</summary>
+    static Mesh[] Balls(string material = Skin, float reach = 1.7f, float radius = BallRadius) => [.. Both.Select(left => ShapeTests.Cap(material, BallAt(left), radius, Vector3.Normalize(new(0, -.9f, .3f)), reach, 24, left ? "iv_kougan_l" : "iv_kougan_r"))];
+
+    /// <summary>A tongue 48 mm long and that thick.</summary>
+    static Mesh Lick(float radius = .008f, string material = Face)
+    {
+        var places = Line(TongueAt(0), TongueAt(3), 7);
+        return Pipe(material, places, 12, _ => radius, Nearest(places, ["j_f_bero_01", "j_f_bero_02", "j_f_bero_03"], i => TongueAt(i)), TongueAt(3.2f));
+    }
+
     /// <summary>A fifth of the wall is nearer than this to the line down through the opening, if it stands that far off it.</summary>
     static float Wall(float off) => MathF.Sqrt(off * off + .004f * .004f);
 
@@ -152,11 +170,11 @@ static class PartsTests
     }
 
     /// <summary>Somebody with all the parts, as files.</summary>
-    public static (CharacterInput Input, Dictionary<string, byte[]> Files) Everything() => Files(801, null, (Legs, [Shaft(Skin, .02f), .. Opening()]), (TailModel, [TailMesh(8, 5)]),
-        (HairModel, [.. Both.Select(left => EarMesh(Hair, left, "j_mimi"))]), (FaceModel, Lips()));
+    public static (CharacterInput Input, Dictionary<string, byte[]> Files) Everything() => Files(801, null, (Legs, [Shaft(Skin, .02f), .. Opening(), Small(), .. Balls()]), (TailModel, [TailMesh(8, 5)]),
+        (HairModel, [.. Both.Select(left => EarMesh(Hair, left, "j_mimi"))]), (FaceModel, [.. Lips(), Lick()]));
     static BodyParts Legged(params Mesh[] meshes) => Body(801, null, (Legs, meshes)).Parts();
-    static BodyParts Whole(ushort race, SkeletonInput? skeleton = null) => Body(race, skeleton, (Legs, [Shaft(Skin, .02f), .. Opening(), .. Opening(off: new(0, 0, -.05f), bone: "iv_koumon", side: "iv_koumon")]),
-        (TailModel, [TailMesh(8, 5)]), (HairModel, [.. Both.Select(left => EarMesh(Hair, left, "j_mimi"))]), (FaceModel, Lips())).Parts();
+    static BodyParts Whole(ushort race, SkeletonInput? skeleton = null) => Body(race, skeleton, (Legs, [Shaft(Skin, .02f), .. Opening(), .. Opening(off: new(0, 0, -.05f), bone: "iv_koumon", side: "iv_koumon"), Small(), .. Balls()]),
+        (TailModel, [TailMesh(8, 5)]), (HairModel, [.. Both.Select(left => EarMesh(Hair, left, "j_mimi"))]), (FaceModel, [.. Lips(), Lick()])).Parts();
 
     /// <summary>What a pipe of so many corners measures as: the mean distance of its sides from its middle.</summary>
     static float Mean(float radius, int around)
@@ -341,10 +359,34 @@ static class PartsTests
         Check("parts: the back of the mouth is the tongue's root, faces the lips and goes with the head alone", lips.Back is { } inmost && Vector3.Distance(inmost.Rest, Tongue) < 1e-5f && Vector3.Dot(inmost.RestFacing, Vector3.Normalize(lips.Middle.Rest - Tongue)) > .999f && Vector3.Distance(inmost.At(gaping).At, Tongue + new Vector3(.1f, 0, 0)) < 1e-5f);
         Check("parts: no tongue, no back, but lips", Body(801, Bones(b => b != "j_f_bero_01"), (FaceModel, Lips())).Parts().Lips is { Back: null } mute && LipsOff(mute) < .8f);
 
+        // ---- Tongue
+        var licked = Faced([.. Lips(), Lick()]);
+        Check("parts: a tongue runs from its first bone to its tip", Off(licked.Tongue, p => TongueAt(0) with { Z = p.Z }, _ => Mean(.008f, 12), .88f) < .1f && Vector3.Distance(licked.Tongue!.Tip.Rest, TongueAt(3.2f)) < 1e-4f && MathF.Abs(licked.Tongue.Length - .048f) < .0005f &&
+            licked.Tongue.Tip.RestFacing.Z > .9f && Vector3.Distance(licked.Lips!.Middle.Rest, lips!.Middle.Rest) < 1e-5f, $"{Off(licked.Tongue, p => TongueAt(0) with { Z = p.Z }, _ => Mean(.008f, 12), .88f):F2} mm, {licked.Tongue?.Length:F4}");
+        Check("parts: one of a mouth's material as well", Apart(licked.Tongue, Faced(Lick(material: "/mt_c0801f0001_tongue_a.mtrl")).Tongue) < .01f);
+        Check("parts: a mouth's bottom on its bones is no tongue, and it says so", Faced(Lick(.03f)) is { Tongue: null } broad && broad.Missing.Contains("Tongue: its bones carry something wider than long.") &&
+            Faced(Lips()) is { Tongue: null } dumb && dumb.Missing.Contains("Tongue: no skin goes with its bones.") && Legged(Lick()).Tongue == null);
+
+        // ---- Testicles
+        float BallsOff(BodyParts p) => Both.Max(left => p.Testicle(left) is { } b ? MathF.Max(Vector3.Distance(b.Middle.Rest, BallAt(left)), MathF.Abs(b.Radius - BallRadius)) * 1000 : 999);
+        var hung = Legged([Shaft(Skin, .02f), .. Balls()]);
+        Check("parts: testicles are the balls they are made of", BallsOff(hung) < 1 && Both.All(left => hung.Testicle(left) is { On: Ground.Skin } b && b.Front.Rest.Y < BallAt(left).Y) && Apart(shaft, hung.Shaft) < .01f, $"{BallsOff(hung):F2} mm");
+        Check("parts: a flat patch on their bones isn't one, and it says so", Legged(Balls(reach: .5f, radius: .06f)) is var smooth && Both.All(left => smooth.Testicle(left) == null) && smooth.Missing.Contains("Left testicle: the skin on its bones isn't round."), string.Join(" ", Legged(Balls(reach: .5f, radius: .06f)).Missing));
+        Check("parts: nor are trousers or body hair", new[] { Cloth, "/mt_c0801b0001_h.mtrl" }.All(m => Legged(Balls(m)) is var worn && Both.All(left => worn.Testicle(left) == null) && worn.Missing.Contains("Right testicle: no skin goes with its bones.")));
+        Check("parts: one alone is one", Legged(Balls()[0]) is var single1 && single1.Testicle(true) != null && single1.Testicle(false) == null);
+
+        // ---- Clit
+        BodyParts Budded(params Mesh[] more) => Legged([.. Opening(), .. more]);
+        Check("parts: the clit is where its bone carries the skin most", Budded(Small()).Clit is { } bud && Vector3.Distance(bud.Rest, Bud) < .001f && bud.RestFacing.Y < -.99f, $"{Budded(Small()).Clit?.Rest}");
+        Check("parts: only beside an opening", Legged(Small()) is { Clit: null } shut && shut.Missing.Contains("Clit: no opening was measured beside it."));
+        foreach (var (what, mesh) in new[] { ("far from it", Small(off: new(0, 0, .04f))), ("behind it", Small(off: new(0, 0, -.06f))), ("on a wide patch", Small(round: .03f, flat: 1)) })
+            Check($"parts: {what} it isn't one, and it says so", Budded(mesh) is { Clit: null, Front: not null } not && not.Missing.Contains("Clit: the skin on its bone isn't a small place in front of the opening."));
+        Check("parts: nor is a coat on its bone", Budded(Small(Cloth)) is { Clit: null } coat && coat.Missing.Contains("Clit: no skin goes with its bone."));
+
         // ---- Never on these
-        Check("parts: a grown body has them all", Whole(801) is { Front: not null, Rear: not null, Shaft: not null, Tail: not null, Lips: not null, Missing.Length: 0 } all && all.Ear(true) != null && all.Ear(false) != null, string.Join(" ", Whole(801).Missing));
+        Check("parts: a grown body has them all", Whole(801) is { Front: not null, Rear: not null, Clit: not null, Shaft: not null, Tail: not null, Lips: not null, Tongue: not null, Missing.Length: 0 } all && Both.All(left => all.Ear(left) != null && all.Testicle(left) != null), string.Join(" ", Whole(801).Missing));
         foreach (ushort race in new ushort[] { 1101, 1201, 1104, 104, 1804 })
-            Check($"parts: nothing on c{race:0000}, and it says so", Whole(race) is { Front: null, Rear: null, Shaft: null, ShaftSoft: false, Tail: null, Lips: null, Missing.Length: 1 } small && small.Ear(true) == null && small.Ear(false) == null && small.Missing[0].Contains("Lalafell"));
+            Check($"parts: nothing on c{race:0000}, and it says so", Whole(race) is { Front: null, Rear: null, Clit: null, Shaft: null, ShaftSoft: false, Tail: null, Lips: null, Tongue: null, Missing.Length: 1 } small && Both.All(left => small.Ear(left) == null && small.Testicle(left) == null) && small.Missing[0].Contains("Lalafell"));
 
         // ---- Live
         var (input, files) = Everything();
@@ -365,7 +407,7 @@ static class PartsTests
         Check("parts: following it makes no garbage", bytes == 0, $"{bytes} B");
 
         // ---- Damaged bodies
-        static bool Nothing(BodyParts p) => p is { Front: null, Rear: null, Shaft: null, Tail: null, Lips: null } && p.Ear(true) == null && p.Ear(false) == null && p.Missing.Length == 7;
+        static bool Nothing(BodyParts p) => p is { Front: null, Rear: null, Clit: null, Shaft: null, Tail: null, Lips: null, Tongue: null } && Both.All(left => p.Ear(left) == null && p.Testicle(left) == null) && p.Missing.Length == 11;
         Check("parts: an empty body has nothing, and says so", Nothing(Body(801, null).Parts()) && Nothing(Whole(801, new(["n_root"], [-1], [Still]))), string.Join(" ", Body(801, null).Parts().Missing));
         foreach (var (name, root) in new[] { ("not a number", Still with { At = new(float.NaN) }), ("no size", Still with { Scale = default }), ("a turn of nothing", Still with { Turn = default }), ("far away", Still with { At = new(1e20f, 0, 0) }) })
             Check($"parts: bones with {name} give nothing", Nothing(Whole(801, Bones(root: root))), string.Join(" ", Whole(801, Bones(root: root)).Missing));
@@ -396,6 +438,13 @@ static class PartsTests
         Tube(parts.Tail, model);
         Tube(parts.Ear(true), model);
         Tube(parts.Ear(false), model);
+        Tube(parts.Tongue, model);
+        parts.Clit?.At(model);
+        for (int side = 0; side < 2; side++)
+        {
+            parts.Testicle(side == 0)?.At(model);
+            parts.Testicle(side == 0)?.Front.At(model);
+        }
         if (parts.Lips is not { } lips) return;
         lips.Upper.At(model);
         lips.Lower.At(model);

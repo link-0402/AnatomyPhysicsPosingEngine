@@ -33,7 +33,7 @@ public sealed record BodyCut(BodySpot Front, BodySpot Back, BodySpot Left, BodyS
 public sealed record BodyLimb(BodyArea Area, BodySide Side, BodyCut[] Cuts);
 
 /// <summary>
-/// The body's build, measured on its triangles at rest: limbs, torso, shoulders, breasts and butt. Skin counts where it goes
+/// The body's build, measured on its triangles at rest: limbs, torso, neck, shoulders, breasts and butt. Skin counts where it goes
 /// all the way round a part, and the cloth with it where it doesn't. What is found are spots and sizes that go with the bones.
 /// </summary>
 public sealed class BodyShape {
@@ -44,7 +44,7 @@ public sealed class BodyShape {
     /// <summary>What a bone must carry of the skin for it to be the limb's, and to have to do with a breast or cheek at all.</summary>
     internal const float Mostly = .5f, Partly = .1f;
 
-    readonly BodySpot?[] shoulders = new BodySpot?[2];
+    readonly BodySpot?[] shoulders = new BodySpot?[2], nipples = new BodySpot?[2];
     readonly BodyBall?[] breasts = new BodyBall?[2], butts = new BodyBall?[2];
 
     /// <summary>UpperArm, Forearm, Thigh and Shin, the left one before the right. One that can't be measured isn't there.</summary>
@@ -55,18 +55,25 @@ public sealed class BodyShape {
     public BodyCut? Waist { get; }
     /// <summary>The widest below the waist.</summary>
     public BodyCut? Hips { get; }
+    /// <summary>
+    /// Square to the neck, a fifth of the way from its bone to the head's, or higher where a collar hides the skin there: up to
+    /// a third of the way. Always skin.
+    /// </summary>
+    public BodyCut? Neck { get; }
     /// <summary>What couldn't be measured and why, for a person to read.</summary>
     public string[] Missing { get; }
 
     /// <summary>The top of the shoulder, over its joint.</summary>
     public BodySpot? Shoulder(bool left) => shoulders[left ? 1 : 0];
     public BodyBall? Breast(bool left) => breasts[left ? 1 : 0];
+    /// <summary>Its tip, by the shape of the bare skin. Null under cloth, and where none stands out clearly, as on most of the game's own men.</summary>
+    public BodySpot? Nipple(bool left) => nipples[left ? 1 : 0];
     public BodyBall? Butt(bool left) => butts[left ? 1 : 0];
 
     /// <summary>All there are.</summary>
     internal IEnumerable<BodySpot> Spots() {
-        var cuts = Limbs.SelectMany(l => l.Cuts).Concat(Torso).Append(Waist).Append(Hips).OfType<BodyCut>();
-        return cuts.SelectMany(c => new[] { c.Front, c.Back, c.Left, c.Right }).Concat(shoulders.OfType<BodySpot>())
+        var cuts = Limbs.SelectMany(l => l.Cuts).Concat(Torso).Append(Waist).Append(Hips).Append(Neck).OfType<BodyCut>();
+        return cuts.SelectMany(c => new[] { c.Front, c.Back, c.Left, c.Right }).Concat(shoulders.Concat(nipples).OfType<BodySpot>())
             .Concat(breasts.Concat(butts).OfType<BodyBall>().SelectMany(b => new[] { b.Middle, b.Front }));
     }
 
@@ -178,7 +185,7 @@ public sealed class BodyShape {
 
         // A cheek is half the hips wide at most.
         float cheek = Hips is { } widest ? widest.Width / 4 : size * .2f;
-        if (body.Race / 100 is 11 or 12 || body.Race % 100 == 4) missing.Add("Breasts and butt: never measured on Lalafell or children.");
+        if (body.Race / 100 is 11 or 12 || body.Race % 100 == 4) missing.Add("Neck, breasts, nipples and butt: never measured on Lalafell or children.");
         else {
             var bust = Sides(end => [.. new[] { body.BoneNamed("j_mune" + end) }.Where(b => b >= 0)]);
             var cheeks = Sides(Butt);
@@ -199,7 +206,11 @@ public sealed class BodyShape {
                 // A body without bones for it, or whose clothes don't follow them.
                 butts[side] ??= Cheek(left);
                 if (butts[side] == null) missing.Add($"{name} butt cheek: neither skin nor cloth covers it.");
+                nipples[side] = Tip(breasts[side], left);
+                if (nipples[side] == null) missing.Add($"{name} nipple: none stands out on bare skin.");
             }
+            if (At("j_kubi") is not { } neck || At("j_kao") is not { } head || Vector3.Distance(neck, head) < .01f) missing.Add("Neck: the skeleton lacks its bones.");
+            else if ((Neck = Throat(neck, head)) == null) missing.Add("Neck: no skin goes all the way round it.");
         }
         Missing = [.. missing];
 
@@ -216,6 +227,33 @@ public sealed class BodyShape {
             var hits = Hits(source, Across(source, faces, joint, Vector3.UnitZ, Vector3.UnitX, Vector3.UnitY), hold, default, Vector3.UnitX, Vector3.UnitY);
             var top = Near(Outermost(hits, h => h.Piece < 0), Quarter) ?? Near(Outermost(hits, _ => true), Quarter);
             return top is { } hit ? BodySpot.On(body, hit.Triangle, hit.Bary) : null;
+        }
+
+        BodyCut? Throat(Vector3 neck, Vector3 head) {
+            using var some = scratch.Open();
+            // Cloth never counts, so it needn't be cut.
+            var skin = scratch.List<Face>();
+            foreach (ref readonly var f in CollectionsMarshal.AsSpan(source.Faces))
+                if (f.Piece < 0) skin.Add(f);
+            var (faces, hold) = Part(source with { Faces = skin }, bone => source.Areas[bone] is BodyArea.Neck or BodyArea.Head or BodyArea.Collar or BodyArea.Chest or BodyArea.Shoulder, Mostly, size * .75f);
+            var axis = Vector3.Normalize(head - neck);
+            var front = Square(Vector3.UnitZ, axis);
+            foreach (float along in new[] { .2f, .25f, .3f, 1 / 3f })
+                if (Cut(source, faces, hold, Vector3.Lerp(neck, head, along), axis, Vector3.Cross(axis, front), front) is { } cut) return cut;
+            return null;
+        }
+
+        // Round the breast's front. A body without breasts has it somewhere on the front of its chest.
+        BodySpot? Tip(BodyBall? breast, bool left) {
+            if (breast != null) {
+                const float reach = .035f;
+                var (at, way) = (breast.Front.Rest, breast.Front.RestFacing);
+                return breast.On != Ground.Skin ? null : BodyBump.Find(source, at - new Vector3(reach), at + new Vector3(reach), (p, facing) => Vector3.Distance(p, at) <= reach && Vector3.Dot(facing, way) > 0);
+            }
+            if (Torso.Length == 0 || Torso[^1] is not { On: Ground.Skin } top || At("j_sebo_b") is not { } ribs) return null;
+            var chest = top.Front.Rest;
+            var (near, far) = (chest.X + (left ? 1 : -1) * size * .15f, chest.X + (left ? 1 : -1) * size * .4f);
+            return BodyBump.Find(source, new(MathF.Min(near, far), ribs.Y, chest.Z - size * .1f), new(MathF.Max(near, far), chest.Y + size * .12f, chest.Z + size * .15f), (_, facing) => facing.Z > .5f);
         }
 
         BodyBall? Cheek(bool left) {
@@ -477,7 +515,7 @@ public sealed class BodyShape {
     /// they do where they carry the most. A breast's front is the middle of the furthest of it, the way it faces as a whole. A
     /// cheek is nearly flat, so its front is straight behind the ball's middle.
     /// </summary>
-    static BodyBall? Ball(Source source, List<Point> points, Vector3 root, float largest, BodyArea area, bool left) {
+    internal static BodyBall? Ball(Source source, List<Point> points, Vector3 root, float largest, BodyArea area, bool left) {
         const float frontShare = .03f;
         points.RemoveAll(p => !p.Skin && Vector3.Dot(p.Facing, p.At - root) < 0);
         if (points.Count == 0) return null;

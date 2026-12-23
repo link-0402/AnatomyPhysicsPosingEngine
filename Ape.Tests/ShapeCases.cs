@@ -21,6 +21,7 @@ static class ShapeCases
 
     static string Of(BodyCut? cut) => cut == null ? "-" : $"{cut.Width * 1000:F0}x{cut.Depth * 1000:F0}{On(cut.On)}";
     static char On(Ground on) => on == Ground.Skin ? 's' : 'c';
+    static string Of(BodySpot? spot) => spot == null ? "-" : $"{spot.Rest.X * 1000:F0},{spot.Rest.Y * 1000:F0},{spot.Rest.Z * 1000:F0}";
     static string Of(BodyBall? ball) => ball == null ? "-" : $"{ball.Radius * 1000:F1} {ball.Middle.Rest.X * 1000:F0} {ball.Middle.Rest.Y * 1000:F0} {ball.Middle.Rest.Z * 1000:F0} {ball.Front.Rest.X * 1000:F0},{ball.Front.Rest.Y * 1000:F0},{ball.Front.Rest.Z * 1000:F0}{On(ball.On)}";
 
     static (bool, string) One(string folder, string file)
@@ -48,6 +49,20 @@ static class ShapeCases
         if (new[] { true, false }.Any(left => shape.Butt(left) is { } b && b.Front.Rest.X * (left ? 1 : -1) < .015f)) wrong.Add("BUTT'S FRONT IN THE MIDDLE");
         if (lalafell != (shape.Butt(true) == null || shape.Butt(false) == null)) wrong.Add("BUTT");
 
+        if (shape.Neck == null != (lalafell || body.Race % 100 == 4)) wrong.Add("NECK");
+        // Which of these chests are bare. Of the game's own men it can't be told everywhere.
+        string? nipples = name switch
+        {
+            "worn" or "flat_larue" or "rue_small" or "rue_medium" or "rue_large" or "yab_medium" or "tbse_x" or "hrbody_chubby" => "lr",
+            // Open on the left.
+            "hempen_camise" => "l",
+            "long_skirt" or "loose_tshirt" or "twosided_tulle" or "mens_overcoat" or "cotton_kurta" or "cotton_shirt" or "cotton_tabard" or "velveteen_shirt" or "woolen_robe" => "",
+            _ => woman || lalafell ? "" : null,
+        };
+        if (nipples != null && nipples != (shape.Nipple(true) != null ? "l" : "") + (shape.Nipple(false) != null ? "r" : "")) wrong.Add("NIPPLES");
+        Vector3? known = name switch { "rue_medium" => new(.073f, 1.196f, .14f), "tbse_x" => new(.111f, 1.327f, .135f), _ => null };
+        if (known is { } tip && !(Vector3.Distance(shape.Nipple(true)?.Rest ?? default, tip) < .002f && Vector3.Distance(shape.Nipple(false)?.Rest ?? default, tip with { X = -tip.X }) < .002f)) wrong.Add("NIPPLE ELSEWHERE");
+
         // What the left side has against the right one's, seen in a mirror.
         static Vector3 Mirror(Vector3 p) => p with { X = -p.X };
         float apart = 0;
@@ -65,6 +80,7 @@ static class ShapeCases
                 }
             else if (even || pair.Count() != 2 || Math.Abs(pair.First().Cuts.Length - pair.Last().Cuts.Length) > 1) apart = 999;
         Pair(shape.Shoulder(true)?.Rest, shape.Shoulder(false)?.Rest);
+        if (nipples == "lr") Pair(shape.Nipple(true)?.Rest, shape.Nipple(false)?.Rest);
         foreach (var get in new[] { shape.Breast, (Func<bool, BodyBall?>)shape.Butt })
         {
             Pair(get(true)?.Middle.Rest, get(false)?.Middle.Rest);
@@ -74,10 +90,11 @@ static class ShapeCases
 
         // Every spot on a triangle, facing away from the middle of what it was measured on.
         var spots = new List<(BodySpot Spot, Vector3 From)>();
-        foreach (var cut in shape.Limbs.SelectMany(l => l.Cuts).Concat(shape.Torso).Concat(new[] { shape.Waist, shape.Hips }.OfType<BodyCut>()))
+        foreach (var cut in shape.Limbs.SelectMany(l => l.Cuts).Concat(shape.Torso).Concat(new[] { shape.Waist, shape.Hips, shape.Neck }.OfType<BodyCut>()))
             foreach (var spot in new[] { cut.Front, cut.Back, cut.Left, cut.Right }) spots.Add((spot, cut.Middle));
         foreach (bool left in new[] { true, false })
         {
+            if (shape.Nipple(left) is { } nipple) spots.Add((nipple, nipple.Rest with { Z = 0 }));
             if (shape.Shoulder(left) is { } top) spots.Add((top, body.Bones[body.BoneNamed(left ? "j_ude_a_l" : "j_ude_a_r")].Reference.Translation));
             foreach (var ball in new[] { shape.Breast(left), shape.Butt(left) }.OfType<BodyBall>()) spots.Add((ball.Front, ball.Middle.Rest));
         }
@@ -88,7 +105,7 @@ static class ShapeCases
         string Limb(BodyArea area) => shape.Limbs.FirstOrDefault(l => l.Area == area) is { } l ? $"{l.Cuts.Length} {Of(l.Cuts[0])} {Of(l.Cuts[^1])}" : "-";
         string text = $"{name,-13} arm {Limb(BodyArea.UpperArm),-17} {Limb(BodyArea.Forearm),-15} leg {Limb(BodyArea.Thigh),-19} {Limb(BodyArea.Shin),-17}" +
             $" torso {shape.Torso.Length} waist {Of(shape.Waist),-9} at {shape.Waist?.Middle.Y * 1000:F0} hips {Of(shape.Hips),-9} at {shape.Hips?.Middle.Y * 1000:F0}" +
-            $" shoulder {shape.Shoulder(true)?.Rest.Y * 1000:F0} breast {Of(shape.Breast(true)),-31} butt {Of(shape.Butt(true)),-31} sides {apart:F1}  {took:F0} ms, {follow:F0} us  {string.Join(" ", wrong)}" +
+            $" neck {Of(shape.Neck),-9} at {shape.Neck?.Middle.Y * 1000:F0} shoulder {shape.Shoulder(true)?.Rest.Y * 1000:F0} breast {Of(shape.Breast(true)),-31} nipples {Of(shape.Nipple(true)),-12} {Of(shape.Nipple(false)),-13} butt {Of(shape.Butt(true)),-31} sides {apart:F1}  {took:F0} ms, {follow:F0} us  {string.Join(" ", wrong)}" +
             string.Concat(shape.Missing.Select(m => "\n    " + m));
         return (wrong.Count == 0, text);
     }

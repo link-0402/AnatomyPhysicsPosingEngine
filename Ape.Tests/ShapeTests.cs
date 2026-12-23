@@ -11,7 +11,7 @@ static class ShapeTests
     // Bones by their place in the body, metres.
     static readonly (string Name, string Parent, Vector3 At)[] Trunk = [
         ("n_root", "", default), ("j_kosi", "n_root", new(0, 1, 0)), ("j_sebo_a", "j_kosi", new(0, 1, 0)), ("j_sebo_b", "j_sebo_a", new(0, 1.12f, -.01f)),
-        ("j_sebo_c", "j_sebo_b", new(0, 1.25f, -.01f)), ("j_kubi", "j_sebo_c", new(0, 1.37f, 0))];
+        ("j_sebo_c", "j_sebo_b", new(0, 1.25f, -.01f)), ("j_kubi", "j_sebo_c", new(0, 1.37f, 0)), ("j_kao", "j_kubi", new(0, 1.47f, 0))];
     static readonly (string Name, string Parent, Vector3 At)[] Pairs = [
         ("j_sako", "j_sebo_c", new(.03f, 1.28f, 0)), ("j_ude_a", "j_sako", new(.16f, 1.3f, 0)), ("j_ude_b", "j_ude_a", new(.34f, 1.12f, -.02f)), ("j_te", "j_ude_b", new(.5f, .96f, 0)),
         ("j_asi_a", "j_kosi", new(.085f, .9f, 0)), ("j_asi_b", "j_asi_a", new(.085f, .55f, 0)), ("j_asi_c", "j_asi_b", new(.085f, .49f, 0)), ("j_asi_d", "j_asi_c", new(.085f, .09f, 0)),
@@ -53,7 +53,7 @@ static class ShapeTests
     }
 
     /// <summary>The part of a ball within reach (radians) of the way out, all of it one bone's.</summary>
-    static Mesh Cap(string material, Vector3 at, float radius, Vector3 way, float reach, int around, string bone)
+    public static Mesh Cap(string material, Vector3 at, float radius, Vector3 way, float reach, int around, string bone)
     {
         var side = Vector3.Normalize(Vector3.Cross(way, Vector3.UnitY));
         var up = Vector3.Cross(side, way);
@@ -109,7 +109,18 @@ static class ShapeTests
     static Mesh Butt(string material, bool left, int around, bool ownBone = true) =>
         Cap(material, CheekAt(left), Cheek, CheekWay * new Vector3(left ? 1 : -1, 1, 1), 1.4f, around, ownBone ? left ? "iv_shiri_l" : "iv_shiri_r" : "j_kosi");
 
+    /// <summary>A neck 11 cm wide and 10 deep.</summary>
+    static Mesh Neck(string material, int around, float from = 1.33f, float to = 1.45f, float more = 0) =>
+        Tube(material, new(0, from, 0), new(0, to, 0), around, 1, _ => new(.055f + more, .05f + more), _ => [("j_kubi", 255)]);
+
+    /// <summary>The same with bumps on it where these lie, so many metres high and about as wide as a nipple.</summary>
+    static Mesh Bumpy(Mesh mesh, float high, params Vector3[] at) => mesh with
+    {
+        Positions = [.. mesh.Positions.Select((p, i) => p + mesh.Normals[i] * (high * at.Sum(b => MathF.Exp(-Vector3.DistanceSquared(p, b) / (.006f * .006f)))))],
+    };
+
     static IEnumerable<Mesh> Naked(int around = 8, int rings = 1, bool torso = true) => [
+        Neck(Skin, around),
         .. new[] { true, false }.SelectMany(left => Enumerable.Range(0, 4).Select(l => Limb(Skin, l, left, around, rings))
             .Concat([Breast(Skin, left, around * 3), Butt(Skin, left, around * 3), Cap(Skin, Place("j_ude_a", left), .045f, Vector3.Normalize(new(left ? .1f : -.1f, 1, 0)), 1.4f, 24, left ? "j_ude_a_l" : "j_ude_a_r")])),
         .. torso ? [Around(Skin, around)] : Array.Empty<Mesh>()];
@@ -151,7 +162,10 @@ static class ShapeTests
     static float BreastsOff(BodyShape shape) => MathF.Max(BallOff(shape.Breast(true), BustAt(true), Bust), BallOff(shape.Breast(false), BustAt(false), Bust));
     static float ButtOff(BodyShape shape) => MathF.Max(BallOff(shape.Butt(true), CheekAt(true), Cheek), BallOff(shape.Butt(false), CheekAt(false), Cheek));
 
-    static IEnumerable<BodyCut> Cuts(BodyShape shape) => shape.Limbs.SelectMany(l => l.Cuts).Concat(shape.Torso).Concat(new[] { shape.Waist, shape.Hips }.OfType<BodyCut>());
+    static IEnumerable<BodyCut> Cuts(BodyShape shape) => shape.Limbs.SelectMany(l => l.Cuts).Concat(shape.Torso).Concat(new[] { shape.Waist, shape.Hips, shape.Neck }.OfType<BodyCut>());
+
+    /// <summary>What a shape lacks but for nipples: most bodies here have none.</summary>
+    static string[] Lacks(BodyShape shape) => [.. shape.Missing.Where(m => !m.Contains("nipple"))];
 
     // How far apart two measurements of the same body are, in mm.
     static float Apart(BodyShape a, BodyShape b)
@@ -199,7 +213,47 @@ static class ShapeTests
         Check("shape: a breast's front is its furthest skin", sides.All(left => Vector3.Distance(dense.Breast(left)!.Front.Rest, BustAt(left) + BustWay * new Vector3(left ? 1 : -1, 1, 1) * Bust) < .004f));
         Check("shape: the shoulder's top is over its joint", sides.All(left => bare.Shoulder(left) is { } top && top.Rest.Y > 1.3f && MathF.Abs(top.Rest.X - Place("j_ude_a", left).X) < .01f && top.RestFacing.Y > .3f),
             $"{bare.Shoulder(true)?.Rest}");
-        Check("shape: nothing missing, and measured once", bare.Missing.Length == 0 && ReferenceEquals(body.Shape(), bare), string.Join(" ", bare.Missing));
+        Check("shape: nothing missing, and measured once", Lacks(bare).Length == 0 && ReferenceEquals(body.Shape(), bare), string.Join(" ", bare.Missing));
+
+        // ---- Neck
+        Check("shape: the neck is cut a fifth of the way up to the head", bare.Neck is { On: Ground.Skin } neck && MathF.Abs(neck.Width - .11f) < .0005f && MathF.Abs(neck.Depth - .1f) < .0005f && MathF.Abs(neck.Middle.Y - 1.39f) < .0005f &&
+            neck.Left.Rest.X > .05f && neck.Front.Rest.Z > .045f && dense.Neck != null, $"{bare.Neck?.Width:F4} {bare.Neck?.Depth:F4} at {bare.Neck?.Middle}");
+        BodyShape Collared(float skin, float cloth) => Body([.. Naked().Skip(1), Neck(Skin, 8, skin), Neck(Cloth, 8, to: cloth, more: .02f)]).Shape();
+        Check("shape: over a collar it is cut where the skin begins", Collared(1.394f, 1.396f).Neck is { On: Ground.Skin } above && MathF.Abs(above.Middle.Y - 1.395f) < .0005f && MathF.Abs(above.Width - .11f) < .0005f, $"{Collared(1.394f, 1.396f).Neck?.Middle}");
+        Check("shape: under a high one there is none, and it says so", Collared(1.41f, 1.42f) is { Neck: null } high && Lacks(high).SequenceEqual(["Neck: no skin goes all the way round it."]), string.Join(" ", Collared(1.41f, 1.42f).Missing));
+        Check("shape: a collar over a whole neck changes nothing", Apart(bare, Collared(1.33f, 1.45f)) < .01f);
+
+        // ---- Nipples
+        // A centimetre above the breast's front.
+        static Vector3 Mirrored(Vector3 v, bool left) => v with { X = left ? v.X : -v.X };
+        var tipWay = Vector3.Normalize(BustWay + new Vector3(0, .17f, 0));
+        Vector3 TipAt(bool left, float more = 0) => BustAt(left) + Mirrored(tipWay, left) * (Bust + more);
+        Mesh[] Chested(float high, params Vector3[] more) => [.. Naked().Where(m => !m.Weights[0][0].Bone.StartsWith("j_mune")), .. sides.Select(left => Bumpy(Breast(Skin, left, 150), high, [TipAt(left), .. more]))];
+        float TipOff(BodyShape shape, float high = .0045f) => sides.Max(left => shape.Nipple(left) is { } s ? Vector3.Distance(s.Rest, TipAt(left, high)) * 1000 : 999);
+        var tipped = Body(Chested(.0045f)).Shape();
+        Check("shape: a nipple is where the skin stands out, not at the breast's front", TipOff(tipped) < 2 && sides.All(left => tipped.Nipple(left)!.RestFacing.Z > .8f && Vector3.Distance(tipped.Breast(left)!.Front.Rest, tipped.Nipple(left)!.Rest) > .005f) && tipped.Missing.Length == 0,
+            $"{TipOff(tipped):F2} mm, front {Vector3.Distance(tipped.Breast(true)!.Front.Rest, TipAt(true)) * 1000:F1} beside it");
+        Check("shape: a smooth breast or a faint bump has none, and it says so", sides.All(left => dense.Nipple(left) == null && Body(Chested(.001f)).Shape().Nipple(left) == null) && dense.Missing.Count(m => m.EndsWith("nipple: none stands out on bare skin.")) == 2);
+        var second = BustAt(true) + Vector3.Normalize(BustWay + new Vector3(0, -.2f, 0)) * Bust;
+        Check("shape: nor one with two alike", Body(Chested(.0045f, second)).Shape() is var twice && twice.Nipple(true) == null && twice.Nipple(false) != null);
+        Check("shape: cloth over it hides it, a neckline beside it doesn't", TipOff(Body([.. Chested(.0045f), Cap(Cloth, BustAt(true), Bust + .009f, Vector3.Normalize(BustWay - new Vector3(0, .6f, 0)), .5f, 24, "j_mune_l")]).Shape()) < 2 &&
+            Body([.. Chested(.0045f), Breast(Cloth, true, 24, Bust + .009f)]).Shape() is var covered && covered.Breast(true) is { On: Ground.Skin } && covered.Nipple(true) == null && covered.Nipple(false) != null);
+        var cups = Body([.. Naked().Where(m => !m.Weights[0][0].Bone.StartsWith("j_mune")), .. sides.Select(left => Bumpy(Breast(Cloth, left, 150), .0045f, TipAt(left)))]).Shape();
+        Check("shape: a bump in cloth isn't one", sides.All(left => cups.Breast(left) is { On: Ground.Cloth } && cups.Nipple(left) == null));
+        // A ring and a bar through it, one with a name that says so and one that reads as cloth.
+        var jewel = new[] { "/mt_c0201b0001_piercings.mtrl", Cloth }.Select(m => Tube(m, TipAt(true, .003f) - Vector3.UnitX * .007f, TipAt(true, .003f) + Vector3.UnitX * .007f, 8, 1, _ => new(.0015f), _ => [("j_mune_l", 255)]));
+        Check("shape: a pierced one is one", TipOff(Body(Chested(.0045f).Concat(jewel)).Shape()) < 2);
+        // The skin ends half a centimetre above it, as at the edge of a top that has none under it.
+        static Mesh Hemmed(Mesh mesh, float y) => mesh with { Parts = [new([.. mesh.Parts[0].Triangles.Chunk(3).Where(t => t.All(v => mesh.Positions[v].Y < y)).SelectMany(t => t)])] };
+        Check("shape: at a hem it can't be told", Body(Chested(.0045f).Select(m => m.Weights[0][0].Bone.StartsWith("j_mune") ? Hemmed(m, TipAt(true).Y + .005f) : m)).Shape() is var hem && sides.All(left => hem.Breast(left) != null && hem.Nipple(left) == null));
+        // A chest without breasts: nothing goes with their bones.
+        Vector3 Pec(bool left) => Mirrored(new(.075f, 1.2f, Torso(1.2f).Y * MathF.Sqrt(1 - MathF.Pow(.075f / Torso(1.2f).X, 2))), left);
+        var trunk = Tube(Skin, new(0, 1.02f, 0), new(0, 1.34f, 0), 200, 160, t => Torso(float.Lerp(1.02f, 1.34f, t)), t => [(t < .6f ? "j_sebo_b" : "j_sebo_c", 255)]);
+        Mesh[] man = [.. Naked(torso: false).Where(m => !m.Weights[0][0].Bone.StartsWith("j_mune")), Around(Skin, 8, to: 1.02f)];
+        var flatMan = Body([.. man, Bumpy(trunk, .0045f, [.. sides.Select(Pec)])]).Shape();
+        Check("shape: on a chest without breasts it is found by its place", sides.All(left => flatMan.Breast(left) == null && flatMan.Nipple(left) is { } s && Vector3.Distance(s.Rest with { Z = 0 }, Pec(left) with { Z = 0 }) < .003f), $"{flatMan.Nipple(true)?.Rest} of {Pec(true)}");
+        var (smoothMan, cladMan) = (Body([.. man, trunk]).Shape(), Body([.. man, Bumpy(trunk, .0045f, [.. sides.Select(Pec)]), Around(Cloth, 8, more: .02f)]).Shape());
+        Check("shape: and not on a smooth or a covered one", sides.All(left => smoothMan.Nipple(left) == null && cladMan.Nipple(left) == null) && cladMan.Torso[^1].On == Ground.Skin, $"{smoothMan.Nipple(true)?.Rest} {cladMan.Nipple(true)?.Rest}");
 
         // ---- Clothes
         Mesh[] over = [Around(Cloth, 8, more: .04f), .. sides.SelectMany(left => Enumerable.Range(0, 4).Select(l => Limb(Cloth, l, left, 8, 1, .03f))), Breast(Cloth, true, 24, Bust + .01f), Breast(Cloth, false, 24, Bust + .01f)];
@@ -257,7 +311,7 @@ static class ShapeTests
         // Big enough for a deep gap between them, as deep as the one between the thighs.
         var full = Body(Naked().Where(m => !m.Weights[0][0].Bone.StartsWith("j_mune")).Concat(sides.Select(left =>
             Cap(Skin, new(left ? .1f : -.1f, 1.19f, .13f), .1f, Vector3.UnitZ, 1.6f, 48, left ? "j_mune_l" : "j_mune_r")))).Shape();
-        Check("shape: large breasts leave no hole in the torso", full.Torso.Length == bare.Torso.Length && full.Missing.Length == 0 && full.Breast(true) is { } large && MathF.Abs(large.Radius - .1f) < .003f,
+        Check("shape: large breasts leave no hole in the torso", full.Torso.Length == bare.Torso.Length && Lacks(full).Length == 0 && full.Breast(true) is { } large && MathF.Abs(large.Radius - .1f) < .003f,
             $"{full.Torso.Length} of {bare.Torso.Length} cuts, {full.Breast(true)?.Radius:F3} {string.Join(" ", full.Missing)}");
         // A neck cloth in front of both, which goes with both alike.
         var scarf = Cap(Cloth, new(0, 1.19f, .06f), .13f, Vector3.UnitZ, 1.2f, 24, "j_sebo_c");
@@ -273,8 +327,8 @@ static class ShapeTests
         Check("shape: nor is a shell of body hair", Apart(bare, Body(Naked().Concat(hairy)).Shape()) < .01f);
         foreach (ushort race in new ushort[] { 1101, 1201, 1104, 104, 1804 })
         {
-            var small = Body(Naked(), race).Shape();
-            Check($"shape: no breasts and butt on c{race:0000}, and it says so", sides.All(l => small.Breast(l) == null && small.Butt(l) == null) && small.Limbs.Length == 8 && small.Waist != null &&
+            var small = Body(Chested(.0045f), race).Shape();
+            Check($"shape: no neck, breasts and butt on c{race:0000}, and it says so", small.Neck == null && sides.All(l => small.Breast(l) == null && small.Nipple(l) == null && small.Butt(l) == null) && small.Limbs.Length == 8 && small.Waist != null &&
                 small.Missing.Length == 1 && small.Missing[0].Contains("Lalafell"), string.Join(" ", small.Missing));
         }
 
@@ -312,7 +366,7 @@ static class ShapeTests
         var empty = Body([]).Shape();
         Check("shape: an empty body has nothing, and says so", empty is { Limbs.Length: 0, Torso.Length: 0, Waist: null, Hips: null } && sides.All(l => empty.Breast(l) == null && empty.Butt(l) == null && empty.Shoulder(l) == null) && empty.Missing.Length >= 12);
         var lame = Body(Naked(), skeleton: Bones(b => b is not ("j_ude_b_l" or "j_kubi" or "j_mune_r"))).Shape();
-        Check("shape: what a skeleton lacks is missing alone", lame.Limbs.Length == 6 && lame.Torso.Length == 0 && lame.Breast(true) != null && lame.Breast(false) == null && lame.Missing.Length == 4, string.Join(" ", lame.Missing));
+        Check("shape: what a skeleton lacks is missing alone", lame.Limbs.Length == 6 && lame.Torso.Length == 0 && lame.Breast(true) != null && lame.Breast(false) == null && lame.Neck == null && Lacks(lame).Length == 5, string.Join(" ", lame.Missing));
         var strange = Body(Naked(), skeleton: new(["n_root"], [-1], [Still])).Shape();
         Check("shape: a skeleton of another kind gives nothing", strange.Limbs.Length == 0 && strange.Missing.Length > 0);
         foreach (var (name, root) in new[] { ("not a number", Still with { At = new(float.NaN) }), ("no size", Still with { Scale = default }), ("a turn of nothing", Still with { Turn = default }), ("far away", Still with { At = new(1e20f, 0, 0) }) })
@@ -342,9 +396,11 @@ static class ShapeTests
         foreach (var cut in shape.Torso) Cut(cut, model);
         Cut(shape.Waist, model);
         Cut(shape.Hips, model);
+        Cut(shape.Neck, model);
         for (int side = 0; side < 2; side++)
         {
             shape.Shoulder(side == 0)?.At(model);
+            shape.Nipple(side == 0)?.At(model);
             foreach (var ball in (ReadOnlySpan<BodyBall?>)[shape.Breast(side == 0), shape.Butt(side == 0)])
             {
                 ball?.At(model);

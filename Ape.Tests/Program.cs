@@ -158,7 +158,7 @@ if (args.Length >= 2 && args[0] == "hands")
 if (args.Length >= 2 && args[0] == "shape")
     return ShapeCases.Table(args[1], args.Length > 2 ? args[2] : "") ? 0 : 1;
 
-// "parts <folder> [name]" measures the openings, shaft, tail, ears and lips of real characters and checks them against the mesh.
+// "parts <folder> [name]" measures the openings, shaft, testicles, tail, ears, lips and tongue of real characters and checks them against the mesh.
 if (args.Length >= 2 && args[0] == "parts")
     return PartsCases.Table(args[1], args.Length > 2 ? args[2] : "") ? 0 : 1;
 // "contact <folder> [name]" settles palms on real characters and crosses their legs.
