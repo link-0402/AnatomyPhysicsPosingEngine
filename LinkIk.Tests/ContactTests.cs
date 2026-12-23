@@ -68,6 +68,11 @@ static class ContactTests
         HandOutOfReachIsBackedOut();
         BackedOutTheNearestWay();
         FingersOpenSteadily();
+        CurledHandOnTheHip();
+        FlatHandOnTheHip();
+        FingersPastStraightStay();
+        PalmLeansForWhatIsAhead();
+        WristKeepsAwayFromItsEnds();
         ContactLeavesTheDragsOwnWay();
         LettingGoKeepsTheTurn();
         PalmKeepsItsTurn();
@@ -1429,9 +1434,14 @@ static class ContactTests
         var flat = OnChestWith(Here(new Shell(Torso)), fingers.Contains).Pose;
         var palm = PalmRig.For(Whole.Rig, "j_te_l")!;
         int named = 0, moved = 0, still = 0;
-        foreach (var chain in palm.Fingers.Chains.Skip(1))
+        var hills = palm.Fingers.Chains.Skip(1).Select(chain => Here(new Shell(Hilly(Here(new Shell(Torso)).Closest(PalmRig.Points(chain, flat)[1], .1f)!.Value.Point, .1f, .03f))));
+        // And in pits, where no turn or lean of the palm keeps every finger clear.
+        var spot = Here(new Shell(Torso)).Closest(OnChest, .1f)!.Value;
+        var side = Vector3.Normalize(Vector3.Cross(spot.Normal, Vector3.UnitY));
+        var pits = new[] { .05f, .06f }.Select(radius => Here([new Shell(Torso), .. Enumerable.Range(0, 4).Select(k =>
+            new Shell(Ball(spot.Point + spot.Normal * .04f + Vector3.Transform(side, Quaternion.CreateFromAxisAngle(spot.Normal, k * MathF.PI / 2)) * .08f, radius)))]));
+        foreach (var hill in hills.Concat(pits))
         {
-            var hill = Here(new Shell(Hilly(Here(new Shell(Torso)).Closest(PalmRig.Points(chain, flat)[1], .1f)!.Value.Point, .1f, .03f)));
             HandContactResult Drop(double budget)
             {
                 var (contact, drag) = Contact("j_te_l", hill, locked: fingers.Contains);
@@ -1572,6 +1582,140 @@ static class ContactTests
             }
         }
         Check("a dragged hand's fingers open and close steadily", steps > 1000 && lifted > 10 && most < 5, $"{steps} steps of the palm under 2 mm, {most:F1} degrees a step at most, {lifted:F0} open at most, {inside} frames with one inside, {Mm(deepest)} at most");
+    }
+
+    /// <summary>The bends of the four fingers' joints in a pose, degrees past straight, a curl negative: finger by finger, from the base on.</summary>
+    static float[][] Bends(PoseRig rig, PalmRig palm, MotionTransform[] pose)
+    {
+        var locals = MotionMath.LocalSpace(rig, pose);
+        return [.. palm.Fingers.Chains.Where(c => c.Finger != HandFinger.Thumb).Select(c => c.Bones.Select(b => JointLimits.Angles(rig.Bones[b].Reference.Rotation, locals[b].Rotation).Z).ToArray())];
+    }
+
+    static string Told(float[][] bends) => string.Join(", ", bends.Select(f => string.Join("/", f.Select(b => $"{b:F0}"))));
+
+    /// <summary>
+    /// The real rig's right hand, its fingers bent so, dragged from hanging at the side to 1 to 5 cm off the front and the side of its hip and thigh and let go there: every hand shown and let go, what the
+    /// solve says of it, and the pose the drag began on.
+    /// </summary>
+    static IEnumerable<(bool LetGo, HandContactResult Result, PalmRig Palm, MotionTransform[] Pose, MotionTransform[] Start)> OnTheHip(Vector3[] fingers)
+    {
+        var body = PosingTests.Hanging.Value;
+        var locals = MotionMath.LocalSpace(body.Rig, body.Pose);
+        foreach (var (name, bend) in new[] { "hito", "naka", "kusu", "ko" }.Zip(fingers))
+            foreach (var (joint, by) in new[] { ($"j_{name}_a_r", bend.X), ($"j_{name}_b_r", bend.Y), ($"iv_{name}_c_r", bend.Z) })
+                locals[body.At(joint)] = locals[body.At(joint)] with { Rotation = JointLimits.FromAngles(body.Rig.Bones[body.At(joint)].Reference.Rotation, new(0, 0, by)) };
+        var start = MotionMath.ModelSpace(body.Rig, locals);
+        Shell Bone(string from, string to, float radius) => On(Capsule(body.Place(from), body.Place(to), radius), "j_kosi");
+        var surface = Here(Bone("j_kosi", "j_sebo_c", .1f), Bone("j_asi_a_l", "j_asi_a_r", .085f), Bone("j_asi_a_r", "j_asi_b_r", .08f), Bone("j_asi_a_l", "j_asi_b_l", .08f));
+        foreach (float down in new[] { -.03f, .03f, .1f })
+            foreach (var from in new Vector3[] { new(0, 0, 1), new(-.5f, 0, 1), new(-1, 0, .6f) })
+                foreach (float off in new[] { .01f, .03f, .05f })
+                {
+                    var spot = surface.Closest(body.Place("j_asi_a_r") - Vector3.UnitY * down + Vector3.Normalize(from) * .12f, .1f)!.Value;
+                    var drag = ContactArm.Limb(body.Rig, "j_te_r")!;
+                    var contact = HandContactDrag.For(body.Rig, "j_te_r", drag)!;
+                    (contact.Surface, contact.OwnActor, contact.FullBudget, contact.LiftBudget, contact.OtherBudget) = (surface, Own, 1e6, 1e6, 1e6);
+                    var (palm, goal) = (contact.Palm, spot.Point + spot.Normal * off);
+                    var last = goal;
+                    for (int i = 0; i < 6; i++) last += goal - palm.CentreOf(drag.MoveTo(start, last, 0)[palm.Hand]);
+                    for (int i = 1; i <= 21; i++)
+                    {
+                        var aim = Vector3.Lerp(start[palm.Hand].Position, last, MathF.Min(1, i / 20f));
+                        var pose = contact.Apply(start, drag.MoveTo(start, aim, 0), aim, 0, i > 20);
+                        drag.Keep();
+                        if (contact.Last is { Snapped: true, OutOfReach: false } result) yield return (i > 20, result, palm, pose, start);
+                    }
+                }
+    }
+
+    static void CurledHandOnTheHip()
+    {
+        // The hand of a drag that ended with its fingertips bent back off the thigh: base and middle joints curled, end joints straight.
+        int letGo = 0, broken = 0, folded = 0, few = 0;
+        float worst = 0;
+        foreach (var (last, result, palm, pose, _) in OnTheHip([new(-26, -26, 0), new(-39, -39, 0), new(-39, -39, 0), new(-47, -47, 0)]))
+        {
+            var bends = Bends(PosingTests.Hanging.Value.Rig, palm, pose);
+            if (last) letGo++;
+            if (bends.Any(f => f[0] > 30.5f || f[1] > 5.5f || f[2] > 10.5f)) broken++;
+            // An end joint bent back on a finger whose other joints are still curled.
+            if (bends.Any(f => f[2] > 2 && f[0] < -2)) folded++;
+            worst = MathF.Max(worst, bends.Max(f => f[2]));
+            if (last && result.Touching.Length < 3) few++;
+        }
+        Check("a curled hand let go on the hip's front opens as a hand does, no fingertip bent back", letGo >= 20 && broken == 0 && folded == 0 && few == 0, $"{letGo} let go, {broken} hands with a joint past its range, {folded} bent back while curled, " +
+            $"an end joint up to {worst:F0} back, {few} let go touch with under three fingers");
+    }
+
+    static void FlatHandOnTheHip()
+    {
+        int letGo = 0, broken = 0;
+        var worst = new float[3];
+        foreach (var (last, _, palm, pose, _) in OnTheHip(new Vector3[4]))
+        {
+            if (last) letGo++;
+            var bends = Bends(PosingTests.Hanging.Value.Rig, palm, pose);
+            for (int j = 0; j < 3; j++) worst[j] = MathF.Max(worst[j], bends.Max(f => f[j]));
+            if (bends.Any(f => f[0] > 30.5f || f[1] > 5.5f || f[2] > 10.5f)) broken++;
+        }
+        Check("a flat hand on the hip and thigh bends no joint back past what a hand does", letGo >= 20 && broken == 0, $"{letGo} let go, {broken} broken, back at most {worst[0]:F0}, {worst[1]:F0} and {worst[2]:F0}");
+    }
+
+    static void FingersPastStraightStay()
+    {
+        // Bent back further than contact would: left so, or curled, but bent back no further.
+        int letGo = 0, further = 0;
+        foreach (var (last, _, palm, pose, _) in OnTheHip([new(0, 20, 25), new(0, 20, 25), new(0, 20, 25), new(0, 20, 25)]))
+        {
+            if (last) letGo++;
+            if (Bends(PosingTests.Hanging.Value.Rig, palm, pose).Any(f => f[1] > 20.5f || f[2] > 25.5f)) further++;
+        }
+        var held = HandContactDrag.For(Whole.Rig, "j_te_l", ContactArm.Limb(Whole.Rig, "j_te_l")!);
+        Check("fingers that began further back than contact bends them go no further", letGo >= 20 && further == 0 && held != null, $"{letGo} let go, {further} further back");
+    }
+
+    static void PalmLeansForWhatIsAhead()
+    {
+        // A ball in the chest ahead of a flat palm, so that straight fingers would go into it.
+        var chest = Here(new Shell(Torso));
+        var (palm, hand) = (PalmRig.For(Whole.Rig, "j_te_l")!, OnChestWith(chest).Pose[PalmRig.For(Whole.Rig, "j_te_l")!.Hand]);
+        var (centre, ahead) = (palm.CentreOf(hand), Vector3.Transform(palm.Forward, hand.Rotation));
+        var normal = chest.Closest(centre, .1f)!.Value.Normal;
+        int settled = 0, all = 0;
+        float back = 0, turned = 0;
+        foreach (float radius in new[] { .06f, .1f })
+            foreach (float far in new[] { .12f, .14f, .16f })
+                foreach (float high in new[] { .01f, .03f })
+                {
+                    var (result, pose, _) = OnChestWith(Here(new Shell(Torso), new Shell(Ball(centre + ahead * far + normal * (high - radius), radius))));
+                    all++;
+                    if (result is { Snapped: true, OutOfReach: false, InsideFinger: null } && result.Touching.Length >= 4) settled++;
+                    back = MathF.Max(back, Bends(Whole.Rig, palm, pose).Max(f => f[0]));
+                    turned = MathF.Max(turned, MathF.Abs(MathF.IEEERemainder(result.Turn ?? 0, 360)));
+                }
+        Check("a palm leans back for what lies ahead under its fingers, rather than bend them back or turn away", settled == all && back < 9 && turned <= 30, $"{settled} of {all} settled, fingers {back:F0} back at most, turned {turned:F0}");
+    }
+
+    static void WristKeepsAwayFromItsEnds()
+    {
+        // All round the torso and up it, wherever a palm settles.
+        var torso = Here(new Shell(Torso));
+        int settled = 0, strained = 0;
+        var limit = JointLimits.For(Whole.Rig, Whole.At("j_te_l"))!.Value;
+        for (int around = -40; around <= 160; around += 10)
+            foreach (float up in new[] { 1.05f, 1.15f, 1.25f, 1.35f })
+            {
+                var way = new Vector3(MathF.Sin(around * MathF.PI / 180), 0, MathF.Cos(around * MathF.PI / 180));
+                var (contact, drag) = Contact("j_te_l", torso);
+                var aim = AimFor(drag, contact.Palm, new Vector3(0, up, 0) + way * .16f);
+                var pose = contact.Apply(Whole.Pose, drag.MoveTo(Whole.Pose, aim, 0), aim, 0, true);
+                if (contact.Last is not { Snapped: true, OutOfReach: false }) continue;
+                settled++;
+                var wrist = JointLimits.Angles(Whole.Rig.Bones[contact.Palm.Hand].Reference.Rotation, MotionMath.LocalSpace(Whole.Rig, pose)[contact.Palm.Hand].Rotation);
+                static float Spare(JointRange range, float value) => MathF.Min(value - range.Lo, range.Hi - value);
+                if (MathF.Min(Spare(limit.Twist, wrist.X), MathF.Min(Spare(limit.SwingY, wrist.Y), Spare(limit.SwingZ, wrist.Z))) < 15) strained++;
+            }
+        Check("a palm turns so that the wrist isn't at the end of its range", settled > 40 && strained <= settled / 20, $"{strained} of {settled} within 15 degrees of it");
     }
 
     static void ContactLeavesTheDragsOwnWay()

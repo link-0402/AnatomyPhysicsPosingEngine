@@ -167,6 +167,11 @@ drag.Keep();   // pose is the one shown
   whether a hand settled or not.
 - While dragged the palm keeps the last frame's turn until another scores clearly better (under 70% of it, and a point less). The full solve on release
   goes by the same rule and turns the hand no more than 30° from there (`FineTurns`), so letting go doesn't turn it away from what was shown.
+- **Fingers open as a hand's do** (`FingerBack`): a curled one comes straight first, all its joints together, and only a straight one bends back, the base joint up to 30°, the middle one 5
+  and the end one 10. The joint ranges (`JointLimits`) allow 40 at each and stay as they are, for poses. A joint the drag began further back with keeps that. While dragging it is the same.
+- **A flat palm leans for what lies under the whole hand** (up to 30°, `MaxLean`), not only under its middle: in a fold, or before a rise, it tips back as little as brings its heel, its knuckles
+  and straight fingers out. The gap is still the middle's.
+- **Of the turns a palm can take, one that strains the wrist or would dig straight fingers in loses.** A wrist costs nothing within half of each of its ranges.
 - A settled palm leaves no part of a finger more than 15 mm (`TipInside`) in a body: the finger is bent, lifted or, the
   thumb, swung aside. If that isn't enough the palm goes up from its gap, by at most 2 cm and only as far as needed
   (`Lifted`), unless a finger would then no longer touch. If that doesn't help either it goes to a spot up to 3 cm aside, still within 6 cm of the dragged
@@ -270,20 +275,20 @@ that follows its pose, whole-arm drags against a surface, palms settling, limbs 
 characters, 2026-12-22, each with itself at 0.9 in front:
 
 - A surface of both bodies takes 3 to 5 ms for a vanilla pair and 52 ms for a modded one (494,518 triangles), without the winding numbers.
-- 177 of 185 palms settled, 153 within 2 mm of their gap. 16 were lifted off it to bring a finger out, the others rest over
+- 175 of 185 palms settled, 148 within 2 mm of their gap. 29 were lifted off it to bring a finger out, the others rest over
   a hollow or an edge.
-- Whole fingers, before and after they were looked at whole, with the side told by the winding number, with the arm's way round a body, and with a palm that
-  goes elsewhere for a finger (bones looked at in six places instead of three, by the bench in twelve instead of six):
+- Whole fingers, before and after they were looked at whole, with the side told by the winding number, with the arm's way round a body, with a palm that
+  goes elsewhere for a finger, and with fingers that open as a hand's do (2026-12-23) (bones looked at in six places instead of three, by the bench in twelve instead of six):
 
-  | | only tips lifted out | whole fingers | winding number | the arm's way | elsewhere |
-  |---|---|---|---|---|---|
-  | Palms with a fingertip more than 15 mm inside | 3 | 0 | 0 | 0 | 0 |
-  | with any part more than 5 / 10 / 15 mm inside | 116 / 77 / 47 | 106 / 28 / 9 | 103 / 27 / 8 | 107 / 37 / 12 | 92 / 27 / 0 |
-  | the deepest part | 99 mm | 25 mm | 25 mm | 58 mm | 15 mm |
-  | more than 15 mm inside and not named | 44 | 1, by under 2 mm | 2, up to 18.5 mm | 4 | 0 |
-  | Palms within 2 mm of their gap | 167 | 157 | 149 | 150 | 153 |
-  | Fingers that touch, of 895 | 704 | 711 | 693 | 711 | 723 |
-  | A palm, on average / at most | 3.7 / 18.4 ms | 3.9 / 17.9 ms | 5.0 / 27.4 ms | 5.2 / 21.7 ms | 6.4 / 21.7 ms |
+  | | only tips lifted out | whole fingers | winding number | the arm's way | elsewhere | as a hand's |
+  |---|---|---|---|---|---|---|
+  | Palms with a fingertip more than 15 mm inside | 3 | 0 | 0 | 0 | 0 | 0 |
+  | with any part more than 5 / 10 / 15 mm inside | 116 / 77 / 47 | 106 / 28 / 9 | 103 / 27 / 8 | 107 / 37 / 12 | 92 / 27 / 0 | 93 / 28 / 4 |
+  | the deepest part | 99 mm | 25 mm | 25 mm | 58 mm | 15 mm | 16 mm |
+  | more than 15 mm inside and not named | 44 | 1, by under 2 mm | 2, up to 18.5 mm | 4 | 0 | 4, by about 1 mm |
+  | Palms within 2 mm of their gap | 167 | 157 | 149 | 150 | 153 | 148 |
+  | Fingers that touch, of 895 | 704 | 711 | 693 | 711 | 723 | 795 |
+  | A palm, on average / at most | 3.7 / 18.4 ms | 3.9 / 17.9 ms | 5.0 / 27.4 ms | 5.2 / 21.7 ms | 6.4 / 21.7 ms | 6.0 / 19.3 ms |
 
 - The bench ends sound on the 37 and on `reader-tops`. On `reader-builds` it ends "FAILED" for one line on `mens_overcoat`: with the ankle on the other knee the
   knee goes from a swing of 1.5 degrees to one of 9.3 in one step, 46 mm, as the nearer hollow closes. It was so before (51 mm).
@@ -330,6 +335,34 @@ inside past 17 mm, as the bench looks at more places of it than the solve. It fa
 - Drags in steps of 1 mm from 3 cm outside to 12 cm under the skin, 333,000 steps on `reader`: the palm shown moves over 5 cm in one 1,255 times instead of 1,472, over 2 cm 4,234
   instead of 4,191. The few more come from over 6 cm deep, where the palm used to stay in the body and now follows the nearest skin; its longest step there is 192 mm, over to the
   body's other side, before 96, the fall into the body. In the 315,000 with palm and hand nearly still a finger's joint turns over 5 degrees 787 times, over 10 137 and over 20 6 times, 24 at most.
+- **Since fingers open as a hand's do** the same drops still leave no palm inside. A finger is over 17 mm in 22, 1 and 0 times instead of 2, 0 and 0, 19 mm at most, 20 of them on the chest: the
+  solve, which looks at fewer places of a finger, has none of them over 15. Settled with nothing inside: 8,926, 2,864 and 1,386, 0.4 to 1.2% fewer; backed out by more than 2 cm 525, 234 and 105 instead of 443, 223 and 95. A finger's joint turns over 5 degrees under a nearly still palm 614
+  times instead of 787 on `reader`, over 20 never.
+
+`-- rests <folder> [name] [timed]` tells how natural a hand let go looks: standing, striding and sitting, the arm hanging or held forward, the hand flat, relaxed, cupped and gripping, left and
+right, dragged to 1 to 5.5 cm off 13 places of the own body and 8 of a partner's and let go there, the limb and the whole arm in turn. Vanilla skeletons get the end joints body mods have. It fails when a
+finger is bent back past what a hand does. Before fingers opened as a hand's do, and now (2026-12-23), of the hands that settle:
+
+| | `reader` (37) | `reader-builds` (11) | `reader-tops` (6) |
+|---|---|---|---|
+| Hands let go | 37,296 | 11,088 | 6,048 |
+| that settle | 28,007 -> 28,041 | 8,594 -> 8,638 | 4,557 -> 4,571 |
+| a base joint over 30° back | 3.5% -> 0 | 3.7% -> 0 | 2.7% -> 0 |
+| a middle joint over 5° | 16.3% -> 0 | 24.7% -> 0 | 21.6% -> 0 |
+| an end joint over 10° | 5.8% -> 0 | 14.7% -> 0 | 13.3% -> 0 |
+| the worst of the three joints | 45 / 40 / 40° -> 30 / 5 / 10° | the same | the same |
+| the wrist off its rest, in the middle / 95% | 65 / 115° -> 64 / 112° | 68 / 114 -> 67 / 113 | 71 / 112 -> 71 / 111 |
+| the wrist within 15° of an end of its range | 29.0% -> 23.3% | 32.2% -> 25.9% | 30.8% -> 24.8% |
+| the hand turned by letting go, in the middle / 95% | 15 / 96° -> 15 / 96° | 30 / 97 -> 30 / 98 | 30 / 98 -> 16 / 96 |
+| within 2 mm of the gap | 24,610 -> 25,224 | 7,300 -> 7,553 | 3,558 -> 3,875 |
+| three fingers touch | 22,066 -> 25,729 | 6,660 -> 7,950 | 3,501 -> 4,147 |
+| fingers that touch | 98,609 -> 111,507 | 29,502 -> 34,504 | 15,495 -> 18,035 |
+| the palm's middle inside | 2 -> 0 | 0 -> 0 | 0 -> 0 |
+| a finger over 17 mm inside, settled or not | 42 -> 23 | 5 -> 8 | 0 -> 0 |
+
+- The wrist stays near an end of its range mostly on the partner's belly, hip and thigh fronts and the own lower back (68 to 88% of the hands there on `reader-builds`).
+- **Time**, the processor's, with the default budgets, before and after in turns on a PC at full load: a dragged frame 0.70 -> 0.75 ms on `vanilla_c0801`,
+  1.38 -> 1.55 on `hrbody_chubby` and 1.70 -> 1.92 on `cotton_kurta`; a release 4.3 -> 4.4, 10.6 -> 10.7 and 7.9 -> 8.0, 95% of them 17 -> 16, 32 -> 33 and 23 -> 23.
 
 `-- limbs <folder> [name]` checks the sides, legs and palms on the face against the exact winding number, triangle by triangle, of the body built
 in the pose asked about. On the same 37, before and after the side became the winding number's and a leg's own hips stopped counting:
