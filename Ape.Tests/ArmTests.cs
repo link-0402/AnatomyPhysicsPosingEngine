@@ -99,21 +99,7 @@ static partial class ArmTests
         check($"{s} writes the arm it tested", off < 1e-4f && Same(read, p.Angles, .05f), $"off by {off * 1000:F3} mm, {read} for {p.Angles}");
 
         // Each finger where its tested limb lies.
-        float finger = 0;
-        for (int i = 0; i < ArmRig.Fingers; i++)
-        {
-            int bone = s.Rig.FingerBones[i];
-            for (int part = 0; part < 2; part++)
-            {
-                var limb = ArmPose.FingerSweep(s.Rig, s.Frame, i, part, p.Grip[i], p.WristAt, p.Hand);
-                var along = Vector3.TransformNormal(Vector3.Normalize(new(model[bone].M11, model[bone].M12, model[bone].M13)), s.World);
-                finger = MathF.Max(finger, Angle(along, limb.B - limb.A));
-                var root = At(bone);
-                var line = Vector3.Normalize(limb.B - limb.A);
-                finger = MathF.Max(finger, (root + line * Vector3.Dot(limb.A - root, line) - limb.A).Length() * 1000);
-                for (int b = 0; b < model.Length; b++) if (part == 0 && s.Body.Bones[b].Parent == s.Rig.FingerBones[i]) bone = b;
-            }
-        }
+        float finger = FingersOff(s, model, p, p.Opposed);
         check($"{s} writes the bent fingers it tested", finger < .1f, $"off by {finger:F3} mm or degrees");
 
         float others = 0, sizes = 0, link = 0;

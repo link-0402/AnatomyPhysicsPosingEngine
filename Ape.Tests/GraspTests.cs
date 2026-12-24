@@ -22,7 +22,11 @@ static partial class ArmTests
         GraspOn(check, s, "a thin shaft ahead", new(0, .95f, .36f), new(0, .95f, .16f), true, -.006f);
         GraspOn(check, s, "a thick shaft ahead", new(0, .95f, .36f), new(0, .95f, .16f), true, .017f);
         GraspOn(check, s, "own thick shaft, the thumb to its root", new(0, .86f, .1f), new(0, .9f, .28f), false, .008f);
+        // The belly in the way at the root end only.
+        GraspOn(check, s, "own thick shaft up the belly", new(0, .86f, .1f), new(0, .98f, .24f), true, .017f);
+        GraspOn(check, s, "own thick shaft", new(0, .86f, .1f), new(0, .9f, .28f), true, .017f);
         FingerIn(check, s);
+        if (!s.Rig.Left) GameHand(check);
         ShaftRegion(check, s);
     }
 
@@ -62,15 +66,160 @@ static partial class ArmTests
         }
     }
 
+    // How a held grasp goes: every frame against the same choices as a frame before, made again on what is held as it is now. What is
+    // left over is the choices' own doing, not the stroke's or the body's.
+    sealed class Motion(Scene s, ArmGrasp grasp, float dt, float settles = 4)
+    {
+        const float Around = 90, Swing = 120, Collar = 30; // degrees a second, as ArmGrasp has them
+        GraspSetting set = grasp.Setting;
+        GraspTold told = grasp.Tell();
+        Vector3 wristAt = s.Frame.ToWorld(grasp.Pose.WristAt), elbowAt = s.Frame.ToWorld(grasp.Pose.ElbowAt);
+        Grip grip = grasp.Pose.Grip;
+        readonly float[] way = new float[4], since = new float[4];
+        float share; // of what the choices may change in a frame, the most used
+        float most, wrist, elbow, wristRaw, elbowRaw, over, finger;
+        int frames, changes, back, lost, behind, stopped;
+        float cleared, settledAt;
+        float deepArm, deepHand, settled; // settled: the arm after the first seconds
+        public string Why = "";
+
+        public int Lost => lost;
+        public bool Kept => share <= 1.01f && over <= .0002f;
+        public bool Arrived => lost == 0 && behind == 0;
+        public float Settled => settled;
+
+        public void Gone(string why)
+        {
+            if (lost++ == 0) Why = why;
+        }
+
+        /// <param name="made">The grasp these numbers make on what is held as it is now, at a place.</param>
+        /// <param name="unit">Metres to one of the place.</param>
+        public void Frame(float asked, Func<GraspTold, float, ArmPose> made, float unit, IBodyClearance? truth, int inserted = 0)
+        {
+            var now = grasp.Setting;
+            var by = new Vector4(MathF.IEEERemainder(now.Around - set.Around, 360), now.Swing - set.Swing, now.Raise - set.Raise, now.Forward - set.Forward);
+            var size = Vector4.Abs(by);
+            frames++;
+            if (MathF.Max(MathF.Max(size.X, size.Y), MathF.Max(size.Z, size.W)) > .5f) changes++;
+            most = MathF.Max(most, MathF.Max(MathF.Max(size.X, size.Y), MathF.Max(size.Z, size.W)));
+            share = MathF.Max(share, MathF.Max(MathF.Max(size.X / Around, size.Y / Swing), MathF.Max(size.Z, size.W) / Collar) / dt);
+            // A choice that turns back after a degree or more.
+            for (int i = 0; i < 4; i++)
+            {
+                if (by[i] * way[i] < 0)
+                {
+                    if (MathF.Abs(since[i]) >= 1) back++;
+                    since[i] = 0;
+                }
+                if (by[i] != 0) way[i] = by[i];
+                since[i] += by[i];
+            }
+            // At the ask, wherever the joints let these choices be.
+            if (MathF.Abs(grasp.Along - asked) * unit > .0005f)
+            {
+                var there = made(grasp.Tell(), asked);
+                _ = there.Reaches && ArmLimits.Keep(there.Angles).Most <= .999f ? behind++ : stopped++;
+            }
+            var kept = made(told with { Along = float.NaN }, grasp.Along);
+            var (w, e) = (s.Frame.ToWorld(grasp.Pose.WristAt), s.Frame.ToWorld(grasp.Pose.ElbowAt));
+            if (kept.Reaches)
+            {
+                float own = Vector3.Distance(w, s.Frame.ToWorld(kept.WristAt));
+                wrist = MathF.Max(wrist, own);
+                elbow = MathF.Max(elbow, Vector3.Distance(e, s.Frame.ToWorld(kept.ElbowAt)));
+                over = MathF.Max(over, own - size.X * .0174533f * .16f); // the wrist is no further than that from what it goes round
+            }
+            wristRaw = MathF.Max(wristRaw, Vector3.Distance(w, wristAt));
+            elbowRaw = MathF.Max(elbowRaw, Vector3.Distance(e, elbowAt));
+            for (int f = 0; f < ArmRig.Fingers; f++) finger = MathF.Max(finger, Vector2.Distance(grip[f], grasp.Pose.Grip[f]));
+            if (truth != null)
+            {
+                var (arm, hand) = Depth(s, grasp.Pose, truth, inserted);
+                (deepArm, deepHand) = (MathF.Max(deepArm, arm), MathF.Max(deepHand, hand));
+                if (arm > .001f) cleared = frames * dt;
+                if (frames * dt > settles && arm > settled) (settled, settledAt) = (arm, asked);
+            }
+            (set, told, wristAt, elbowAt, grip) = (now, grasp.Tell(), w, e, grasp.Pose.Grip);
+        }
+
+        public override string ToString() =>
+            $"lost {lost}{Why}, short of the ask {behind}, past the joints {stopped} of {frames}; choices jump {changes} times, {most:F1} degrees at most, turn back {back} times; " +
+            $"by themselves they move the wrist {wrist * 1000:F1} mm a frame, the elbow {elbow * 1000:F1}; in all {wristRaw * 1000:F1} and {elbowRaw * 1000:F1}; fingers {finger:F1} degrees; " +
+            $"deepest arm {deepArm * 1000:F1} mm, {settled * 1000:F1} once settled, at {settledAt:F2}, last in it after {cleared:F1} s, hand {deepHand * 1000:F1}";
+    }
+
+    // How deep the arm and the hand are in the body's mesh, metres past what may press in.
+    static (float Arm, float Hand) Depth(Scene s, ArmPose p, IBodyClearance truth, int inserted = 0)
+    {
+        float arm = 0, hand = 0;
+        int k = 0;
+        foreach (var (sweep, press) in s.Limbs(p, 0))
+        {
+            int finger = k - 3 - ArmRig.PalmLimbs;
+            if (finger < 0 || (inserted >> (finger / 2) & 1) == 0)
+            {
+                float deep = -truth.Query(sweep, s.Own, 1).Gap - press;
+                if (k < 3) arm = MathF.Max(arm, deep);
+                else hand = MathF.Max(hand, deep);
+            }
+            k++;
+        }
+        return (arm, hand);
+    }
+
+    // The body, moved against the arm.
+    sealed class Shifted(IBodyClearance inner) : IBodyClearance
+    {
+        public Vector3 By;
+        public BodySnapshot Snapshot => inner.Snapshot;
+        public Clearance Query(in Sweep sweep, ReadOnlySpan<Part> exclude = default, float compression = 0) =>
+            inner.Query(new Sweep(sweep.A - By, sweep.B - By, sweep.RadiusA, sweep.RadiusB), exclude, compression);
+    }
+
+    // What moves while a stroke goes on, in the body's space: what is held, and the body by the arm. Which way the tube runs and the arm lies.
+    static readonly (string Name, float Hertz, Func<float, Vector3, Vector3> Held, Func<float, Vector3, Vector3> Body)[] motions =
+    [
+        ("nothing else moves", 2, (_, _) => default, (_, _) => default),
+        ("slow, nothing else moves", 1 / 6f, (_, _) => default, (_, _) => default),
+        ("the tube sways 2 mm", 2, (t, _) => Sway(t), (_, _) => default),
+        ("the tube thrusts 3 cm", 2, (t, way) => way * (.015f * MathF.Sin(t * MathF.Tau * 2 + 1)), (_, _) => default),
+        ("the body comes in 2 cm", 2, (_, _) => default, (t, arm) => arm * (.01f - .01f * MathF.Cos(t * MathF.Tau * .5f))),
+        ("all of it", 2, (t, way) => Sway(t) + way * (.015f * MathF.Sin(t * MathF.Tau * 1.7f)), (t, arm) => arm * (.01f - .01f * MathF.Cos(t * MathF.Tau * .8f))),
+    ];
+
+    static Vector3 Sway(float t) => new(.002f * MathF.Sin(t * MathF.Tau), .002f * MathF.Sin(t * MathF.Tau * 1.3f), .001f * MathF.Sin(t * MathF.Tau * .7f));
+
+    static Vector3 ArmWards(Scene s) => Vector3.Normalize(new Vector3(s.Rig.Left ? 1 : -1, 0, 1));
+
+    // Low on a shaft, and round one 4 cm thicker, an arm may be clear nowhere: it takes hold a little in the body rather than not at all.
+    static void GraspDeep(Action<string, bool, string> check, Scene s, string what, Vector3 root, Vector3 tip, bool toTip, float more)
+    {
+        foreach (var (share, thicker) in new[] { (.45f, 0f), (.1f, 0f), (.45f, .04f), (.1f, .04f) })
+        {
+            var tube = TubeOf(s, root, tip, more + thicker);
+            var grasp = new ArmGrasp(s.Rig);
+            ArmState state;
+            int calls = 0;
+            do state = grasp.Tube(s.Frame, tube, share, toTip, s.Points, s.Own, default, 1 / 60f);
+            while (state == ArmState.Searching && ++calls < 5000);
+            var (arm, hand) = state == ArmState.Held ? Depth(s, grasp.Pose, s.Mesh) : (float.NaN, float.NaN);
+            var text = new ArmGrasp(s.Rig) is var other && other.Tube(s.Frame, tube, share, toTip, s.Points, s.Own, default, 1 / 60f) == ArmState.Searching ? other.Choices(s.Frame, s.Points, 0, out float least) : throw new InvalidOperationException();
+            check($"{s} {what}{(thicker > 0 ? ", 4 cm thicker" : "")}, taken at {share}", state == ArmState.Held == least >= -.03f,
+                $"{state} after {calls} calls, arm {arm * 1000:F1} mm deep, hand {hand * 1000:F1}; {text}");
+        }
+    }
+
     static void GraspOn(Action<string, bool, string> check, Scene s, string what, Vector3 root, Vector3 tip, bool toTip = true, float more = 0)
     {
+        GraspDeep(check, s, what, root, tip, toTip, more);
         var tube = TubeOf(s, root, tip, more);
         var grasp = new ArmGrasp(s.Rig);
         ArmState state;
         int calls = 0;
         do state = grasp.Tube(s.Frame, tube, .45f, toTip, s.Points, s.Own, default, 1 / 60f);
         while (state == ArmState.Searching && ++calls < 2000);
-        check($"{s} {what}: a hand round it", state == ArmState.Held, $"{state} after {calls} calls{(state == ArmState.Held ? "" : ", " + grasp.Choices(s.Frame, s.Points, 4))}");
+        check($"{s} {what}: a hand round it", state == ArmState.Held, $"{state} after {calls} calls{(state == ArmState.Held ? "" : ", " + grasp.Choices(s.Frame, s.Points, 2, out _))}");
         if (state != ArmState.Held) return;
 
         // The palm on the tube's skin, the fingers round it, nothing in it.
@@ -121,59 +270,74 @@ static partial class ArmTests
                 from = to;
             }
         }
-        bool opposite = round[..^1].All(r => r * round[^1] < 0) && begins[..^1].All(b => b * begins[^1] < 0);
+        float slant = MathF.Abs(Vector3.Dot(Vector3.Normalize(limbs[^2].B - limbs[^2].A), way)); // not along the tube
+        bool opposite = slant < .35f && round[..^1].All(r => r * round[^1] < 0) && begins[..^1].All(b => b * begins[^1] < 0);
         float onFingers = limbs[^2..].Min(t => limbs[..^2].Min(l => GraspTube.Gap(t, l)));
         check($"{s} {what}: the thumb round it against the fingers", opposite && (radius < .02f || MathF.Abs(round[^1]) >= 45) && MathF.Min(thumb, onFingers) <= .002f && onFingers >= -.0015f,
-            $"radius {radius * 1000:F1} mm, thumb {round[^1]:F0} degrees round, fingers {string.Join(" ", round[..^1].Select(r => $"{r:F0}"))}, bends {p.Grip[^1]:F0}, gap {thumb * 1000:F1} mm, to the fingers {onFingers * 1000:F1} mm");
+            $"radius {radius * 1000:F1} mm, thumb {round[^1]:F0} degrees round, fingers {string.Join(" ", round[..^1].Select(r => $"{r:F0}"))}, bends {p.Grip[^1]:F0}, gap {thumb * 1000:F1} mm, to the fingers {onFingers * 1000:F1} mm, slant {slant:F2}");
+        GraspThumb(check, s, what, tube, toTip);
         float clear = Clear(s, p);
         check($"{s} {what}: the arm stays out of the body", clear >= 0, $"{clear * 1000:F1} mm");
 
-        // A stroke: 10 cm, twice a second, for 5 s.
-        int lost = 0, behind = 0;
-        float lowest = 1;
-        string why = "";
-        float jump = 0, deepestNow = 0;
-        var times = new List<double>();
-        long bytes = 0;
-        var before = grasp.Setting;
-        for (int i = 1; i <= 300; i++)
+
+        // Strokes of 10 cm twice a second, and what else may move meanwhile.
+        var along = Vector3.Normalize(tip - root);
+        ArmPose Made(GraspTold t, float at) => ArmGrasp.Build(s.Rig, s.Frame, tube, at, t);
+        var moved = new Shifted(s.Points);
+        var truth = new Shifted(s.Mesh);
+        // Whether any arm the joints take easily is clear all along the stroke, by a search of the test's own.
+        bool clearOne = false;
+        for (int a = 0; a < 24 && !clearOne; a++)
+            for (int w = -12; w <= 12 && !clearOne; w++)
+                for (int c = 0; c < 9 && !clearOne; c++)
+                {
+                    var set = grasp.Tell() with { Setting = new(a * 15 - 180, 0, w * 10, (c / 3 - 1) * 10, (c % 3 - 1) * 10) };
+                    clearOne = new[] { .17f, .45f, .73f }.All(at => Made(set with { Along = float.NaN }, at) is { Reaches: true } p && ArmLimits.Take(p.Angles).Most <= 1 && Depth(s, p, s.Points) is { Arm: <= 0, Hand: <= 0 });
+                }
+        Console.WriteLine($"     {s} {what}: a clear arm all along {(clearOne ? "exists" : "does not exist")}");
+        foreach (var (name, hertz, held, bodyAt) in motions)
         {
-            float share = .45f + .28f * MathF.Sin(i / 60f * MathF.Tau * 2);
-            long had = GC.GetAllocatedBytesForCurrentThread();
-            long start = Stopwatch.GetTimestamp();
-            var now = grasp.Tube(s.Frame, tube, share, toTip, s.Points, s.Own, default, 1 / 60f);
-            var took = Stopwatch.GetElapsedTime(start).TotalMilliseconds;
-            bytes += GC.GetAllocatedBytesForCurrentThread() - had;
-            times.Add(took);
-            if (now != ArmState.Held)
+            // The left arm is the right one mirrored: the first and the last will do.
+            if (s.Rig.Left && !ends(name)) continue;
+            foreach (int fps in name == "all of it" && !s.Rig.Left ? new[] { 60, 24, 144 } : [60])
             {
-                if (lost++ == 0) why = $" at {share:F2}, {now}: {grasp.Why(s.Frame, s.Points)}";
-                grasp.Release();
-                continue;
+                int count = hertz < 1 ? 36 * fps : fps > 60 ? 4 * fps : 12 * fps;
+                float dt = 1f / fps, wide = name == "all of it" ? .4f : .28f;
+                var motion = new Motion(s, grasp, dt, hertz < 1 ? 14 : 4);
+                var times = new List<double>(count);
+                long bytes = 0;
+                int asks = 0;
+                for (int i = 1; i <= count; i++)
+                {
+                    float t = i * dt, share = .45f + wide * MathF.Sin(t * MathF.Tau * hertz);
+                    Fill(tube, s, root, tip, held(t, along), more);
+                    moved.By = truth.By = Vector3.TransformNormal(bodyAt(t, ArmWards(s)), s.World);
+                    long had = GC.GetAllocatedBytesForCurrentThread();
+                    long start = Stopwatch.GetTimestamp();
+                    var now = grasp.Tube(s.Frame, tube, share, toTip, moved, s.Own, default, dt);
+                    times.Add(Stopwatch.GetElapsedTime(start).TotalMilliseconds);
+                    asks = Math.Max(asks, grasp.Queries);
+                    bytes += GC.GetAllocatedBytesForCurrentThread() - had;
+                    if (now != ArmState.Held)
+                    {
+                        motion.Gone($" (at {t:F2} s, {share:F2}, {now})");
+                        grasp.Release();
+                        continue;
+                    }
+                    motion.Frame(share, Made, tube.Length, i % 97 == 0 ? truth : i % 4 == 0 ? moved : null);
+                }
+                times.Sort();
+                string title = $"{s} {what}, strokes, {name}{(fps == 60 ? "" : $", {fps} fps")}";
+                check($"{title}: at the ask, the arm smooth", motion.Arrived && motion.Kept && (!still(name) || motion.Settled <= .001f || !clearOne), $"{motion}");
+                check($"{title}: costs little and allocates nothing", times[times.Count / 2] < .3 && bytes == 0 && (asks <= 60 || motion.Lost > 0),
+                    $"{asks} questions at most, median {times[times.Count / 2]:F3} ms, 99th {times[times.Count * 99 / 100]:F3} ms, {bytes} B");
             }
-            // Where a fresh search finds a hand (from .3 on), the hand is where it was asked to be; nearer the root it waits.
-            if (share >= .3f && MathF.Abs(grasp.Along - share) > .01f) behind++;
-            lowest = MathF.Min(lowest, grasp.Along);
-            var set = grasp.Setting;
-            jump = MathF.Max(jump, MathF.Max(MathF.Abs(MathF.IEEERemainder(set.Around - before.Around, 360)), MathF.Abs(set.Swing - before.Swing)));
-            before = set;
-            if (i % 15 == 0) deepestNow = MathF.Min(deepestNow, Clear(s, grasp.Pose));
         }
-        times.Sort();
-        if (lost > 0)
-            foreach (float at in new[] { .17f, .3f, .45f, .6f, .73f })
-            {
-                var fresh = new ArmGrasp(s.Rig);
-                int n = 0;
-                ArmState got;
-                do got = fresh.Tube(s.Frame, tube, at, toTip, s.Points, s.Own, default, 1 / 60f);
-                while (got == ArmState.Searching && ++n < 3000);
-                Console.WriteLine($"     at {at}: {got} after {n} calls{(got == ArmState.Held ? $", {fresh.Setting}" : "")}");
-            }
-        check($"{s} {what}: holds a stroke of 10 cm twice a second", lost == 0 && behind == 0 && jump <= 10 && deepestNow >= 0,
-            $"lost {lost}{why}, behind {behind}, down to {lowest:F2}, choices jump {jump:F1} degrees at most, clear by {deepestNow * 1000:F1} mm");
-        check($"{s} {what}: a stroke costs little and allocates nothing", times[times.Count / 2] < .3 && bytes == 0,
-            $"median {times[times.Count / 2]:F3} ms, 99th {times[times.Count * 99 / 100]:F3} ms, {bytes} B");
+        static bool ends(string name) => name == motions[0].Name || name == motions[^1].Name;
+        static bool still(string name) => name.EndsWith("nothing else moves");
+        Fill(tube, s, root, tip, default, more);
+        for (int i = 0; i < 120 && (i == 0 || grasp.State != ArmState.Held); i++) grasp.Tube(s.Frame, tube, .45f, toTip, s.Points, s.Own, default, 1 / 60f);
+        if (grasp.State != ArmState.Held) return;
 
         // Told, and made again from bones alone on the same tube.
         var told = grasp.Tell();
@@ -207,30 +371,44 @@ static partial class ArmTests
                 $"{off:F2} degrees off the held hand ({offStaying:F2} as told), deepest {deep * 1000:F1} mm, furthest {far * 1000:F1} mm");
         }
 
-        // The tube sways 2 mm while held, and while the hand waits where it can go no further (asked for the root).
+        // A tube moved 6 cm aside and ahead: other choices are best, and they are gone to no faster for it. A frame that took no time, or less,
+        // changes none, and one that took seconds no more than a tenth of one would.
+        float fastest = 0, stopped = 0, hitch = 0;
+        Fill(tube, s, root, tip, new((s.Rig.Left ? 1 : -1) * .04f, 0, .045f), more);
+        for (int i = 0; i < 240; i++)
+        {
+            float seconds = i % 60 == 59 ? 3 : i % 60 == 29 ? 0 : i % 60 == 30 ? -1 : i % 60 == 31 ? float.NaN : 1 / 60f;
+            var was = grasp.Setting;
+            if (grasp.Tube(s.Frame, tube, .45f, toTip, s.Points, s.Own, default, seconds) != ArmState.Held) break;
+            float by = MathF.Max(MathF.Abs(MathF.IEEERemainder(grasp.Setting.Around - was.Around, 360)) / 90, MathF.Max(MathF.Abs(grasp.Setting.Swing - was.Swing) / 120,
+                MathF.Max(MathF.Abs(grasp.Setting.Raise - was.Raise), MathF.Abs(grasp.Setting.Forward - was.Forward)) / 30));
+            if (seconds == 3) hitch = MathF.Max(hitch, by);
+            else if (seconds == 1 / 60f) fastest = MathF.Max(fastest, by * 60);
+            else stopped = MathF.Max(stopped, by);
+        }
+        check($"{s} {what}: no faster after a jump of the tube or a long frame", grasp.State == ArmState.Held && fastest <= 1.01f && stopped == 0 && hitch <= .101f,
+            $"{grasp.State}, {fastest:F2} of its speed at most, {stopped:F3} s in a frame of none, {hitch:F3} s in one of three");
+        Fill(tube, s, root, tip, new(0, 0, 1), more);
+        var away = grasp.Tube(s.Frame, tube, .45f, toTip, s.Points, s.Own, default, 1 / 60f);
+        Fill(tube, s, root, tip, default, more);
+        for (int i = 0; i < 300; i++) grasp.Tube(s.Frame, tube, .45f, toTip, s.Points, s.Own, default, 1 / 60f);
+        check($"{s} {what}: lets go of a tube a metre away, not before", away == ArmState.Lost && grasp.State == ArmState.Held, $"{away}, then {grasp.State}");
+        if (grasp.State != ArmState.Held) return;
+
+        // The hand asked to stay, in the middle and at the root, while the tube sways.
         foreach (float at in new[] { .5f, 0f })
         {
-            int gone = 0;
-            float wrists = 0;
-            var last = s.Frame.ToWorld(grasp.Pose.WristAt);
-            for (int i = 1; i <= 240; i++)
+            grasp.Tube(s.Frame, tube, at, toTip, s.Points, s.Own, default, 1 / 60f);
+            var motion = new Motion(s, grasp, 1 / 60f);
+            for (int i = 1; i <= 480; i++)
             {
-                float t = i / 60f;
-                Fill(tube, s, root, tip, new Vector3(.002f * MathF.Sin(t * MathF.Tau), .002f * MathF.Sin(t * MathF.Tau * 1.3f), .001f * MathF.Sin(t * MathF.Tau * .7f)), more);
-                var now = grasp.Tube(s.Frame, tube, at, toTip, s.Points, s.Own, default, 1 / 60f);
-                if (now != ArmState.Held)
-                {
-                    gone++;
-                    continue;
-                }
-                var w = s.Frame.ToWorld(grasp.Pose.WristAt);
-                if (i > 30) wrists = MathF.Max(wrists, Vector3.Distance(w, last));
-                last = w;
+                Fill(tube, s, root, tip, Sway(i / 60f), more);
+                if (grasp.Tube(s.Frame, tube, at, toTip, s.Points, s.Own, default, 1 / 60f) == ArmState.Held) motion.Frame(at, Made, tube.Length, i % 97 == 0 ? s.Mesh : i % 4 == 0 ? s.Points : null);
+                else motion.Gone(" ");
             }
             Fill(tube, s, root, tip, default, more);
-            check($"{s} {what}: held at {at} while the tube sways 2 mm", gone == 0 && wrists < .01f,
-                $"not held {gone} of 240, at {grasp.Along:F2}, the wrist moved {wrists * 1000:F1} mm a frame at most");
-            if (gone > 0) return;
+            check($"{s} {what}: held at {at} while the tube sways 2 mm", motion.Arrived && motion.Kept, $"{motion}");
+            if (motion.Lost > 0) return;
         }
     }
 
@@ -263,7 +441,7 @@ static partial class ArmTests
             int calls = 0;
             do state = grasp.Finger(s.Frame, opening, .02f, inserted, s.Points, s.Own, 1 / 60f);
             while (state == ArmState.Searching && ++calls < 3000);
-            check($"{s} {what} in: held", state == ArmState.Held, $"{state} after {calls} calls{(state == ArmState.Held ? "" : ", " + grasp.Choices(s.Frame, s.Points, 4))}");
+            check($"{s} {what} in: held", state == ArmState.Held, $"{state} after {calls} calls{(state == ArmState.Held ? "" : ", " + grasp.Choices(s.Frame, s.Points, 2, out _))}");
             if (state != ArmState.Held) continue;
             var p = grasp.Pose;
             // The inserted fingers' tips where they were asked to be, the rest of the hand outside.
@@ -280,21 +458,36 @@ static partial class ArmTests
             float clear = Clear(s, p, inserted);
             check($"{s} {what} in: the tip where asked, the rest outside", off < .001f && clear >= 0, $"off by {off * 1000:F2} mm, clear by {clear * 1000:F1} mm, {grasp.Setting}");
 
-            int lost = 0;
-            float worst = float.PositiveInfinity;
-            for (int i = 1; i <= 180; i++)
+            // In and out from 1 to 3 cm, and what else may move meanwhile.
+            var steps = Vector3.Normalize(Vector3.TransformNormal(opening.In, Matrix4x4.Transpose(s.World)));
+            var moved = new Shifted(s.Points);
+            var truth = new Shifted(s.Mesh);
+            foreach (var (name, hertz, held, bodyAt) in motions)
             {
-                float depth = .02f + .01f * MathF.Sin(i / 60f * MathF.Tau * 1.5f);
-                if (grasp.Finger(s.Frame, opening, depth, inserted, s.Points, s.Own, 1 / 60f) != ArmState.Held)
+                if (s.Rig.Left && name != motions[0].Name && name != motions[^1].Name) continue;
+                var here = opening;
+                ArmPose Made(GraspTold t, float at) => ArmGrasp.Build(s.Rig, s.Frame, here, at, t);
+                var motion = new Motion(s, grasp, 1 / 60f, hertz < 1 ? 14 : 4);
+                for (int i = 1; i <= (hertz < 1 ? 1800 : 720); i++)
                 {
-                    lost++;
-                    grasp.Release();
-                    continue;
+                    float t = i / 60f, depth = .02f + .01f * MathF.Sin(t * MathF.Tau * (hertz < 1 ? hertz : 1.5f));
+                    // The opening goes with the body it is in.
+                    var by = Vector3.TransformNormal(held(t, steps) + bodyAt(t, ArmWards(s)), s.World);
+                    here = opening with { Entry = opening.Entry + by };
+                    moved.By = truth.By = by;
+                    if (grasp.Finger(s.Frame, here, depth, inserted, moved, s.Own, 1 / 60f) != ArmState.Held)
+                    {
+                        motion.Gone($" (at {t:F2} s)");
+                        grasp.Release();
+                        continue;
+                    }
+                    motion.Frame(depth, Made, 1, i % 97 == 0 ? truth : i % 4 == 0 ? moved : null, inserted);
                 }
-                if (i % 10 == 0) worst = MathF.Min(worst, Clear(s, grasp.Pose, inserted));
+                check($"{s} {what} in, in and out, {name.Replace("tube", "opening")}: at the ask, the arm smooth",
+                    motion.Arrived && motion.Kept && (!name.EndsWith("nothing else moves") || motion.Settled <= .001f), $"{motion}");
             }
-            check($"{s} {what} in: in and out 1 to 3 cm", lost == 0 && worst >= 0, $"lost {lost}, clear by {worst * 1000:F1} mm");
 
+            for (int i = 0; i < 120 && (i == 0 || grasp.State != ArmState.Held); i++) grasp.Finger(s.Frame, opening, .02f, inserted, s.Points, s.Own, 1 / 60f);
             var told = grasp.Tell();
             var bare = new ArmRig(new BodyData(s.Body.Bones.ToArray(), [], [], [], []), s.Rig.Left);
             var frame = bare.Read(s.Model, s.World);

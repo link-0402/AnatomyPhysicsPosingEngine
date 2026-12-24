@@ -270,11 +270,23 @@ if (grasp.State == ArmState.Held) grasp.Pose.Write(rig, frame, model, modelToWor
   gives it a region, `BodyData.Shaft`), so the mesh's shaft is left out of the queries.
 - In an opening the inserted fingers are tested only outside a channel 1 cm wider than the opening, from 15 mm outside it.
   The channel widens by how far the inserted fingers lie apart. The other fingers curl, opened as far as they must be to stay out of the body.
-- The arm keeps the solver's 3 mm reserve when found. The hand only has to be clear, since it rests on what it holds.
-- The place along the tube or the depth may change every frame, and the hand goes along with its choices. Where they no
-  longer fit, the nearest ones that do are taken, also back from past the joints' limits for a search. Where none does, the hand goes as far as it can and waits there,
-  2 mm short, stepping back if the body sways in. `Along`
-  says where it is. A hand is about 8 cm wide, so on your own 18 cm shaft it reaches down to about a fifth of the way.
+- A search takes the most comfortable arm that is clear, with the solver's 3 mm reserve; the hand only has to be clear, since it
+  rests on what it holds. Where none is clear it takes the one whose comfort and depth in the body together cost least, none of
+  its limbs more than 3 cm deeper than it may press in. Only past that is a grasp refused.
+
+A held grasp keeps to these, in this order:
+
+1. The hand is where it is asked to be, every frame. Only the arm's length and the joints' outer limits stop it: then it is as near
+   as they allow. `Along` says where it is.
+2. Nothing jumps. The way round changes by at most 90 degrees a second, the swing by 120, the collarbone by 30, a finger's bend by 240,
+   and they start and stop softly. A frame counts for a tenth of a second at most. Only a finger that would be in the tube opens at once.
+3. Staying out of the body is a price, not a condition: a limb 12 mm in it costs twice what an elbow swung
+   out 90 degrees does, more and more for every one further, and something for the first millimetre, so that a clear arm wins where one is near.
+   The grasp is never let go for it. `Room` is negative by how deep the arm is.
+
+The choices go toward a goal: each frame one neighbour of it, the smallest steps first, is weighed against it, at either end of the
+stroke made in the last 15 to 30 seconds in turn, so that they need not change within a stroke, not even within one of 6 seconds. It has to
+be better by a margin. So a held frame asks about the same every time, 35 questions round a tube, whatever moves.
 
 `grasp.Tell()` gives the choices, the fingers and how the hand lies on what it holds. `ArmGrasp.Build(rig, frame, tube, share, told)`
 (or with the opening and depth) makes the same hand on a rig of bones alone, to a thousandth of a millimetre, at whatever
@@ -282,8 +294,11 @@ place the stroke has there. Round a tube the told fingers follow its girth from 
 close or open by as much as that rig wraps them differently there, so its own guess of a finger's thickness cancels out.
 Along a stroke they stay within 0.03 degrees of the sender's own, where unchanged they were 2 to 5 off.
 
-On the made-up body a stroke of 11 cm twice a second holds every frame, at 0.18 ms a frame with the CPU fully busy, allocating
-nothing; so does a tube swaying 2 mm, held or waiting. A search takes 1 to 6 calls. A refused grasp is looked for again after a
+On the made-up body, strokes of 11 cm twice a second, once in 6 seconds, on a tube that sways or thrusts 3 cm, with the body coming in 2 cm
+and going out again, and with all of it at once: held every frame and at the ask wherever the joints allow it. By its own choices the wrist
+moves 1 mm a frame at most at 60 frames a second, 1.6 at 24. With the body still, an arm that can be clear is clear a second or two after the
+strokes begin. With it moving the arm is 4 to 18 mm in it at the lowest, and at a twentieth of your own shaft, with the hand itself in the
+belly, up to 48. A frame costs 0.17 to 0.35 ms with other programs busy, and allocates nothing. A search takes 1 to 6 calls, up to 40 where no arm is clear. A refused grasp is looked for again after a
 second, or at once when the ask moves 2 cm; meanwhile it says Refused, not Searching. On a shaft pointing at you the thumb
 toward its root needs the palm up, past that body's joints. Low on the front of the hips that body reaches no opening without leaning: the arm would lie in it.
 
@@ -297,6 +312,7 @@ dotnet run --project Ape.Tests -c Release -- armoutfits <folder> [names]
 dotnet run --project Ape.Tests -c Release -- armclips <file> <recording>
 dotnet run --project Ape.Tests -c Release -- grip <recording> [frame]
 dotnet run --project Ape.Tests -c Release -- gripoutfits <folder> [names]
+dotnet run --project Ape.Tests -c Release -- grasphands <folder> [name]
 dotnet run --project Ape.Tests -c Release -- way <recording> [frame]
 dotnet run --project Ape.Tests -c Release -- slide <recording> [frame] [right|left]
 dotnet run --project Ape.Tests -c Release -- slideoutfits <folder> [names]
@@ -314,6 +330,8 @@ tested and, on a body with skin on its hands, that the palm lies on the spot. Th
 step is tested with the points, every eighth against the mesh. Where it lets go, a dense look around the last arm says
 whether one was within a step after all. Last, the spot sways 3 mm for 16 seconds, and moves there and back are counted, of the arm and
 of each finger.
+
+`grasphands` closes the hands of the reader's characters round tubes of 9 to 24 mm: the thumb against the fingers, and no finger that jumps along strokes.
 
 `grip` measures how far palm and fingers of every held hand are from the mesh. `way` goes to held hands from the animated
 arm, from an arm at the side and from hands elsewhere, and measures the arm against the mesh all along, next to joints blended

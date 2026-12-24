@@ -122,6 +122,9 @@ if (args.Length >= 2 && args[0] == "arm")
     return ArmBench.Table(args[1], args.Length > 2 ? int.Parse(args[2]) : 199, args.Length > 3 ? args[3] : "") ? 0 : 1;
 if (args.Length >= 2 && args[0] == "grip")
     return GripBench.Table(args[1], args.Length > 2 ? int.Parse(args[2]) : 199) ? 0 : 1;
+// "grasphands <folder> [name]" closes real characters' hands round tubes.
+if (args.Length >= 2 && args[0] == "grasphands")
+    return ArmTests.HandsTable(args[1], args.Length > 2 ? args[2] : "") ? 0 : 1;
 if (args.Length >= 2 && args[0] == "way")
     return WayBench.Table(args[1], args.Length > 2 ? int.Parse(args[2]) : 199) ? 0 : 1;
 // "slide <recording> [frame] [right|left]" and "slideoutfits <folder> [names]" measure a hand dragged over the body.
