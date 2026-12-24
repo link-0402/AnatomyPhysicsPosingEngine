@@ -415,7 +415,7 @@ static class PartsTests
         var (at, radius) = third.At(turned);
         Check("parts: a ring goes with the body", Vector3.Distance(at, Vector3.Transform(third.Middle.Rest, turn)) < 1e-4f && MathF.Abs(radius - third.Radius) < 1e-4f && MathF.Abs(parts.Front!.HalfWidth(turned, Vector3.Transform(Hole, turn), Vector3.TransformNormal(Vector3.UnitY, turn)) - parts.Front.HalfWidth(model, Hole, Vector3.UnitY)) < 1e-5f);
         foreach (string bone in Hard) turned[full.BoneNamed(bone)] = Matrix4x4.CreateScale(1.5f) * turned[full.BoneNamed(bone)];
-        Check("parts: and grows with its bones", MathF.Abs(third.At(turned).Radius - third.Radius * 1.5f) < 1e-4f && ReferenceEquals(full.Parts(), parts) && third.Middle.Rebind(full) == null && parts.Shaft.Tip.Rebind(full) != null);
+        Check("parts: and grows with its bones", MathF.Abs(third.At(turned).Radius - third.Radius * 1.5f) < 1e-4f && ReferenceEquals(full.Parts(), parts) && third.Middle.Rebind(full) == null && parts.Shaft.Tip.Rebind(full) == null && parts.Tail!.Tip.Rebind(full) != null);
         Follow(parts, model);
         long bytes = GC.GetAllocatedBytesForCurrentThread();
         for (int i = 0; i < 10; i++) Follow(parts, model);

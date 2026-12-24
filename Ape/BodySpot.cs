@@ -132,7 +132,7 @@ public sealed class BodySpot {
     /// <summary>
     /// The same spot on another body: the bones carry it over, then it goes to the nearest place there facing the
     /// same way, on the same cover if that is within reach (metres), else on any. Null if nothing is, and for the middle of a
-    /// ball, which is measured anew.
+    /// ball or a shaft's tip, which are measured anew.
     /// </summary>
     public BodySpot? Rebind(CharacterBody body, float reach = .03f) {
         var moved = Array.ConvertAll(holds, h => h with { Index = body.BoneNamed(h.Bone), At = h.Place });
