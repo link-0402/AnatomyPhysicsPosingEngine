@@ -3,10 +3,6 @@
 For picking a spot on the skin and landing a hand on it. Whether the arm is clear of the body is a separate question,
 answered by `IBodyClearance` ([clearance.md](clearance.md)); the two don't share data yet.
 
-Came from Slappy's `source/SkinSurface.cs` and `source/HandWay.cs` on 2026-12-22, unchanged but for comments and
-visibility. **Slappy keeps its own copy until it references this library**, so a fix in one goes into the other.
-Slappy's `BodyCapsules` stayed behind: `PointSurface` replaces it here.
-
 ## What is in it
 
 | Type | What it does |

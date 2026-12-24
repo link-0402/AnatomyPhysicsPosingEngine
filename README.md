@@ -44,11 +44,9 @@ dotnet run --project Ape.Tests/Ape.Tests.csproj -c Debug
 
 The suite prints one `ok` / `FAIL` line per test and ends with `all passed` or `N failed`.
 
-## Status
+## Used by
 
-Started 2026-12-21, used by three plugins since 2026-12-22:
-
-- **Slappy**: the rebuilt arm, on yourself and on somebody else, and spots measured on the body. Both are settings, off by default.
+- **Slappy**: the arm that holds a hand on a body, on yourself and on somebody else, and spots measured on the body.
 - **Instant Pose**: all posing solvers, hands that settle on bodies, limbs kept out of them, places on the body.
 - **Instant Edit**: the same solvers for the timeline's layers, Fix clipping on yourself and one partner, the hair fit's chest and butt.
 
