@@ -33,6 +33,8 @@ public static class ArmLimits {
     ];
 
     public static ArmStrain Take(in ArmAngles a) => Judge(a, 5, 7, new(5, 150), new(-72, 72), new(-29, 35), 88);
+    // Where an arm for a hand on the skin may begin: four fifths of the way from Take to Keep, so a step still has somewhere to go.
+    internal static ArmStrain Enter(in ArmAngles a) => Judge(a, 10.6f, 13.4f, new(3.4f, 154.8f), new(-78.4f, 78.4f), new(-33.8f, 40.6f), 96);
     public static ArmStrain Keep(in ArmAngles a) => Judge(a, 12, 15, new(3, 156), new(-80, 80), new(-35, 42), 98);
 
     static ArmStrain Judge(in ArmAngles a, float around, float roll, Vector2 bend, Vector2 flex, Vector2 side, float handRoll) {

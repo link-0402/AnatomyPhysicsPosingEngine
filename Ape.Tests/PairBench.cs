@@ -7,6 +7,7 @@ using System.Numerics;
 static class PairBench
 {
     const float Tick = 1 / 60f;
+    const float Give = .0045f; // metres an arm on its way may be deeper than a held one (ArmEase)
 
     /// <summary>Where the other stands, seen from the one whose hand it is: how far and which way turned.</summary>
     internal static Matrix4x4 Stand(string where, bool left) => where switch
@@ -66,7 +67,7 @@ static class PairBench
         var state = new ArmState[asks.Length];
         var answered = new int[asks.Length]; // calls to its first answer
         var ever = new bool[asks.Length];
-        int bad = 0;
+        int bad = 0, frames = 0, near = 0;
         var lost = new int[asks.Length];
         for (int t = 1; t <= 500; t++)
         {
@@ -79,6 +80,8 @@ static class PairBench
                 state[i] = slides[i].Update(frame, new(now.At, now.Facing), s.Points, s.Own, Tick * stride);
                 if (answered[i] == 0 && state[i] is ArmState.Held or ArmState.Refused) answered[i] = t;
                 ever[i] |= state[i] == ArmState.Held;
+                if (state[i] == ArmState.Held) Interlocked.Increment(ref frames);
+                if (state[i] == ArmState.Held && Vector3.Distance(slides[i].Spot, now.At) < .05f) Interlocked.Increment(ref near);
                 if (state[i] == ArmState.Lost)
                 {
                     lost[i]++;
@@ -86,13 +89,13 @@ static class PairBench
                 }
                 if (state[i] != ArmState.Held) return;
                 foreach (var (sweep, press, _) in ArmBench.Limbs(s, slides[i].Solver.Pose, frame))
-                    if (ArmBench.Room(s, sweep, press) < -.0005f) { Interlocked.Increment(ref bad); break; }
+                    if (ArmBench.Room(s, sweep, press) < -Give) { Interlocked.Increment(ref bad); break; }
             });
         }
         int calm = still.Count(x => x == ArmState.Held), endless = answered.Count(x => x == 0), missed = Enumerable.Range(0, asks.Length).Count(i => still[i] == ArmState.Held && !ever[i]);
-        // A few may come and go, none more often than every eight seconds.
-        bool ok = endless == 0 && missed <= calm * .1f && bad == 0 && lost.Max() <= 500 * stride / 60f / 8 && lost.Count(x => x > 0) <= asks.Length * .1f;
-        Console.WriteLine($"  {(ok ? "ok  " : "FAIL")} {asks.Length} clicks while both move, {60f / stride:F0} frames a second: never answered {endless}, answered after p50 {ArmBench.Pick(answered.Where(x => x > 0).Select(x => (float)x), .5f):F0} max {answered.Max()} calls; held {ever.Count(x => x)}, standing still {calm}, of those not held {missed}; let go {lost.Count(x => x > 0)} of them, at most {lost.Max()} times, frames with a limb in a body {bad}");
+        // Where an arm just reaches, they come and go with the bodies: at most once in 30 seconds that a hand is held.
+        bool ok = endless == 0 && missed <= calm * .1f && bad == 0 && lost.Sum() <= frames * stride * Tick / 30;
+        Console.WriteLine($"  {(ok ? "ok  " : "FAIL")} {asks.Length} clicks while both move, {60f / stride:F0} frames a second: never answered {endless}, answered after p50 {ArmBench.Pick(answered.Where(x => x > 0).Select(x => (float)x), .5f):F0} max {answered.Max()} calls; held {ever.Count(x => x)}, standing still {calm}, of those not held {missed}; let go {lost.Count(x => x > 0)} of them, at most {lost.Max()} times, {lost.Sum()} in all; held {100f * frames / asks.Length / 500:F0} % of the time, within 5 cm {100f * near / asks.Length / 500:F0} %; frames with a limb in a body {bad}");
         return ok;
     }
 
@@ -135,7 +138,7 @@ static class PairBench
                 if (state == ArmState.Held)
                     foreach (var (sweep, press, _) in ArmBench.Limbs(s, slides[i].Solver.Pose, frame))
                     {
-                        deep |= ArmBench.Room(s, sweep, press) < -.0005f;
+                        deep |= ArmBench.Room(s, sweep, press) < -Give;
                         if (truth != null && i % 4 == 0) past = MathF.Min(past, truth.Gap(sweep, press, true) + press);
                     }
                 lock (queries)

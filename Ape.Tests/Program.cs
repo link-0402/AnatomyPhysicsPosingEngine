@@ -132,6 +132,19 @@ if (args.Length >= 2 && args[0] == "slide")
     return SlideBench.Table(args[1], args.Length > 2 ? int.Parse(args[2]) : 199, args.Length > 3 ? args[3] : "") ? 0 : 1;
 if (args.Length >= 2 && args[0] == "slideoutfits")
     return SlideBench.OutfitTable(args[1], args.Length > 2 ? args[2] : "") ? 0 : 1;
+// "motion <recording> [frame] [right|left]" measures what the shown arm reaches, how evenly it moves, how deep it goes and what it costs.
+if (args.Length == 4 && args[0] == "deeps")
+    return MotionBench.Deeps(args[1], int.Parse(args[2]), args[3]) ? 0 : 1;
+if (args.Length == 3 && args[0] == "searches")
+    return MotionBench.Searches(args[1], int.Parse(args[2])) ? 0 : 1;
+if (args.Length == 4 && args[0] == "again")
+{
+    MotionBench.Again(args[1], int.Parse(args[2]), args[3]);
+    return 0;
+}
+
+if (args.Length >= 2 && args[0] == "motion")
+    return MotionBench.Table(args[1], args.Length > 2 ? int.Parse(args[2]) : 1, args.Length > 3 ? args[3] : "") ? 0 : 1;
 // "otherarm <recording> [frame] [outfits]" measures what a hand can hold of the own other arm, hanging and swung forward to meet it.
 if (args.Length >= 2 && args[0] == "otherarm")
     return OtherArmBench.Table(args[1], args.Length > 2 ? int.Parse(args[2]) : 199, args.Length > 3 ? args[3] : "bodysuit_c0201,midriff_c0201,minidress_c0201,robe_c0101,coat_c0101,plate_c0101") ? 0 : 1;

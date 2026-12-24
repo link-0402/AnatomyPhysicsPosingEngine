@@ -231,15 +231,16 @@ static class ArmBench
         }
     }
 
-    /// <summary>Every limb of a pose with what it may press in.</summary>
+    /// <summary>Every limb of a pose with how deep it may be: the arm's three may press in more than they do where it is clear, the hand's not.</summary>
     internal static IEnumerable<(Sweep Sweep, float Press, string Name)> Limbs(Scene s, ArmPose p) => Limbs(s, p, s.Frame);
 
     internal static IEnumerable<(Sweep Sweep, float Press, string Name)> Limbs(Scene s, ArmPose p, ArmFrame frame)
     {
-        yield return (p.UpperSweep(s.Rig, frame), ArmSolver.UpperPress + ArmSolver.Soft, "upper arm");
-        yield return (p.ForeSweep(s.Rig, frame), ArmSolver.ForePress + ArmSolver.Soft, "forearm");
-        yield return (p.WristSweep(s.Rig, frame), ArmSolver.WristPress + ArmSolver.Soft, "wrist");
-        foreach (var sweep in HandSweeps(s, p.WristAt, p.Hand, p.Grip, frame)) yield return (sweep, ArmSolver.HandPress, "hand");
+        yield return (p.UpperSweep(s.Rig, frame), ArmSolver.Buried, "upper arm");
+        yield return (p.ForeSweep(s.Rig, frame), ArmSolver.Buried, "forearm");
+        yield return (p.WristSweep(s.Rig, frame), ArmSolver.Buried, "wrist");
+        int n = 0;
+        foreach (var sweep in HandSweeps(s, p.WristAt, p.Hand, p.Grip, frame)) yield return (sweep, n++ < ArmRig.PalmLimbs ? ArmSolver.PalmPress : ArmSolver.HandPress, "hand");
     }
 
     /// <summary>The palm, then each finger's two parts.</summary>
@@ -255,7 +256,7 @@ static class ArmBench
     static float FlatRoom(Scene s, Vector3 wrist, Quaternion hand)
     {
         float room = float.PositiveInfinity;
-        for (int i = 0; i < ArmRig.PalmLimbs && room > 0; i++) room = MathF.Min(room, Room(s, ArmPose.PalmSweep(s.Rig, s.Frame, i, wrist, hand), ArmSolver.HandPress));
+        for (int i = 0; i < ArmRig.PalmLimbs && room > 0; i++) room = MathF.Min(room, Room(s, ArmPose.PalmSweep(s.Rig, s.Frame, i, wrist, hand), ArmSolver.PalmPress));
         for (int i = 0; i < ArmRig.Fingers && room > 0; i++)
         {
             float best = float.NegativeInfinity;
@@ -575,9 +576,9 @@ static class ArmBench
                             for (float forward = -4; forward <= 4; forward += 4)
                             {
                                 var p = ArmPose.Build(s.Rig, s.Frame, seat, hand with { Swing = from.Swing + swing,
-                                    Raise = Math.Clamp(from.Raise + raise, -12, 12), Forward = Math.Clamp(from.Forward + forward, -12, 12) });
-                                if (ArmSolver.Near(last, p) && ArmLimits.Keep(p.Angles).Most <= 1 && Room(s, p.ForeSweep(s.Rig, s.Frame), ArmSolver.ForePress) >= 0 &&
-                                    Room(s, p.WristSweep(s.Rig, s.Frame), ArmSolver.WristPress) >= 0 && Room(s, p.UpperSweep(s.Rig, s.Frame), ArmSolver.UpperPress) >= 0) return true;
+                                    Raise = Math.Clamp(from.Raise + raise, -ArmSolver.CollarMost, ArmSolver.CollarMost), Forward = Math.Clamp(from.Forward + forward, -ArmSolver.CollarMost, ArmSolver.CollarMost) });
+                                if (ArmSolver.Near(last, p) && ArmLimits.Keep(p.Angles).Most <= 1 && Room(s, p.ForeSweep(s.Rig, s.Frame), ArmSolver.Buried) >= 0 &&
+                                    Room(s, p.WristSweep(s.Rig, s.Frame), ArmSolver.Buried) >= 0 && Room(s, p.UpperSweep(s.Rig, s.Frame), ArmSolver.Buried) >= 0) return true;
                             }
                 }
         return false;

@@ -39,7 +39,7 @@ static class SlideBench
     }
 
     /// <summary>Turns: moves of 2 mm or more that are taken back within a quarter of a second, all the steps before one as one. Round a limb the way turns too, but not right back.</summary>
-    static int Reversals(List<Vector3> at)
+    internal static int Reversals(List<Vector3> at)
     {
         int count = 0;
         for (int i = 1; i < at.Count; i++)

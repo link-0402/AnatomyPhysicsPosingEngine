@@ -430,7 +430,7 @@ static partial class ArmTests
     {
         float least = float.PositiveInfinity;
         int k = 0;
-        foreach (var (sweep, press) in s.Limbs(p))
+        foreach (var (sweep, press) in s.Limbs(p, ArmWay.Soft))
         {
             int finger = k - 3 - ArmRig.PalmLimbs;
             k++;

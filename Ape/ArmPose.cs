@@ -48,9 +48,11 @@ public readonly partial struct ArmPose {
     /// <summary>The hand alone: it does not depend on the elbow or the collarbone.</summary>
     internal static Quaternion HandTurn(ArmRig rig, in Seat seat, in ArmSetting s) {
         var fingers = Vector3.Transform(seat.Fingers, Quaternion.CreateFromAxisAngle(seat.Outward, s.Turn * rig.Out * ArmRig.Degree));
-        var tilt = Quaternion.CreateFromAxisAngle(Vector3.UnitZ, s.Pitch * ArmRig.Degree) * Quaternion.CreateFromAxisAngle(Vector3.UnitX, -s.Rock * rig.ThumbSide * ArmRig.Degree);
-        return ArmRig.Basis(fingers, -seat.Outward) * tilt * rig.PalmTurn;
+        return ArmRig.Basis(fingers, -seat.Outward) * Tilt(rig, s) * rig.PalmTurn;
     }
+
+    internal static Quaternion Tilt(ArmRig rig, in ArmSetting s) =>
+        Quaternion.CreateFromAxisAngle(Vector3.UnitZ, s.Pitch * ArmRig.Degree) * Quaternion.CreateFromAxisAngle(Vector3.UnitX, -s.Rock * rig.ThumbSide * ArmRig.Degree);
 
     /// <summary>The same arm with its fingers bent so.</summary>
     internal ArmPose With(in Grip grip, bool opposed = false) => this with { Grip = grip, Opposed = opposed };

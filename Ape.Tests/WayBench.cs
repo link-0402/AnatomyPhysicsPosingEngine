@@ -41,7 +41,8 @@ static class WayBench
             while (!way.Find(frame, model, s.Pose.ModelToWorld, held[to].Pose, s.Points, s.Own)) queries += way.Queries;
             queries += way.Queries;
             var start = ArmPose.Of(rig, frame, model, s.Pose.ModelToWorld);
-            var least = Gaps(start);
+            // As deep as either end has it, it may be.
+            var least = Gaps(start).Zip(Gaps(held[to].Pose), MathF.Min).ToArray();
             float past = 0, old = 0, step = 0;
             var last = start;
             var end = model.ToArray();
@@ -80,15 +81,19 @@ static class WayBench
         }
         return ok;
 
-        float[] Gaps(ArmPose p) => [.. ArmBench.Limbs(s, p).Select(l => s.Truth.Gap(l.Sweep, .1f) + l.Press)];
+        float[] Gaps(ArmPose p) => [.. Limbs(p).Select(l => s.Truth.Gap(l.Sweep, .1f) + l.Press)];
 
-        // Past the press-in allowed, and past how deep that limb was at the start.
+        // The arm may press in less on its way than a held one.
+        IEnumerable<(Sweep Sweep, float Press)> Limbs(ArmPose p) => ArmBench.Limbs(s, p).Select((l, i) =>
+            (l.Sweep, i switch { 0 => ArmSolver.UpperPress + ArmWay.Soft, 1 => ArmSolver.ForePress + ArmWay.Soft, 2 => ArmSolver.WristPress + ArmWay.Soft, _ => l.Press }));
+
+        // Past the press-in allowed, and past how deep that limb is at either end.
         float Deeper(ArmPose p, float[] least)
         {
             float past = 0;
             int limb = 0;
             // The fingers are left out: an ArmPose read from bones counts them as flat.
-            foreach (var (sweep, press, _) in ArmBench.Limbs(s, p).Take(3 + ArmRig.PalmLimbs))
+            foreach (var (sweep, press) in Limbs(p).Take(3 + ArmRig.PalmLimbs))
                 past = MathF.Max(past, MathF.Min(0, least[limb++]) - s.Truth.Gap(sweep, press) - press);
             return past;
         }

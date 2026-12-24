@@ -22,6 +22,7 @@ public sealed class ArmWay {
     const float JointsMost = 1.1f; // of the wider limits, unless the animation is past that itself
     const float Hurry = .15f;      // metres the elbow may go from one place to the next. A metre more counts as Rush metres in the body.
     const float Rush = .2f;
+    internal const float Soft = .009f; // metres the arm may press in further on its way than one that is held clear
 
     readonly ArmRig rig;
     readonly Matrix4x4[] was, meant;
@@ -94,9 +95,9 @@ public sealed class ArmWay {
             float none = 0;
             Along(frame, from, to, default, 0, ref none, ref handTurn);
             Begin();
-            // As deep in the body as the animation has a limb, it may be.
+            // As deep in the body as the arm it comes from or the one it goes to has a limb, it may be.
             joints = MathF.Max(JointsMost, ArmLimits.Keep(from.Angles).Most);
-            for (int i = 0; i < Limbs; i++) deep[i] = MathF.Max(0, -Room(frame, from, i, body, own));
+            for (int i = 0; i < Limbs; i++) deep[i] = MathF.Max(0, -MathF.Min(Room(frame, from, i, body, own), Room(frame, to, i, body, own)));
         }
         while (tried < orders.Length) {
             if (Queries >= queries) {
@@ -224,13 +225,13 @@ public sealed class ArmWay {
     float Room(in ArmFrame frame, in ArmPose p, int limb, IBodyClearance body, ReadOnlySpan<Part> own) {
         Queries++;
         var (sweep, press) = limb switch {
-            0 => (ArmPose.PalmSweep(rig, frame, 0, p.WristAt, p.Hand), ArmSolver.HandPress),
-            1 => (ArmPose.PalmSweep(rig, frame, 2, p.WristAt, p.Hand), ArmSolver.HandPress),
-            2 => (p.ForeSweep(rig, frame), ArmSolver.ForePress + ArmSolver.Soft),
+            0 => (ArmPose.PalmSweep(rig, frame, 0, p.WristAt, p.Hand), ArmSolver.PalmPress),
+            1 => (ArmPose.PalmSweep(rig, frame, 2, p.WristAt, p.Hand), ArmSolver.PalmPress),
+            2 => (p.ForeSweep(rig, frame), ArmSolver.ForePress + Soft),
             3 => (ArmPose.FingerSweep(rig, frame, 1, 1, p.Grip[1], p.WristAt, p.Hand), ArmSolver.HandPress),
-            4 => (p.UpperSweep(rig, frame), ArmSolver.UpperPress + ArmSolver.Soft),
-            5 => (p.WristSweep(rig, frame), ArmSolver.WristPress + ArmSolver.Soft),
-            6 => (ArmPose.PalmSweep(rig, frame, 1, p.WristAt, p.Hand), ArmSolver.HandPress),
+            4 => (p.UpperSweep(rig, frame), ArmSolver.UpperPress + Soft),
+            5 => (p.WristSweep(rig, frame), ArmSolver.WristPress + Soft),
+            6 => (ArmPose.PalmSweep(rig, frame, 1, p.WristAt, p.Hand), ArmSolver.PalmPress),
             _ => (ArmPose.FingerSweep(rig, frame, 4, 1, p.Grip[4], p.WristAt, p.Hand, p.Opposed), ArmSolver.HandPress)
         };
         var c = body.Query(sweep, own, .1f);
@@ -276,20 +277,38 @@ public sealed class ArmWay {
     /// held arm. What hangs on the arm's bones goes over from the animation's turn to its own. Before the way is found it goes the
     /// best one so far.
     /// </summary>
+    /// <param name="flow">The last step, for an arm that is shown: what hangs on it goes over by the share all the same.</param>
+    /// <param name="most">As in <see cref="ArmFlow.Next"/>.</param>
     /// <returns>The arm as written, for going on to another one from there. Does not reach when nothing was written.</returns>
-    public ArmPose Write(float share, in ArmFrame frame, in ArmPose to, Span<Matrix4x4> model, in Matrix4x4 modelToWorld) {
-        if (!(share > 0) || !frame.IsValid || !to.Reaches) return default;
+    public ArmPose Write(float share, in ArmFrame frame, in ArmPose to, Span<Matrix4x4> model, in Matrix4x4 modelToWorld, ArmFlow? flow = null, float seconds = 0, float most = 1) {
+        if (!(share > 0) || !frame.IsValid || !to.Reaches) {
+            flow?.Release();
+            return default;
+        }
         if (share >= 1) {
-            to.Write(rig, frame, model, modelToWorld);
-            return to;
+            var there = flow?.Next(frame, to, seconds, most) ?? to;
+            there.Write(rig, frame, model, modelToWorld);
+            return there;
         }
         var from = ArmPose.Of(rig, frame, model, modelToWorld);
-        model.CopyTo(was);
+        Keep(model);
         var move = Moved(share, out float elbow);
         var arm = Along(frame, from, to, move, share, ref elbow, ref handTurn);
+        if (flow != null) arm = flow.Next(frame, arm, seconds, most);
         arm.Write(rig, frame, model, modelToWorld);
+        Hang(Hanging(share), model);
+        return arm;
+    }
+
+    /// <summary>How far what hangs on the arm's bones has gone over at a share of the way.</summary>
+    public static float Hanging(float share) => Smooth(share / .6f);
+
+    /// <summary>Remembers the animated pose, for <see cref="Hang"/> after an arm was written into it by other means.</summary>
+    public void Keep(ReadOnlySpan<Matrix4x4> model) => model.CopyTo(was);
+
+    /// <summary>Takes what hangs on the written arm's bones, fingers and helpers, back to how the animation has it there: 0 all the way, 1 not at all.</summary>
+    public void Hang(float over, Span<Matrix4x4> model) {
         model.CopyTo(meant);
-        float over = Smooth(share / .6f);
         foreach (int b in hanging) {
             int parent = rig.Body.Bones[b].Parent;
             var (at, turn) = Against(was[parent], was[b]);
@@ -300,7 +319,6 @@ public sealed class ArmWay {
             model[b] = Matrix4x4.CreateScale(new Vector3(was[b].M11, was[b].M12, was[b].M13).Length(), new Vector3(was[b].M21, was[b].M22, was[b].M23).Length(),
                 new Vector3(was[b].M31, was[b].M32, was[b].M33).Length()) * now;
         }
-        return arm;
 
         static (Vector3 At, Quaternion Turn) Against(in Matrix4x4 parent, in Matrix4x4 bone) {
             var back = Quaternion.Conjugate(ArmRig.Turn(parent));

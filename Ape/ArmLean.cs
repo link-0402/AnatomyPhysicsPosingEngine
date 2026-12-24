@@ -34,6 +34,7 @@ public readonly record struct TrunkLean(float Pitch, float Yaw, float Roll) {
 /// </summary>
 public sealed class ArmLean {
     const float Deeper = .01f;          // metres the trunk may be in another body, or as deep as it is upright
+    const float ArmDeep = .03f;     // metres an arm may be in a body to count here: one deeper is no reason to lean, and one to
     const float Along = .5f;            // how much a degree away from the lean there is counts, next to one of the lean itself
     const int Skin = 400;               // points of the trunk's own skin that are looked at for that
     static readonly TrunkLean[] leans = [.. from pitch in new[] { -20, -10, 0, 10, 20, 30 } from yaw in new[] { -45, -30, -15, 0, 15, 30, 45 }
@@ -155,7 +156,7 @@ public sealed class ArmLean {
                 ArmState state;
                 do state = solvers[h].Update(arm, hands[h].Ask, surface, own, 1 / 60f, 2000);
                 while (state == ArmState.Searching && !stop.IsCancellationRequested);
-                able = state == ArmState.Held;
+                able = state == ArmState.Held && solvers[h].Room >= -ArmDeep;
             }
             if (!able) continue;
             if (float.IsNaN(deepest)) {

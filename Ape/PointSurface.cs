@@ -367,6 +367,46 @@ public sealed class PointSurface : IBodyClearance {
         return sum > 0 && way.LengthSquared() > 1e-8f ? (at + middle / sum, Vector3.Normalize(way)) : null;
     }
 
+    /// <summary>The samples of all bodies, however many are left out.</summary>
+    internal int Total => id.Length;
+
+    /// <summary>One sample: which of all it is, whose, and where.</summary>
+    internal readonly record struct Near(int Sample, int Actor, Vector3 At, Vector3 Way);
+
+    const float Aside = .05f; // metres that a sample counts as further off when it faces square to the asked way
+
+    /// <summary>The sample nearest to a point, however far, those that face the same way first.</summary>
+    internal Near? Closest(Vector3 at, Vector3 facing) => Nearest(at, facing, float.PositiveInfinity, at, float.PositiveInfinity, -1, default, 0, 0);
+
+    /// <summary>The same within reach of a shoulder and on one body, without those that are nearer to a ruled out place than the larger of
+    /// fine and that share of their way.</summary>
+    /// <param name="ruled">For every sample of all, metres to the nearest such place.</param>
+    internal Near? Nearest(Vector3 at, Vector3 facing, float within, Vector3 shoulder, float length, int actor, ReadOnlySpan<float> ruled, float fine, float coarse) {
+        if (revision != Snapshot.Revision || !Snapshot.IsComplete) return null;
+        float best = float.PositiveInfinity;
+        int found = -1;
+        for (int i = 0; i < start[Buckets]; i++) {
+            ref readonly var s = ref samples[i];
+            float squared = Vector3.DistanceSquared(s.At, at);
+            if (squared >= best * best || squared > within * within) continue;
+            float off = MathF.Sqrt(squared), cost = off + Aside * (1 - Vector3.Dot(s.Way, facing));
+            if (cost >= best || ruled.Length > 0 && ruled[id[i]] <= MathF.Max(fine, coarse * off)) continue;
+            if (Vector3.DistanceSquared(s.At, shoulder) > length * length || actor >= 0 && patches[s.Patch].Part.Actor != actor) continue;
+            (best, found) = (cost, i);
+        }
+        return found < 0 ? null : new(id[found], patches[samples[found].Patch].Part.Actor, samples[found].At, samples[found].Way);
+    }
+
+    /// <summary>A place is ruled out: for every sample that faces about the same way, how far that is when no other one is nearer.</summary>
+    internal void Around(Vector3 at, Vector3 facing, Span<float> ruled) {
+        for (int i = 0; i < start[Buckets]; i++) {
+            ref readonly var s = ref samples[i];
+            float squared = Vector3.DistanceSquared(s.At, at);
+            ref float now = ref ruled[id[i]];
+            if (squared < now * now && Vector3.Dot(s.Way, facing) > .25f) now = MathF.Sqrt(squared);
+        }
+    }
+
     /// <summary>A spot on the skin that goes along with the samples round it. See <see cref="Where"/>.</summary>
     public SkinAnchor Anchor(Vector3 at, Vector3 facing) {
         var anchor = new SkinAnchor();
