@@ -132,14 +132,18 @@ public readonly record struct GraspOpening(Vector3 Entry, Vector3 In, float Half
     }
 }
 
-/// <summary>What a grasp chose, in degrees: round the tube or about the way in, how far the inserted fingers bend at their knuckles, and the arm's three.</summary>
+/// <summary>
+/// What a grasp chose, in degrees: round the tube or about the way in, the inserted fingers' hook - how far each of their two joints is bent
+/// where the stroke is deepest - and the arm's three.
+/// </summary>
 public readonly record struct GraspSetting(float Around, float Knuckle, float Swing, float Raise, float Forward);
 
 /// <summary>
 /// A grasp in the numbers another machine needs to make it again from its own measure of the tube or the opening, without a search
 /// and without a mesh. The place along the tube or the depth comes from the stroke there. Hold: the hand's point that lies on the
-/// tube's skin or at the depth, in the hand's frame, as the mesh puts it; Turn: how the hand lies in the frame of what it holds.
+/// tube's skin, or at the deepest place of the stroke, in the hand's frame, as the mesh puts it; Turn: how the hand lies in the frame of what it holds.
 /// Along: the place along the tube the grip was told for, so that the fingers can follow its girth elsewhere; NaN: they stay as told.
+/// Fingers that are in are told hooked, as at the deepest place: the same all through a stroke.
 /// </summary>
 public readonly record struct GraspTold(GraspSetting Setting, int Inserted, Grip Grip, Quaternion Turn, Vector3 Hold, float Along = float.NaN);
 
@@ -161,11 +165,14 @@ public sealed class ArmGrasp {
     const float ChannelMore = .01f, ChannelOut = .015f;
     // The other fingers when one is in: curled, opened as far as they have to be.
     static readonly Vector2 Curled = new(60, 80), ThumbRest = new(10, 10);
+    // The share of an inserted finger's stroke that the hand goes along with; the rest is the finger's own.
+    internal const float HandShare = .25f;
     const float Reserve = .003f; // metres an arm has to spare to be clear
-    const float Deepest = .03f;  // metres past what may press in that a new grasp may be in the body where none is clear
+    const float Buried = .03f;   // metres past what may press in that a new grasp may be in the body where none is clear
     const float Firm = .012f;    // metres a limb is in the body that cost twice what an elbow swung out 90 degrees does; twice as deep costs three times that
-    const int Limbs = 3, Arounds = 24, Swings = 25;
-    static readonly float[] knuckles = [0, 30, 60, 75, 90];
+    const int Limbs = 3, Arounds = 24, Swings = 25, Hooks = 6;
+    // At 45 the palm lies along the skin about the opening. Straighter than the first, a finger has to bend back at its knuckle to draw out.
+    static readonly float[] hooks = [15, 25, 35, 45, 60, 75];
     static readonly Vector2[] collars = [new(0, 0), new(10, 0), new(-10, 0), new(0, 10), new(0, -10), new(10, 10), new(-10, -10), new(10, -10), new(-10, 10)];
     // The smallest first.
     static readonly Vector4[] climbs = [new(2, 0, 0, 0), new(-2, 0, 0, 0), new(0, 2, 0, 0), new(0, -2, 0, 0), new(0, 0, 2, 0), new(0, 0, -2, 0),
@@ -177,6 +184,9 @@ public sealed class ArmGrasp {
     const float Scan = 6;       // degrees a finger closes between looks for the first touch: a finger may pass a tube by
     const float AroundSpeed = 90, SwingSpeed = 120, CollarSpeed = 30; // the most a held choice changes, degrees a second
     const float FingerSpeed = 240; // and a finger's bend
+    const float CatchUp = .25f; // metres a second that a hand the joints had stopped comes nearer to where it is asked to be, besides the stroke itself
+    const float Far = .05f;     // metres off that a place for the hand is looked for where the joints leave none near
+    const int LostMost = 6;     // frames without any before a grasp is looked for anew
     const float Settling = 4;   // the share a second of the way left that they go
     const float Worth = .05f;   // what other choices have to be better by, so that the goal does not go to and fro between two alike
     const float Hitch = .1f;    // the most seconds a frame counts for while holding
@@ -187,26 +197,27 @@ public sealed class ArmGrasp {
     enum Kind { None, Tube, Finger }
 
     readonly ArmRig rig;
-    readonly GraspSetting[] option = new GraspSetting[Arounds * 5 * Swings * 9];
-    readonly float[] cost = new float[Arounds * 5 * Swings * 9];
+    readonly GraspSetting[] option = new GraspSetting[Arounds * Hooks * Swings * 9];
+    readonly float[] cost = new float[Arounds * Hooks * Swings * 9];
+    // Per hand of a search, which many arms share: what it costs to be in the body as it is, and its least room. NaN: not asked yet.
+    readonly float[] handCost = new float[Arounds * Hooks], handRoom = new float[Arounds * Hooks];
     Part[] leave = new Part[8];
     int leaveCount;
-    int options, next;
-    bool searching, held, refused, built, pressing, again; // pressing: none was clear, looking for the one least in the way
-    float since, refusedAt, bestCost;
-    Grip guess; // the fingers round the tube while choices are weighed, much the same all round it
+    int options, next, tries, gone; // tries: lists that came to nothing; gone: frames since the joints left the held hand no place
+    bool searching, held, refused, built, middle, again; // middle: no arm at the ask, looking for one half way along the tube
+    float since, refusedAt, bestCost, foundAt;
     Kind kind;
     GraspSetting setting, aim, goal; // what is held, what it goes toward, and what that goes toward: so it starts as softly as it stops
     int move;                   // the step from the goal to try next
     bool half;                  // it was tried at one end of the stroke, with this gain
     float gained;
-    // What is held, and the place along the tube or the depth asked for. Along: where the hand is made. HoldAt: how the held hand
-    // lies on what it holds.
+    // What is held, and the place along the tube or the depth asked for, now and the frame before. Along: where the hand is made. Back: how far along the way in the
+    // hand with a finger in is from where the depth has it, metres, and was a frame ago. HoldAt: how the held hand lies on what it holds.
     GraspTube? tube;
     bool toTip;
     GraspOpening opening;
     int inserted;
-    float asked, along;
+    float asked, before, along, deepest, back, stood;
     Placed holdAt, judged;
     // The least and the most asked for since a while ago, and in the while before that.
     float least, most, leastBefore, mostBefore, begun;
@@ -218,7 +229,7 @@ public sealed class ArmGrasp {
     public GraspSetting Setting => setting;
     /// <summary>
     /// Where the held hand is: the share along the tube, or the depth. The one asked for, or as near to it as the arm's length and
-    /// joints allow.
+    /// joints allow. A finger that draws out less than asked, bent as far as it goes, does not count: its end is inside.
     /// </summary>
     public float Along { get; private set; }
     /// <summary>The held arm's least room off the bodies, metres, less what may press in: negative by how deep it is in one.</summary>
@@ -254,17 +265,19 @@ public sealed class ArmGrasp {
     }
 
     /// <summary>
-    /// Fingers into an opening to a depth, metres past its entry. Inserted: a mask of the fingers that go in, index finger first, the
-    /// thumb never; the rest of the hand stays outside.
+    /// Fingers into an opening to a depth, metres past its entry. The hand lies where the fingers are hooked into the deepest place, and
+    /// the stroke is theirs: they bend, and the hand goes along with a quarter of it.
     /// </summary>
-    public ArmState Finger(in ArmFrame frame, in GraspOpening opening, float depth, int inserted, IBodyClearance body, ReadOnlySpan<Part> own,
+    /// <param name="deepest">The deepest place of the stroke, metres past the entry: the same every frame.</param>
+    /// <param name="inserted">A mask of the fingers that go in, index finger first, the thumb never; the rest of the hand stays outside.</param>
+    public ArmState Finger(in ArmFrame frame, in GraspOpening opening, float depth, float deepest, int inserted, IBodyClearance body, ReadOnlySpan<Part> own,
         float seconds, int queries = 60) {
         Queries = 0;
         inserted &= 0b1111;
         if (kind != Kind.Finger || this.inserted != inserted) Release();
-        (kind, this.opening, asked, this.inserted) = (Kind.Finger, opening, depth, inserted);
+        (kind, this.opening, asked, this.deepest, this.inserted) = (Kind.Finger, opening, depth, deepest, inserted);
         float way = opening.In.Length();
-        if (!frame.IsValid || inserted == 0 || !(way > 1e-6f) || !float.IsFinite(depth + opening.Entry.LengthSquared() + opening.HalfWidth))
+        if (!frame.IsValid || inserted == 0 || !(way > 1e-6f) || !float.IsFinite(depth + deepest + opening.Entry.LengthSquared() + opening.HalfWidth))
             return State = ArmState.None;
         this.opening = opening with { In = opening.In / way, HalfWidth = MathF.Max(opening.HalfWidth, 0) };
         Leave(own, default);
@@ -272,7 +285,11 @@ public sealed class ArmGrasp {
     }
 
     /// <summary>The held grasp, for another machine.</summary>
-    public GraspTold Tell() => new(setting, kind == Kind.Finger ? inserted : 0, Pose.Grip, holdAt.Turn, holdAt.Point, kind == Kind.Tube ? Along : float.NaN);
+    public GraspTold Tell() {
+        var grip = Pose.Grip;
+        for (int f = 0; f < ArmRig.Fingers && kind == Kind.Finger; f++) if ((inserted >> f & 1) != 0) grip[f] = new(setting.Knuckle);
+        return new(setting, kind == Kind.Finger ? inserted : 0, grip, holdAt.Turn, holdAt.Point, kind == Kind.Tube ? Along : float.NaN);
+    }
 
     void Leave(ReadOnlySpan<Part> own, ReadOnlySpan<Part> more) {
         if (leave.Length < own.Length + more.Length) leave = new Part[own.Length + more.Length];
@@ -287,7 +304,7 @@ public sealed class ArmGrasp {
         if (held) {
             return State = Hold(frame, body, seconds > 0 ? MathF.Min(seconds, Hitch) : 0);
         }
-        along = asked;
+        (along, back) = (asked, 0);
         if (refused) {
             since += Math.Max(seconds, 0);
             // Again after a while, or at once when somewhere else is asked for. Meanwhile it stays refused, not searching.
@@ -307,13 +324,13 @@ public sealed class ArmGrasp {
     /// <summary>The hand for these choices, in body space, with the fingers that follow from them alone. False: no such hand.</summary>
     bool Hand(in ArmFrame frame, in GraspSetting s, out Vector3 wrist, out Quaternion hand, ref Grip grip, bool wrap = true) {
         return kind == Kind.Tube ? TubeHand(rig, frame, tube!, along, toTip, s, null, out wrist, out hand, ref grip, out judged, wrap)
-                                 : FingerHand(rig, frame, opening, along, inserted, s, null, out wrist, out hand, ref grip, out judged);
+                                 : FingerHand(rig, frame, opening, along, deepest, back, inserted, s, null, out wrist, out hand, ref grip, out judged);
     }
 
     /// <summary>
     /// How the hand lies in the frame of what it holds (round a tube: X along its skin the way the fingers wrap, Y in to its middle;
     /// in an opening: X the way in, Y to the side the choice of round gives), and the hand's point placed there, in its own frame.
-    /// Spread: how far the inserted fingers lie off their middle line, metres.
+    /// Spread: how far the inserted fingers' ends lie off their middle line, metres.
     /// </summary>
     readonly record struct Placed(Quaternion Turn, Vector3 Point, float Spread = 0);
 
@@ -420,58 +437,115 @@ public sealed class ArmGrasp {
         Vector2 Bend(float v) => second ? new(other, v) : new(v, other);
     }
 
+    /// <summary>
+    /// The hand with its inserted fingers hooked into the deepest place, their ends along the way in, and from there a share of the way to
+    /// the depth. The rest of that way the fingers go by their own bends.
+    /// </summary>
+    /// <param name="back">Metres the hand is further along the way in than that.</param>
     /// <param name="told">How the hand lies, as another machine measured it; null: measured here.</param>
-    static bool FingerHand(ArmRig rig, in ArmFrame frame, in GraspOpening opening, float depth, int inserted, in GraspSetting s, Placed? told,
-        out Vector3 wrist, out Quaternion hand, ref Grip grip, out Placed placed) {
+    static bool FingerHand(ArmRig rig, in ArmFrame frame, in GraspOpening opening, float depth, float deepest, float back, int inserted, in GraspSetting s,
+        Placed? told, out Vector3 wrist, out Quaternion hand, ref Grip grip, out Placed placed) {
         (wrist, hand, placed) = (default, Quaternion.Identity, default);
-        // The inserted fingers straight on from their knuckles, bent there by the choice: their line goes along the way in. Built
-        // with the wrist at the body's origin and the hand unturned, so that back in body space they are in the hand's own frame.
-        Vector3 knuckle = default, tip = default;
+        // All of it in the hand's own frame. The fingers' ends, square to what they bend about: so a bend keeps the tip in the plane of the way in.
+        Vector3 middle = default, tip = default, u = default;
         int n = 0;
         for (int f = 0; f < ArmRig.Fingers - 1; f++) {
             if ((inserted >> f & 1) == 0) continue;
-            var bend = new Vector2(s.Knuckle, 0);
-            grip[f] = bend;
+            var finger = new Hooked(rig, frame, f, s.Knuckle);
+            (middle, tip, u) = (middle + finger.Middle, tip + finger.Tip, u + finger.Way);
             n++;
-            if (told != null) continue;
-            var root = ArmPose.FingerSweep(rig, frame, f, 0, bend, default, Quaternion.Identity);
-            var end = ArmPose.FingerSweep(rig, frame, f, 1, bend, default, Quaternion.Identity);
-            var (a, b) = (frame.ToBody(end.A), frame.ToBody(end.B));
-            knuckle += frame.ToBody(root.A);
-            tip += b + Vector3.Normalize(b - a) * end.RadiusB;
         }
         if (n == 0) return false;
+        (middle, tip) = (middle / n, tip / n);
         if (told is { } given) placed = given;
         else {
-            // The fingers' line, and across the hand square to it: the knuckles bend about that, so it stays square at any bend.
-            var u = tip - knuckle;
             if (!(u.LengthSquared() > 1e-8f)) return false;
             u = Vector3.Normalize(u);
             var across = Across(rig);
             across -= u * Vector3.Dot(across, u);
             if (across.LengthSquared() < 1e-6f) return false;
-            // How far the fingers lie off their middle line, at their knuckles and their tips.
-            (knuckle, tip) = (knuckle / n, tip / n);
             float spread = 0;
             for (int f = 0; f < ArmRig.Fingers - 1 && n > 1; f++) {
                 if ((inserted >> f & 1) == 0) continue;
-                var bend = new Vector2(s.Knuckle, 0);
-                var end = ArmPose.FingerSweep(rig, frame, f, 1, bend, default, Quaternion.Identity);
-                var (a, b) = (frame.ToBody(end.A), frame.ToBody(end.B));
-                var off = frame.ToBody(ArmPose.FingerSweep(rig, frame, f, 0, bend, default, Quaternion.Identity).A) - knuckle;
-                var offTip = b + Vector3.Normalize(b - a) * end.RadiusB - tip;
+                var finger = new Hooked(rig, frame, f, s.Knuckle);
+                var (off, offTip) = (finger.Middle - middle, finger.Tip - tip);
                 spread = MathF.Max(spread, MathF.Max((off - u * Vector3.Dot(off, u)).Length(), (offTip - u * Vector3.Dot(offTip, u)).Length()));
             }
             float size = Vector3.Distance(frame.ToWorld(Vector3.UnitX), frame.ToWorld(default));
             placed = new(Quaternion.Inverse(ArmRig.Basis(u, Vector3.Normalize(across))), tip, spread * size);
         }
-        var back = Quaternion.Conjugate(frame.Turn);
-        var inward = Vector3.Normalize(Vector3.Transform(opening.In, back));
-        var side = Vector3.Transform(Toward(frame, opening.Entry, opening.In), back);
+        // Told, the tips are where the mesh there has them, not where this rig's guess of a finger does.
+        var by = Vector3.Transform(Vector3.UnitX, Quaternion.Inverse(placed.Turn)) * ((1 - HandShare) * (depth - deepest));
+        for (int f = 0; f < ArmRig.Fingers - 1; f++)
+            if ((inserted >> f & 1) != 0) grip[f] = new Hooked(rig, frame, f, s.Knuckle).Drawn(placed.Point - tip, by);
+        var turned = Quaternion.Conjugate(frame.Turn);
+        var inward = Vector3.Normalize(Vector3.Transform(opening.In, turned));
+        var side = Vector3.Transform(Toward(frame, opening.Entry, opening.In), turned);
         side = Vector3.Transform(side, Quaternion.CreateFromAxisAngle(inward, s.Around * ArmRig.Degree));
         hand = Quaternion.Normalize(ArmRig.Basis(inward, side) * placed.Turn);
-        wrist = frame.ToBody(opening.Entry) + inward * depth - Vector3.Transform(placed.Point, hand);
+        wrist = frame.ToBody(opening.Entry) + inward * (deepest + HandShare * (depth - deepest) + back) - Vector3.Transform(placed.Point, hand);
         return true;
+    }
+
+    /// <summary>A finger as two lines, knuckle to second joint to tip, both joints bent by the hook. In the hand's frame.</summary>
+    readonly struct Hooked {
+        readonly Vector3 knuckle, first, second; // the lines at no bend
+        readonly Vector3 aboutFirst, aboutSecond;
+        readonly Quaternion one, two;
+        readonly float hook;
+        /// <summary>The way its end points, square to what the second joint bends about.</summary>
+        public readonly Vector3 Way;
+
+        public Hooked(ArmRig rig, in ArmFrame frame, int f, float hook) {
+            var limb = rig.FingerLimbs[f * 2 + 1];
+            var size = frame.Fingers[f];
+            var end = Vector3.Normalize(limb.B - limb.A);
+            this.hook = hook;
+            knuckle = rig.Knuckles[f] * frame.AlongHand;
+            first = (rig.Middles[f] - rig.Knuckles[f]) * size.X;
+            second = (limb.B - rig.Middles[f]) * size.X + end * limb.RadiusB * size.Y;
+            (aboutFirst, aboutSecond) = rig.Curls(f);
+            (one, two) = rig.Bent(f, new(hook));
+            Way = Vector3.Transform(Vector3.Normalize(Vector3.Transform(end - aboutSecond * Vector3.Dot(end, aboutSecond), two)), one);
+        }
+
+        public Vector3 Middle => knuckle + Vector3.Transform(first, one);
+        public Vector3 Tip => Middle + Vector3.Transform(Vector3.Transform(second, two), one);
+
+        /// <summary>
+        /// The bends with the tip moved so far, or as far on the way there as they go. Off: where the tip really is, from where this
+        /// finger has it.
+        /// </summary>
+        public Vector2 Drawn(Vector3 off, Vector3 by) {
+            if (by == default) return new(hook);
+            var end = second + Vector3.Transform(Vector3.Transform(off, Quaternion.Inverse(one)), Quaternion.Inverse(two));
+            var from = Tip + off - knuckle;
+            if (Bends(end, from + by, out var bend)) return bend;
+            float low = 0, high = 1;
+            var drawn = new Vector2(hook);
+            for (int i = 0; i < 14; i++) {
+                float middle = (low + high) / 2;
+                if (Bends(end, from + by * middle, out bend)) (low, drawn) = (middle, bend);
+                else high = middle;
+            }
+            return drawn;
+        }
+
+        // The two bends that take the tip to a place from the knuckle. False: past what they bend, or too far away.
+        bool Bends(Vector3 end, Vector3 to, out Vector2 bend) {
+            // How far off the tip is goes by the second joint alone: first * end turned by it is flat + a cosine that is greatest where straightest.
+            float flat = Vector3.Dot(first, aboutSecond) * Vector3.Dot(end, aboutSecond);
+            float x = Vector3.Dot(first, end) - flat, y = Vector3.Dot(first, Vector3.Cross(aboutSecond, end));
+            float c = ((to.LengthSquared() - first.LengthSquared() - end.LengthSquared()) / 2 - flat) / MathF.Sqrt(x * x + y * y);
+            bend = default;
+            if (!(MathF.Abs(c) <= 1)) return false;
+            float b = MathF.Atan2(y, x) + MathF.Acos(c);
+            // Then the first turns it there.
+            var at = first + Vector3.Transform(end, Quaternion.CreateFromAxisAngle(aboutSecond, b));
+            float a = MathF.Atan2(Vector3.Dot(aboutFirst, Vector3.Cross(at, to)), Vector3.Dot(at, to) - Vector3.Dot(aboutFirst, at) * Vector3.Dot(aboutFirst, to));
+            bend = new Vector2(a, b) / ArmRig.Degree;
+            return bend.X is >= -OpenMost and <= FirstMost && bend.Y is >= 0 and <= SecondMost;
+        }
     }
 
     // ---- testing
@@ -488,7 +562,8 @@ public sealed class ArmGrasp {
         Queries++;
         var c = body.Query(sweep, Left, 1);
         float room = c.Gap - c.Error + press;
-        return float.IsFinite(room) ? room : -Deepest;
+        // No answer: nothing to take hold by, and no reason to let go.
+        return float.IsFinite(room) ? room : held ? -Buried : float.NegativeInfinity;
     }
 
     (Sweep Sweep, float Press) Limb(in ArmFrame frame, in ArmPose pose, int limb) => limb switch {
@@ -516,14 +591,33 @@ public sealed class ArmGrasp {
     /// </summary>
     /// <param name="room">The least of any limb, negative by how deep it is.</param>
     float InBody(in ArmFrame frame, in ArmPose pose, in Grip grip, IBodyClearance body, float most, float floor, out float room) {
+        float price = ArmIn(frame, pose, body, most, floor, out room);
+        if (!(price < most) || room < floor) return price;
+        price += HandIn(frame, pose, grip, body, most - price, floor, out float hand);
+        room = MathF.Min(room, hand);
+        return price;
+    }
+
+    float ArmIn(in ArmFrame frame, in ArmPose pose, IBodyClearance body, float most, float floor, out float room) {
         float price = 0;
         room = float.PositiveInfinity;
-        for (int i = 0; i < Limbs + ArmRig.PalmLimbs && price < most && room >= floor; i++) {
+        for (int i = 0; i < Limbs && price < most && room >= floor; i++) {
             var (sweep, press) = Limb(frame, pose, i);
             float at = Deep(body, sweep, press);
-            // The palm lies on the tube as it is, by the hand's shape and not by the choices.
-            if (kind == Kind.Tube && i < Limbs) at = MathF.Min(at, tube!.Gap(sweep) + press);
-            Count(at, i < Limbs ? Reserve : 0, ref price, ref room);
+            if (kind == Kind.Tube) at = MathF.Min(at, tube!.Gap(sweep) + press);
+            // The arm's reserve counts as well: it goes a little clear, not just clear.
+            Count(at, Reserve, ref price, ref room);
+        }
+        return price;
+    }
+
+    // The palm lies on the tube as it is, by the hand's shape and not by the choices: only the bodies are asked about.
+    float HandIn(in ArmFrame frame, in ArmPose pose, in Grip grip, IBodyClearance body, float most, float floor, out float room) {
+        float price = 0;
+        room = float.PositiveInfinity;
+        for (int i = Limbs; i < Limbs + ArmRig.PalmLimbs && price < most && room >= floor; i++) {
+            var (sweep, press) = Limb(frame, pose, i);
+            Count(Deep(body, sweep, press), 0, ref price, ref room);
         }
         for (int f = 0; f < ArmRig.Fingers && price < most && room >= floor; f++) {
             if (kind == Kind.Finger && (inserted >> f & 1) == 0) {
@@ -539,13 +633,12 @@ public sealed class ArmGrasp {
             }
         }
         return price;
+    }
 
-        // The arm's reserve counts as well: it goes a little clear, not just clear.
-        static void Count(float at, float reserve, ref float price, ref float room) {
-            room = MathF.Min(room, at);
-            float deep = MathF.Max(reserve - at, 0) / Firm;
-            price += deep + deep * deep;
-        }
+    static void Count(float at, float reserve, ref float price, ref float room) {
+        room = MathF.Min(room, at);
+        float deep = MathF.Max(reserve - at, 0) / Firm;
+        price += deep + deep * deep;
     }
 
     float FingerDeep(in ArmFrame frame, int f, Vector2 bend, in ArmPose pose, IBodyClearance body) =>
@@ -608,16 +701,22 @@ public sealed class ArmGrasp {
         outside = limb;
         float a = Vector3.Dot(limb.A - opening.Entry, opening.In), b = Vector3.Dot(limb.B - opening.Entry, opening.In);
         float wide = opening.HalfWidth + ChannelMore + judged.Spread;
-        float deepest = along + ChannelMore;
-        bool InChannel(Vector3 p, float on) => on >= -ChannelOut && on <= deepest &&
+        float end = MathF.Max(along, deepest) + ChannelMore;
+        bool InChannel(Vector3 p, float on) => on >= -ChannelOut && on <= end &&
             (p - opening.Entry - opening.In * on).Length() <= wide;
         bool inA = InChannel(limb.A, a), inB = InChannel(limb.B, b);
         if (inA && inB) return false;
         if (!inA && !inB) return true;
-        // Cut where it leaves the channel's outer end: the side of it is not where a straight finger leaves.
-        float t = Math.Clamp((-ChannelOut - a) / (b - a), 0, 1);
-        var cut = Vector3.Lerp(limb.A, limb.B, t);
-        float r = float.Lerp(limb.RadiusA, limb.RadiusB, t);
+        // Cut where it leaves the channel: a hooked finger may do so through its side.
+        float low = 0, high = 1; // of the way from the end that is in
+        for (int i = 0; i < 8; i++) {
+            float middle = (low + high) / 2, t = inA ? middle : 1 - middle;
+            if (InChannel(Vector3.Lerp(limb.A, limb.B, t), float.Lerp(a, b, t))) low = middle;
+            else high = middle;
+        }
+        high = inA ? high : 1 - high;
+        var cut = Vector3.Lerp(limb.A, limb.B, high);
+        float r = float.Lerp(limb.RadiusA, limb.RadiusB, high);
         outside = inA ? new(cut, limb.B, r, limb.RadiusB) : new(limb.A, cut, limb.RadiusA, r);
         return true;
     }
@@ -628,10 +727,14 @@ public sealed class ArmGrasp {
         return Hand(frame, s, out var wrist, out var hand, ref grip, false) ? ArmPose.Build(rig, frame, wrist, hand, new(0, s.Swing, s.Raise, s.Forward)) : default;
     }
 
+    // An arm to take hold with, and one that may still be held.
+    static bool Easy(in ArmPose pose) => pose.Reaches && ArmLimits.Take(pose.Angles).Most <= 1;
+    static bool Kept(in ArmPose pose) => pose.Reaches && ArmLimits.Keep(pose.Angles).Most <= 1;
+
     /// <summary>Whether these choices make a grasp that is clear, the arm with its reserve.</summary>
     bool Clear(in ArmFrame frame, in GraspSetting s, IBodyClearance body) {
         var pose = Bare(frame, s, out var grip);
-        if (!pose.Reaches || ArmRoom(frame, pose, body) < Reserve) return false;
+        if (!Easy(pose) || ArmRoom(frame, pose, body) < Reserve) return false;
         // The fingers round the tube only for an arm that is clear: wrapping costs more than all the rest.
         if (kind == Kind.Tube) Wrap(rig, frame, tube!, pose.WristAt, pose.Hand, ref grip);
         // The hand rests on what it holds and on the skin by it: clear is enough, it keeps no reserve.
@@ -665,13 +768,18 @@ public sealed class ArmGrasp {
     /// <summary>For a person to read: the choices the joints allow here, the one least in the body and the most comfortable ones.</summary>
     internal string Choices(in ArmFrame frame, IBodyClearance body, int show, out float least) {
         searching = false;
-        along = asked;
+        (along, back) = (asked, 0);
         Search(frame, body, 0);
+        var grips = new Dictionary<float, Grip>();
         least = float.NegativeInfinity;
         int best = 0;
         for (int i = 0; i < options; i++) {
             var pose = Bare(frame, option[i], out var grip);
-            if (kind == Kind.Tube) grip = guess;
+            // Wrapped once for all the arms of a hand.
+            if (kind == Kind.Tube && pose.Reaches && !grips.TryGetValue(option[i].Around, out grip)) {
+                Wrap(rig, frame, tube!, pose.WristAt, pose.Hand, ref grip);
+                grips[option[i].Around] = grip;
+            }
             InBody(frame, pose, grip, body, float.PositiveInfinity, least, out float room);
             if (room > least) (least, best) = (room, i);
         }
@@ -685,65 +793,88 @@ public sealed class ArmGrasp {
     // ---- searching
 
     ArmState Search(in ArmFrame frame, IBodyClearance body, int queries) {
-        if (!searching) {
-            searching = true;
-            built = pressing = false;
-            options = next = 0;
-        }
+        if (!searching) (searching, built, middle, tries) = (true, false, false, 0);
+        if (middle) along = .5f;
         if (!built) {
             // Every choice the joints allow, the most comfortable first. No body query.
-            int bends = kind == Kind.Finger ? knuckles.Length : 1;
+            options = 0;
+            int bends = kind == Kind.Finger ? Hooks : 1;
             for (int a = 0; a < Arounds; a++)
                 for (int k = 0; k < bends; k++) {
                     Grip grip = default;
-                    var hand = new GraspSetting((a - Arounds / 2) * 360f / Arounds, knuckles[k], 0, 0, 0);
+                    var hand = new GraspSetting((a - Arounds / 2) * 360f / Arounds, kind == Kind.Finger ? hooks[k] : 0, 0, 0, 0);
                     if (!Hand(frame, hand, out var wrist, out var turn, ref grip, false)) continue;
                     foreach (var c in collars)
                         for (int i = 0; i < Swings; i++) {
                             var s = hand with { Swing = (i - Swings / 2) * 10, Raise = c.X, Forward = c.Y };
                             var pose = ArmPose.Build(rig, frame, wrist, turn, new(0, s.Swing, s.Raise, s.Forward));
-                            if (!pose.Reaches || !(ArmLimits.Take(pose.Angles).Most <= 1)) continue;
+                            if (!Easy(pose)) continue;
                             option[options] = s;
                             cost[options++] = Cost(s, pose);
                         }
                 }
+            // None at this place of the stroke: a hand that stops short of it may do, as a held one does.
+            if (options == 0 && kind == Kind.Tube && !middle) {
+                middle = true;
+                return ArmState.Searching;
+            }
             Array.Sort(cost, option, 0, options);
-            guess = default;
-            if (options > 0 && kind == Kind.Tube) Hand(frame, option[0], out _, out _, ref guess);
-            built = true;
+            Array.Fill(handCost, float.NaN);
+            (next, bestCost, built) = (0, float.PositiveInfinity, true);
             return ArmState.Searching;
         }
-        // Every choice tried counts as a query too, so that ones failing before any query still end the call.
-        for (int tried = 0; next < options; tried++) {
-            // The most comfortable clear one. None clear: the one whose comfort and being in the body together cost least, as while it is held.
-            if (pressing && cost[next] >= bestCost) break;
+        // The most comfortable clear one, or the one whose comfort and being in the body together cost least, as while it is held: once no
+        // other can be better, however clear. Every choice tried counts as a query too, so that ones failing before any query still end the call.
+        for (int tried = 0; next < options && cost[next] < bestCost; tried++) {
             if (Queries + tried >= queries) return ArmState.Searching;
             var s = option[next];
             float at = cost[next++];
-            if (!pressing) {
-                if (!Clear(frame, s, body)) continue;
-                goal = s;
-                return Begin(frame, body);
+            int h = ((int)MathF.Round(s.Around * Arounds / 360) + Arounds / 2) * Hooks + (kind == Kind.Finger ? Array.IndexOf(hooks, s.Knuckle) : 0);
+            if (handRoom[h] < -Buried && !float.IsNaN(handCost[h]) || at + handCost[h] >= bestCost) {
+                tried--;
+                continue;
             }
             var pose = Bare(frame, s, out var grip);
-            at += InBody(frame, pose, kind == Kind.Tube ? guess : grip, body, bestCost - at, -Deepest, out float room);
-            if (room >= -Deepest && at < bestCost) (goal, bestCost) = (s, at);
+            if (!Easy(pose)) continue;
+            if (float.IsNaN(handCost[h])) {
+                // Wrapping costs more than all the rest.
+                if (kind == Kind.Tube) {
+                    Wrap(rig, frame, tube!, pose.WristAt, pose.Hand, ref grip);
+                    tried += 10;
+                }
+                handCost[h] = HandIn(frame, pose, grip, body, float.PositiveInfinity, -Buried, out handRoom[h]);
+                if (handRoom[h] < -Buried) continue;
+            }
+            at += handCost[h];
+            float price = ArmIn(frame, pose, body, bestCost - at, -Buried, out float room);
+            bool clear = handCost[h] + price == 0;
+            if (clear && Clear(frame, s, body)) {
+                (goal, foundAt) = (s, along);
+                return Begin(frame, body);
+            }
+            // As good as clear, but not proven.
+            at += clear ? Worth : price;
+            if (room >= -Buried && at < bestCost) (goal, bestCost, foundAt) = (s, at, along);
         }
-        if (!pressing) {
-            (pressing, next, bestCost) = (true, 0, float.PositiveInfinity);
-            return ArmState.Searching;
-        }
-        if (float.IsFinite(bestCost)) return Begin(frame, body);
-        searching = false;
-        refused = true;
-        (since, refusedAt) = (0, along);
+        return float.IsFinite(bestCost) ? Begin(frame, body) : Refuse();
+    }
+
+    ArmState Refuse() {
+        (searching, refused, since, refusedAt) = (false, true, 0, asked);
         return ArmState.Refused;
     }
 
+    // What was found may be some calls old, and the stroke has gone on: held where it is asked for, or short of that as a held hand is.
+    // Where the joints allow neither any more, the choices are listed anew.
     ArmState Begin(in ArmFrame frame, IBodyClearance body) {
+        var (was, to) = kind == Kind.Tube ? (foundAt, asked) : (0, 0);
+        if (!Nearest(frame, goal, was, to, Unit(Far))) {
+            built = false;
+            return ++tries < 4 ? ArmState.Searching : Refuse();
+        }
         (setting, aim, held, searching) = (goal, goal, true, false);
-        least = most = leastBefore = mostBefore = along;
-        (begun, move, half) = (0, 0, false);
+        least = most = leastBefore = mostBefore = asked;
+        (begun, move, half, gone) = (0, 0, false, 0);
         return Put(frame, body, float.PositiveInfinity);
     }
 
@@ -755,10 +886,28 @@ public sealed class ArmGrasp {
         Been(seconds);
         Look(frame, body);
         aim = Toward(aim, goal, seconds);
-        var to = Toward(setting, aim, seconds);
-        // Where the joints leave these no place near, as they were.
-        if (Nearest(frame, to)) setting = to;
-        else if (!Nearest(frame, setting)) return ArmState.Lost;
+        var eased = Toward(setting, aim, seconds);
+        // With a finger in it is the hand that stays back, not the finger's stroke.
+        var (was, to) = kind == Kind.Tube ? (Along, asked) : (stood, 0);
+        float far = Unit(Far), step = far;
+        if (gone == 0) {
+            // A hand the joints had stopped does not leap to where they let it be again.
+            step = Unit(CatchUp * seconds) + (kind == Kind.Tube ? MathF.Abs(asked - before) : 0);
+            to = was + Math.Clamp(to - was, -step, step);
+        }
+        // Where the joints leave the new choices no place near, the ones before; then a place further off.
+        bool goes = Nearest(frame, eased, was, to, step);
+        if (!goes && !Nearest(frame, setting, was, to, step)) {
+            goes = Nearest(frame, eased, was, to, far);
+            if (!goes && !Nearest(frame, setting, was, to, far)) {
+                // Nothing is shown meanwhile: the choices go on to better ones, and before long others are looked for.
+                setting = eased;
+                if (++gone >= LostMost) held = searching = false;
+                return ArmState.Lost;
+            }
+        }
+        if (goes) setting = eased;
+        if (gone > 0) (gone, seconds) = (0, float.PositiveInfinity);
         return Put(frame, body, seconds);
     }
 
@@ -806,6 +955,13 @@ public sealed class ArmGrasp {
         Raise = Math.Clamp(s.Raise + by.Z, -12, 12), Forward = Math.Clamp(s.Forward + by.W, -12, 12)
     };
 
+    /// <summary>
+    /// Told choices so many seconds on their way to newer ones, no faster than a held grasp changes its own and softly to rest: for a
+    /// screen that is told only some times a second. The hook is taken at once, since the hand is told for it.
+    /// </summary>
+    public static GraspSetting Ease(in GraspSetting from, in GraspSetting to, float seconds) =>
+        Toward(from, to, seconds > 0 ? MathF.Min(seconds, Hitch) : 0) with { Knuckle = to.Knuckle };
+
     // Choices a frame on: a share of the way that is left, so that they come to rest softly, and no more than their speeds allow.
     static GraspSetting Toward(GraspSetting was, in GraspSetting to, float seconds) {
         float share = 1 - MathF.Exp(-Settling * seconds);
@@ -817,29 +973,30 @@ public sealed class ArmGrasp {
         float Go(float way, float speed) => Math.Clamp(way * share, -speed * seconds, speed * seconds);
     }
 
-    // Along where it is asked for, or as near to it from where the hand is as the joints let these choices be. False: nowhere near.
-    bool Nearest(in ArmFrame frame, in GraspSetting s) {
-        if (Able(frame, s, asked)) return true;
-        float good = Along, bad = asked;
+    // The hand at a place, or as near to it from where it was as the joints let these choices be. False: nowhere within so far of where it was.
+    bool Nearest(in ArmFrame frame, in GraspSetting s, float was, float to, float within) {
+        if (Able(frame, s, to)) return true;
+        float good = was, bad = to;
         for (int i = 1; !Able(frame, s, good); i++) {
-            if (i > 10) return false;
-            good = Along + Unit(.01f) * ((i + 1) / 2) * (i % 2 == 0 ? -1 : 1);
+            if (i > 10 || within == 0) return false;
+            good = was + within / 5 * ((i + 1) / 2) * (i % 2 == 0 ? -1 : 1);
             if (kind == Kind.Tube) good = Math.Clamp(good, 0, 1);
-            bad = (good - Along) * (asked - Along) > 0 ? asked : Along;
+            bad = (good - was) * (to - was) > 0 ? to : was;
         }
         for (int i = 0; i < 12; i++) {
             float middle = (good + bad) / 2;
             if (Able(frame, s, middle)) good = middle;
             else bad = middle;
         }
-        along = good;
+        Stand(good);
         return true;
     }
 
+    void Stand(float at) => (along, back) = kind == Kind.Tube ? (at, 0) : (asked, at);
+
     bool Able(in ArmFrame frame, in GraspSetting s, float at) {
-        along = at;
-        var pose = Bare(frame, s, out _);
-        return pose.Reaches && ArmLimits.Keep(pose.Angles).Most <= 1;
+        Stand(at);
+        return Kept(Bare(frame, s, out _));
     }
 
     // The pose of the choices with the hand at along, its fingers with it, as far as they get in so many seconds.
@@ -849,9 +1006,9 @@ public sealed class ArmGrasp {
         else
             for (int f = 0; f < ArmRig.Fingers; f++)
                 if ((inserted >> f & 1) == 0) grip[f] = Opened(frame, f, pose.WristAt, pose.Hand, body, out _);
-        if (float.IsFinite(seconds)) Ease(frame, pose, ref grip, FingerSpeed * seconds);
+        if (float.IsFinite(seconds)) grip = Eased(Pose.Grip, grip, seconds, kind == Kind.Finger ? inserted : 0);
         Pose = pose.With(grip, kind == Kind.Tube);
-        (Along, holdAt) = (along, judged);
+        (Along, stood, before, holdAt) = (along + back, back, asked, judged);
         Room = float.PositiveInfinity;
         for (int i = 0; i < Limbs; i++) {
             var (sweep, press) = Limb(frame, pose, i);
@@ -860,32 +1017,13 @@ public sealed class ArmGrasp {
         return ArmState.Held;
     }
 
-    // The fingers from how they were held to where they lie now, so many degrees at most: where a finger's end slides off what it lay on,
-    // the bend it touches at jumps. One that would be in the tube then opens at once, as far as it has to.
-    void Ease(in ArmFrame frame, in ArmPose pose, ref Grip grip, float most) {
-        for (int f = 0; f < ArmRig.Fingers; f++) {
-            if (kind == Kind.Finger && (inserted >> f & 1) != 0) continue;
-            Vector2 was = Pose.Grip[f], to = grip[f], bend = was + Vector2.Clamp(to - was, new(-most), new(most));
-            grip[f] = bend;
-            if (kind != Kind.Tube || bend == to || !Within(frame, pose, bend)) continue;
-            // On toward where it lies, or one joint alone opened: whichever turns it least. Where none helps, as with a finger whose root
-            // is in the tube at any bend, it takes its time.
-            float least = float.PositiveInfinity;
-            foreach (var open in (ReadOnlySpan<Vector2>)[to, bend with { Y = 0 }, bend with { X = MathF.Min(bend.X, 0) }]) {
-                if (open == bend || Within(frame, pose, open)) continue;
-                float low = 0, high = 1;
-                for (int i = 0; i < 6; i++) {
-                    float middle = (low + high) / 2;
-                    if (Within(frame, pose, Vector2.Lerp(bend, open, middle))) low = middle;
-                    else high = middle;
-                }
-                var clear = Vector2.Lerp(bend, open, high);
-                if (Vector2.Distance(bend, clear) is var turned && turned < least) (least, grip[f]) = (turned, clear);
-            }
-
-            bool Within(in ArmFrame frame, in ArmPose pose, Vector2 bend) =>
-                FingerGap(rig, frame, tube!, default, f, false, bend, pose.WristAt, pose.Hand) < -.0005f;
-        }
+    // The fingers from how they were to where they lie now, so many seconds on: where a finger's end slides off what it lay on, the bend it
+    // touches at jumps. A few frames in it look better than a finger that snaps. Those that are in go with the stroke.
+    static Grip Eased(in Grip was, Grip to, float seconds, int inserted) {
+        var most = new Vector2(FingerSpeed * seconds);
+        for (int f = 0; f < ArmRig.Fingers; f++)
+            if ((inserted >> f & 1) == 0) to[f] = was[f] + Vector2.Clamp(to[f] - was[f], -most, most);
+        return to;
     }
 
     // ---- told
@@ -917,16 +1055,35 @@ public sealed class ArmGrasp {
         return ArmPose.Build(rig, frame, wrist, hand, new(0, s.Swing, s.Raise, s.Forward)).With(grip, true);
     }
 
-    /// <summary>Fingers in an opening that were told, on this body and this opening, to the depth the stroke has here.</summary>
-    public static ArmPose Build(ArmRig rig, in ArmFrame frame, in GraspOpening opening, float depth, in GraspTold told) {
+    /// <summary>
+    /// The same a frame on: its fingers bend no faster than those of a held grasp.
+    /// </summary>
+    /// <param name="before">The pose this made the frame before; default: none, the fingers are at once where they lie.</param>
+    public static ArmPose Build(ArmRig rig, in ArmFrame frame, GraspTube tube, float share, in GraspTold told, in ArmPose before, float seconds) =>
+        After(before, Build(rig, frame, tube, share, told), seconds, 0);
+
+    /// <summary>
+    /// Fingers in an opening that were told, on this body and this opening, to the depth the stroke has here: the hand by its deepest place,
+    /// the fingers that are in bent for the depth.
+    /// </summary>
+    public static ArmPose Build(ArmRig rig, in ArmFrame frame, in GraspOpening opening, float depth, float deepest, in GraspTold told) {
         var grip = told.Grip;
         float way = opening.In.Length();
-        if (!frame.IsValid || !Finite(told) || told.Inserted == 0 || !(way > 1e-6f) ||
-            !FingerHand(rig, frame, opening with { In = opening.In / way }, depth, told.Inserted, told.Setting, new(told.Turn, told.Hold), out var wrist, out var hand,
-                ref grip, out _)) return default;
+        if (!frame.IsValid || !Finite(told) || told.Inserted == 0 || !(way > 1e-6f) || !float.IsFinite(depth + deepest) ||
+            !FingerHand(rig, frame, opening with { In = opening.In / way }, depth, deepest, 0, told.Inserted, told.Setting, new(told.Turn, told.Hold),
+                out var wrist, out var hand, ref grip, out _)) return default;
         var s = told.Setting;
-        return ArmPose.Build(rig, frame, wrist, hand, new(0, s.Swing, s.Raise, s.Forward)).With(told.Grip);
+        return ArmPose.Build(rig, frame, wrist, hand, new(0, s.Swing, s.Raise, s.Forward)).With(grip);
     }
+
+    /// <summary>The same a frame on: the fingers that are not in bend no faster than those of a held grasp.</summary>
+    /// <param name="before">The pose this made the frame before; default: none.</param>
+    public static ArmPose Build(ArmRig rig, in ArmFrame frame, in GraspOpening opening, float depth, float deepest, in GraspTold told, in ArmPose before, float seconds) =>
+        After(before, Build(rig, frame, opening, depth, deepest, told), seconds, told.Inserted);
+
+    static ArmPose After(in ArmPose before, in ArmPose made, float seconds, int inserted) =>
+        !made.Reaches || !before.Reaches || made.Opposed != before.Opposed ? made
+            : made.With(Eased(before.Grip, made.Grip, seconds > 0 ? MathF.Min(seconds, Hitch) : 0, inserted), made.Opposed);
 
     static bool Finite(in GraspTold told) {
         var s = told.Setting;

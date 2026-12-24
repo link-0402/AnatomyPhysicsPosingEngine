@@ -124,8 +124,7 @@ static partial class ArmTests
                         var state = Take(b, tube, toTip, out var grasp);
                         var (wrong, said, _) = state == ArmState.Held ? Thumb(b, tube, grasp) : ("not held", $"{state}", 0);
                         var (step, closes, deep) = state == ArmState.Held ? Fingertips(b, tube, toTip, grasp) : default;
-                        // One that has to open does so at once, and its other joint may close a little more than its 4 degrees by that.
-                        if (closes > 5) wrong += " a finger snaps shut";
+                        if (closes > 4.01f) wrong += " a finger snaps shut";
                         good &= wrong == "";
                         Console.WriteLine($"{(wrong == "" ? "ok  " : "FAIL")} {b.Name,-20} {root * 1000:F0}>{tip * 1000:F0} thumb to the {(toTip ? "tip " : "root")} {said}; an end {step:F1} mm a frame, closing {closes:F1} degrees, {deep:F1} mm in{(wrong == "" ? "" : ": " + wrong)}");
                     }

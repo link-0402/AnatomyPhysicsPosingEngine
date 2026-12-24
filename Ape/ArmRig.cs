@@ -182,6 +182,9 @@ public sealed partial class ArmRig {
         return (Vector3.Transform(Rest(bone).Translation - Rest(Hand).Translation, back), back * Turn(Rest(bone)));
     }
 
+    /// <summary>In the hand's frame at rest: what a finger's first joint bends about, and its second.</summary>
+    internal (Vector3 First, Vector3 Second) Curls(int finger) => (curlFirst[finger], curlSecond[finger]);
+
     /// <summary>In the hand's frame: how a bend turns a finger about its first joint, and what its second joint adds.</summary>
     /// <param name="opposed">The thumb bends from where it stands out of the palm, not from beside it.</param>
     internal (Quaternion First, Quaternion Second) Bent(int finger, Vector2 bend, bool opposed = false) {
