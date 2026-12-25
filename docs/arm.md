@@ -265,7 +265,7 @@ somebody else is the one that comes, not the shown one: it is theirs to ease.
 
 Where an arm sets out from the one that is shown, on a way over to another one or back in the middle of that, call `Anew` first. The shown arm is then what the way starts from,
 and nothing that was still fading out is left to be added to it: that pushed the arm at up to 40 m/s² where a hand changed its mind. In the first frame after a way tell `Next` that it is
-pushed (`ArmWay.Pushed`), since the arm comes to a stand there: else the hand went up to 6 cm too far at 25 frames a second.
+pushed (the way's `Pushing`), since the arm comes to a stand there: else the hand went up to 6 cm too far at 25 frames a second.
 
 `most` is for an arm that goes out, back to the animation: let it fall to 0 with the last of its weight, so that nothing of the offset is left to jump.
 
@@ -372,6 +372,7 @@ to the next counts too, and so does a hand that has to turn by more than 45 degr
   about a second round the body. `Write` takes a share of that time.
 - **The pace** is `Go`'s: every frame as fast as it can go from there with the ends where they are now, from the speed the hand has. Passed on evenly instead, a way whose held end moves meanwhile jerks. Turned round on
   its way, or let go, a hand slows down first, comes to a stand and goes back. `shortest` and `longest` bound the whole way's time; quicker than `Seconds` it is pushed harder.
+  `hurry` lets it be pushed that many times harder altogether: 3 for a hand somebody has just clicked with (there in .29 s instead of .50 at 45 cm), 1 where it goes over by itself.
 
 `Find` takes as many calls as it needs, and allocates nothing. From an arm at the side it makes about 180 body queries, from
 a hand elsewhere on the body about 250, 3,000 at most. `Excess` says how much deeper than allowed the way still goes.

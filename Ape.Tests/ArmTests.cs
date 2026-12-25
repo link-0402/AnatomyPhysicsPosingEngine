@@ -1200,16 +1200,17 @@ static partial class ArmTests
         check($"{s} its arm changed for one near by on the way there: no jerk", aside > 0 && moved < .0085f, $"{aside} ways, steps change by {moved * 1000:F1} mm in a frame at most");
     }
 
-    /// <summary>However long the frames are, a hand comes to a stand where it is held: not past it and back.</summary>
+    /// <summary>However long the frames are, a hand comes to a stand where it is held: not past it and back. In a hurry too, only sooner.</summary>
     static void Arriving(Action<string, bool, string> check, Scene s)
     {
         var arms = new List<ArmPose>();
         foreach (var unit in new Vector3[] { new(.5f, -.6f, .8f), new(-.6f, .1f, .8f), new(.2f, .8f, .8f), new(.8f, .3f, .4f), new(-.3f, -.8f, .7f) })
             if (s.Find(s.On(Torso, unit with { X = unit.X * s.Rig.Out })) is { State: ArmState.Held } f) arms.Add(f.Solver.Pose);
         var model = s.Model.ToArray();
-        foreach (int fps in new[] { 144, 60, 30, 20 })
+        float calm = 0;
+        foreach (var (fps, hurry) in new[] { (144, 1), (60, 1), (30, 1), (20, 1), (144, 3), (60, 3), (30, 3), (20, 3) })
         {
-            float tick = 1f / fps, past = 0, push = 0, late = 0;
+            float tick = 1f / fps, past = 0, push = 0, late = 0, takes = 0;
             foreach (var from in arms.Prepend(default))
                 foreach (var to in arms)
                 {
@@ -1227,8 +1228,8 @@ static partial class ArmTests
                     {
                         begin.CopyTo(model, 0);
                         bool lies = share >= 1;
-                        if (!lies && (share = way.Go(share, 1, tick, start, model, s.World, to)) >= 1) there = frames;
-                        var now = lies ? flow.Next(start, to, tick, pushed: frames == there + 1 ? ArmWay.Pushed : 0) : way.Write(share, start, to, model, s.World, flow, tick);
+                        if (!lies && (share = way.Go(share, 1, tick, start, model, s.World, to, hurry: hurry)) >= 1) takes += ((there = frames) + 1) * tick;
+                        var now = lies ? flow.Next(start, to, tick, pushed: frames == there + 1 ? way.Pushing : 0) : way.Write(share, start, to, model, s.World, flow, tick);
                         float off = MathF.Max(Vector3.Distance(now.WristAt, to.WristAt), Vector3.Distance(now.ElbowAt, to.ElbowAt));
                         if (off < .01f || near < 1) near = MathF.Min(near, off);
                         if (near < 1) past = MathF.Max(past, off - near);
@@ -1237,8 +1238,10 @@ static partial class ArmTests
                     }
                     late = MathF.Max(late, (frames - 1) * tick - way.Seconds);
                 }
-            check($"{s} {fps} fps: a hand comes to a stand where it is held, not past it", past < .01f && push < 32 && late < .25f,
-                $"{past * 1000:F1} mm past it, pushed by {push:F0} m/s2, still {late:F2} s after its way's time");
+            // Three times the push: there in 1 / 1.7 of the time.
+            if (hurry == 1) calm = takes;
+            check($"{s} {fps} fps{(hurry > 1 ? ", in a hurry" : "")}: a hand comes to a stand where it is held, not past it", past < .01f && push < 32 * hurry && late < .25f && (hurry == 1 || takes < calm * .7f),
+                $"{past * 1000:F1} mm past it, pushed by {push:F0} m/s2, still {late:F2} s after its way's time, there after {takes / arms.Count / arms.Count:F2} s");
         }
     }
 

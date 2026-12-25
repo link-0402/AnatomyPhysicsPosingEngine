@@ -67,7 +67,9 @@ public sealed class ArmWay {
     bool other, bestOther;
 
     /// <summary>What <see cref="ArmFlow.Next"/> is to take for the way's own pace. In the first frame after it too: the hand comes to a stand there.</summary>
-    public const float Pushed = 3 * Push;
+    const float Pushed = 3 * Push;
+    /// <inheritdoc cref="Pushed"/>
+    public float Pushing { get; private set; } = Pushed;
 
     /// <summary>A way is there. <see cref="Write"/> goes along it.</summary>
     public bool Found { get; private set; }
@@ -98,7 +100,7 @@ public sealed class ArmWay {
     public void Release() {
         Found = seeking = timed = false;
         turn = leaves = around = told = float.NaN;
-        pace = 0;
+        (pace, Pushing) = (0, Pushed);
         aside = default;
         Array.Clear(bestMoved);
         bestOther = false;
@@ -282,8 +284,9 @@ public sealed class ArmWay {
     /// <param name="share">What the last call gave. Any other: it stands there.</param>
     /// <param name="toward">1 to the held arm, -1 back, 0 to a stand.</param>
     /// <param name="shortest">Seconds the whole way takes at least, and at most: quicker than <see cref="Seconds"/> it is pushed harder.</param>
+    /// <param name="hurry">How many times harder than usual it may be pushed: for a hand somebody waits for.</param>
     public float Go(float share, int toward, float seconds, in ArmFrame frame, ReadOnlySpan<Matrix4x4> model, in Matrix4x4 modelToWorld, in ArmPose to,
-        float shortest = 0, float longest = float.PositiveInfinity) {
+        float shortest = 0, float longest = float.PositiveInfinity, float hurry = 1) {
         if (!frame.IsValid || !to.Reaches || !(seconds > 0)) return share;
         if (share != told) (reached, pace, told) = (At(share) * Steps, 0, share);
         int way = toward == 0 ? Math.Sign(pace) : toward;
@@ -296,7 +299,7 @@ public sealed class ArmWay {
         most.CopyTo(fast);
         Stop(fast, way > 0);
         // A way that is to take less time than it asks for is gone in another time, which runs faster. Slowing down goes by none.
-        float runs = Seconds / Math.Clamp(Seconds, shortest, longest), end = way > 0 ? Steps : 0, goes = pace * way / runs;
+        float runs = Seconds / Math.Clamp(Seconds / MathF.Sqrt(hurry), shortest, longest), end = way > 0 ? Steps : 0, goes = pace * way / runs;
         int parts = Math.Clamp((int)(seconds / .004f) + 1, 1, 32);
         float part = seconds / parts * runs;
         for (int n = 0; n < parts && reached != end; n++) {
@@ -309,6 +312,7 @@ public sealed class ArmWay {
             reached = next;
         }
         pace = goes * way * runs;
+        Pushing = Pushed * MathF.Max(1, runs * runs);
         return told = On(when, reached);
 
         static float On(ReadOnlySpan<float> of, float at) {
@@ -509,7 +513,7 @@ public sealed class ArmWay {
             return default;
         }
         if (share >= 1) {
-            var there = flow?.Next(frame, to, seconds, most, Pushed) ?? to;
+            var there = flow?.Next(frame, to, seconds, most, Pushing) ?? to;
             there.Write(rig, frame, model, modelToWorld);
             return there;
         }
@@ -518,7 +522,7 @@ public sealed class ArmWay {
         Keep(model);
         Lay(frame, from, to);
         var arm = Along(frame, from, to, Moved(bestMoved, share), share, bestOther);
-        if (flow != null) arm = flow.Next(frame, arm, seconds, most, Pushed);
+        if (flow != null) arm = flow.Next(frame, arm, seconds, most, Pushing);
         arm.Write(rig, frame, model, modelToWorld);
         Hang(Hanging(share), model);
         return arm;
