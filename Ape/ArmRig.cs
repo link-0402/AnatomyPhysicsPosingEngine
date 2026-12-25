@@ -24,6 +24,7 @@ public sealed partial class ArmRig {
     /// <summary>At rest and in body space: the collarbone's turn, its way, the upper arm's way and its hinge.</summary>
     internal readonly Quaternion CollarBody;
     internal readonly Vector3 CollarWay, UpperWay, Hinge;
+    internal readonly ArmZero Zero;
     /// <summary>Takes the hand's palm frame (fingers, palm side, across) to the axes.</summary>
     internal readonly Quaternion PalmTurn;
     /// <summary>In the hand's frame: where the palm's skin meets what it lies on, and the side it faces.</summary>
@@ -95,6 +96,7 @@ public sealed partial class ArmRig {
         CollarWay = Vector3.Transform(Vector3.UnitX, CollarBody);
         UpperWay = Vector3.Transform(Vector3.UnitX, upper);
         Hinge = Vector3.Transform(Vector3.UnitZ, upper);
+        Zero = new(Out, UpperWay, Hinge, HandRest);
 
         // The palm runs from the wrist to the four knuckles. The fingers curl about minus their Z.
         Vector3 knuckles = default, curl = default;

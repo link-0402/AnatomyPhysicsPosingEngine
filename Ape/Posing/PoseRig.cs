@@ -16,6 +16,7 @@ public sealed class PoseRig(string name, ImmutableArray<RigBone> bones)
     private ConcurrentDictionary<string, float>? elbowBends;
     private ConcurrentDictionary<string, ArmChain?>? armChains;
     private ConcurrentDictionary<string, PalmRig?>? palms;
+    private ConcurrentDictionary<string, ArmBones?>? arms;
 
     public string Name { get; } = name;
 
@@ -32,4 +33,7 @@ public sealed class PoseRig(string name, ImmutableArray<RigBone> bones)
 
     /// <summary>The palms by hand (<see cref="PalmRig.For"/>); null for a hand without one.</summary>
     internal ConcurrentDictionary<string, PalmRig?> Palms => LazyInitializer.EnsureInitialized(ref palms, static () => new(StringComparer.Ordinal));
+
+    /// <summary>The arms by hand (<see cref="ArmBones.For"/>); null for a hand without one.</summary>
+    internal ConcurrentDictionary<string, ArmBones?> Arms => LazyInitializer.EnsureInitialized(ref arms, static () => new(StringComparer.Ordinal));
 }

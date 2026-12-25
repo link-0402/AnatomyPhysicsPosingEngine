@@ -24,7 +24,8 @@ touches the game.
   the surface and the clearance. See [docs/reader.md](docs/reader.md).
 - **The game side** (`Ape.Game`): copies a drawn character for the body reader, follows its changes and gives its live
   pose, of one with the whole body or of a crowd with only what was measured. See [docs/reader.md](docs/reader.md#in-the-game).
-- **The posing solvers**, for an editor: a hand, foot, hips, head or any bone dragged or turned by hand on a still pose.
+- **The posing solvers**, for an editor: a hand, elbow, foot, hips, head or any bone dragged or turned by hand on a still pose. And the
+  arm for a hand that is put somewhere on a live body.
   See [docs/posing.md](docs/posing.md).
 - **Fixtures.** A recording format (rig, mesh, weights once; bones and hand records per frame), its loader, an
   offline reference measure against the skinned mesh, and a bench that replays recordings.
@@ -46,7 +47,8 @@ The suite prints one `ok` / `FAIL` line per test and ends with `all passed` or `
 
 ## Used by
 
-- **Slappy**: the arm that holds a hand on a body, on yourself and on somebody else, and spots measured on the body.
+- **Slappy**: the arm that holds a hand on a body, on yourself and on somebody else, the arms of signs, toys, props and the phone, elbows dragged by hand, and
+  spots measured on the body.
 - **Instant Pose**: all posing solvers, hands that settle on bodies, limbs kept out of them, places on the body.
 - **Instant Edit**: the same solvers for the timeline's layers, Fix clipping on yourself and one partner, the hair fit's chest and butt.
 

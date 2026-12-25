@@ -1,8 +1,9 @@
 # Posing solvers
 
 Solves for an editor: a bone dragged or turned by hand on a pose that stands still. `Ape.Posing`, pure. They always
-answer: an aim out of reach is come as near to as the arm or leg goes. For a live hand that rests on a moving body, and
-for whether an arm is really clear of it, use `ArmSolver` ([arm.md](arm.md)), which may refuse.
+answer: an aim out of reach is come as near to as the arm or leg goes. `ArmPlacer` and `TwoBone` are for a live body as well: an arm
+for a hand that is put somewhere in the air. For a live hand that rests on a moving body, and for whether an arm is really clear
+of it, use `ArmSolver` ([arm.md](arm.md)), which may refuse.
 
 ## What is in it
 
@@ -18,6 +19,10 @@ for whether an arm is really clear of it, use `ArmSolver` ([arm.md](arm.md)), wh
 | `HeadSolver` | Moves the head or a back bone: the back leans, the hips take the rest, the feet stay. | both |
 | `TurnSolver` | Turns a bone within its joints' ranges, the next joints taking what is left. | both |
 | `ArmReachSolver` | A hand to an aim with the whole arm: the limb, then the clavicle and the back, kept out of an `IArmObstacle`. | Instant Pose |
+| `ElbowSolver` | An arm dragged at its elbow or forearm: the hand stays, shoulder and wrist keep to their natural range. | all three |
+| `ArmBones`, `ArmTurns` | One arm's joints as `ArmAngles`, read from the skeleton alone; an elbow swung. | all three |
+| `ArmPlacer` | The whole arm, helper bones too, for a hand put somewhere and turned some way, frame after frame. | Slappy |
+| `TwoBone` | A limb bent to a goal, for a program that turns a live pose's bones itself. | Slappy |
 | `ReachCapsules` | The body as three capsules sized by the skeleton, for when its surface isn't read. | Instant Pose |
 | `ContactSkin`, `ContactBody`, `SurfaceBuilder` | A body's mesh, posed and placed; any number of them made into one surface. | Instant Pose |
 | `BodySurface`, `ContactSurface`, `PosedSurface` | The posed triangles, with the nearest skin and the side a point is on; the same asked in the character's space; the same following a drag's back. | Instant Pose |
@@ -116,6 +121,47 @@ Measured on the reader's 37 rigs, both legs, start poses made on each, 27 ways, 
 - Elbows the same, up to a quarter less. On 3,224 arms from the game's own clips the most an elbow moved without a drag was 2.95 mm, now 0; for 1 mm 17, now 8.
 - A foot turned in place past its ankle's range (`TurnSolver`) threw a knee 3 degrees backward by 21 mm in one degree of turn, one 10 backward by 70. Now .7 and 2.4.
 - 643,356 solves without `Drag` are the same to the bit as before.
+
+## An arm dragged at its elbow
+
+```csharp
+var arm = ArmBones.AtForearm(rig, "j_ude_b_l")!;     // or For(rig, "j_te_l"); null where the skeleton has no such arm
+var state = new ElbowDragState();                          // once per drag
+
+// Each frame, on copies of the pose the drag began with; aim is where the elbow was, moved as the mouse has.
+int[] changed = ElbowSolver.Drag(rig, local, model, arm, aim, state);
+```
+
+- Shoulder, wrist and both lengths are fixed, so **the elbow has one freedom: round the line from shoulder to wrist**. On a nearly straight arm that circle is
+  a centimetre or two and the elbow hardly moves, wherever the mouse goes. The collarbone stays out of it.
+- The hand keeps its place and its turn (.0002 mm on a real rig). The forearm stays a pure hinge, as in the game's clips: what the swing asks of the
+  wrist is taken by the hand's joint. `n_hte` takes half of its roll, `n_hkata` its share of the upper arm's.
+- **It stops where the shoulder or the wrist would leave `ArmLimits.Keep`**, the ranges `ArmSolver` goes by, measured on the game's clips. An arm past a range
+  already may stay so and gets no worse: it may then have only a few degrees. That leaves about 80 to 100 degrees either way from an arm as the game has it. The room is
+  the unbroken stretch round the start, looked for in steps of 3 degrees. Stopped, the elbow waits there until the mouse is back in its room, from either side.
+- Where the mouse crosses the arm's line the way round it turns over at once. The elbow goes at most pi times as far as the mouse, so it swings there instead of
+  jumping, and one single step still arrives.
+- Not `JointLimits`: that is a box for each axis and isn't mirrored for the left arm.
+
+## An arm for a hand put somewhere
+
+```csharp
+var state = new ArmPlaceState();                           // once per arm
+var hang = new ArmHang(chest, collar, shoulder, upperLength, foreLength);   // this frame, as drawn
+var got = ArmPlacer.Solve(arm, hang, new(wrist, hand, elbowWay, swing), state, seconds);
+```
+
+- Gives the turns of the upper arm, forearm, hand and the three helper bones. The game's own arm, asked for by its wrist, hand and elbow, comes out again to
+  .1 degrees; the wrist's and elbow's helpers to .3, the shoulder's to 2 to 17, as the clips themselves differ there.
+- **The hand is always placed.** Its wrist may be past its range when it is asked to be; only the user's `swing` is held to the ranges. The hand rolls about the
+  forearm up to 98 degrees, the forearm takes the next 70, a wrist bends to 90.
+- **Nothing jumps**, which is what the `state` is for: an elbow whose asked way runs along the arm's line has two sides to go to and goes over at `SwingPace`, a hand
+  asked to roll right round turns over once at `TurnPace`, and the shoulder's helper goes on where the upper arm's roll starts anew. An elbow way that lies
+  within 17 degrees of the line gives way to the arm's own.
+- `got.Found` is false for a bone without length or a place that is none, as a body has while it is redrawn. The state stays as it was.
+- `got.Swing` is the swing it really has, `got.Room` how far it could go: hold a drag's own value to `got.Room.Within(...)`, or it runs on past the limit.
+- `ArmPlacer.Bend` only bends the arm to a spot and leaves the hand on the forearm as it is.
+- For an arm the game's animation has, `ElbowSolver.Follow` keeps a swing on it from frame to frame and `ElbowSolver.Swung` gives the turns, in model space.
 
 ## Contact with bodies
 

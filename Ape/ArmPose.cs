@@ -23,6 +23,9 @@ public struct Grip {
 /// <summary>Where the hand rests, in body space: the spot, the way the skin faces and the way the fingers point.</summary>
 readonly record struct Seat(Vector3 Spot, Vector3 Outward, Vector3 Fingers);
 
+/// <summary>What an arm's joints are counted from: its rest, in body space, and the hand's under the forearm. Outward is minus X on the right arm.</summary>
+readonly record struct ArmZero(float Out, Vector3 UpperWay, Vector3 Hinge, Quaternion HandRest);
+
 /// <summary>One complete arm: what is tested is what is written.</summary>
 public readonly partial struct ArmPose {
     public ArmSetting Setting { get; }
@@ -88,9 +91,7 @@ public readonly partial struct ArmPose {
         }
 
         // The elbow's natural side, likewise.
-        var v = Sided(rig, line) / length;
-        var pole = Sided(rig, new(.497f - .618f * v.X + .315f * v.Y + .247f * v.Z,
-            -.284f - .109f * v.X - .269f * v.Y - .665f * v.Z, .117f - .934f * v.X + .848f * v.Y - .126f * v.Z));
+        var pole = Sided(rig, NaturalElbow(Sided(rig, line) / length));
         pole -= way * Vector3.Dot(pole, way);
         if (pole.LengthSquared() < 1e-6f) return default;
         pole = Vector3.Transform(Vector3.Normalize(pole), Quaternion.CreateFromAxisAngle(way, s.Swing * rig.Out * ArmRig.Degree));
@@ -104,6 +105,10 @@ public readonly partial struct ArmPose {
         var fore = ArmRig.Axes(x, Vector3.Cross(hinge, x), hinge);
         return new(s, Read(rig, upper, fore, hand), shoulder, elbow, wrist, collar, upper, fore, hand);
     }
+
+    /// <summary>The way an elbow points by itself, for a wrist that far off the shoulder in arm lengths: both (out, up, front).</summary>
+    internal static Vector3 NaturalElbow(Vector3 v) => new(.497f - .618f * v.X + .315f * v.Y + .247f * v.Z,
+        -.284f - .109f * v.X - .269f * v.Y - .665f * v.Z, .117f - .934f * v.X + .848f * v.Y - .126f * v.Z);
 
     // The collarbone follows the wrist, as in the game's clips.
     static Quaternion Collared(ArmRig rig, in ArmFrame frame, Vector3 wrist, in ArmSetting s) {
@@ -124,7 +129,9 @@ public readonly partial struct ArmPose {
     }
 
     /// <summary>The joints of an arm from its bones' turns in body space, however it was posed.</summary>
-    internal static ArmAngles Read(ArmRig rig, Quaternion upper, Quaternion fore, Quaternion hand) {
+    internal static ArmAngles Read(ArmRig rig, Quaternion upper, Quaternion fore, Quaternion hand) => Read(rig.Zero, upper, fore, hand);
+
+    internal static ArmAngles Read(in ArmZero rig, Quaternion upper, Quaternion fore, Quaternion hand) {
         var x = Vector3.Transform(Vector3.UnitX, upper);
         var hinge = Vector3.Transform(Vector3.UnitZ, upper);
         var natural = Vector3.Transform(rig.Hinge, Shortest(rig.UpperWay, x));
@@ -133,15 +140,17 @@ public readonly partial struct ArmPose {
         if (turn.W < 0) turn = -turn;
         float bend = -2 * MathF.Atan2(turn.Z, turn.W);
         float aside = 2 * MathF.Asin(MathF.Min(1, MathF.Sqrt(turn.X * turn.X + turn.Y * turn.Y)));
-        var wrist = Wrist(rig, fore, hand);
+        var wrist = Wrist(rig.HandRest, fore, hand);
         const float d = 1 / ArmRig.Degree;
         return new(MathF.Asin(Math.Clamp(x.Y, -1, 1)) * d, MathF.Atan2(x.Z, x.X * rig.Out) * d, roll * d, bend * d, aside * d,
             -wrist.X * rig.Out * d, -wrist.Y * rig.Out * d, wrist.Z * d);
     }
 
     // How a hand is turned on its forearm, radians: first the roll about the forearm, then the bend in the hand's own frame.
-    static Vector3 Wrist(ArmRig rig, Quaternion fore, Quaternion hand) {
-        var off = Quaternion.Inverse(rig.HandRest) * Quaternion.Inverse(fore) * hand;
+    static Vector3 Wrist(ArmRig rig, Quaternion fore, Quaternion hand) => Wrist(rig.HandRest, fore, hand);
+
+    internal static Vector3 Wrist(Quaternion rest, Quaternion fore, Quaternion hand) {
+        var off = Quaternion.Inverse(rest) * Quaternion.Inverse(fore) * hand;
         if (off.W < 0) off = -off;
         float twist = 2 * MathF.Atan2(off.X, off.W);
         var bent = Quaternion.CreateFromAxisAngle(Vector3.UnitX, -twist) * off;
@@ -152,12 +161,14 @@ public readonly partial struct ArmPose {
     }
 
     // ...and the hand that is turned so.
-    static Quaternion Jointed(ArmRig rig, Quaternion fore, Vector3 wrist) {
+    static Quaternion Jointed(ArmRig rig, Quaternion fore, Vector3 wrist) => Jointed(rig.HandRest, fore, wrist);
+
+    internal static Quaternion Jointed(Quaternion rest, Quaternion fore, Vector3 wrist) {
         var bend = wrist with { X = 0 };
         float angle = bend.Length();
         var off = Quaternion.CreateFromAxisAngle(Vector3.UnitX, wrist.X);
         if (angle > 1e-6f) off *= Quaternion.CreateFromAxisAngle(bend / angle, angle);
-        return Quaternion.Normalize(fore * rig.HandRest * off);
+        return Quaternion.Normalize(fore * rest * off);
     }
 
     /// <summary>The limbs the arm is tested with, in the common space.</summary>
@@ -246,9 +257,11 @@ public readonly partial struct ArmPose {
     // The upper arm's roll about its own X from rest on the collarbone, as the helper's share was measured. A share
     // of an angle jumps where the angle starts anew: that is put at 145 degrees (left arm, mirrored on the right),
     // where the clips have a gap. Only an arm pointing nearly straight up can cross it.
-    float UpperRoll(ArmRig rig) {
+    float UpperRoll(ArmRig rig) => UpperRoll(rig.Out, rig.UpperRest, Collar, Upper);
+
+    internal static float UpperRoll(float side, Quaternion rest, Quaternion collar, Quaternion upper) {
         const float middle = -35 * ArmRig.Degree;
-        var off = Quaternion.Inverse(rig.UpperRest) * Quaternion.Inverse(Collar) * Upper;
-        return (middle + MathF.IEEERemainder(2 * MathF.Atan2(off.X, off.W) * rig.Out - middle, MathF.Tau)) * rig.Out;
+        var off = Quaternion.Inverse(rest) * Quaternion.Inverse(collar) * upper;
+        return (middle + MathF.IEEERemainder(2 * MathF.Atan2(off.X, off.W) * side - middle, MathF.Tau)) * side;
     }
 }
