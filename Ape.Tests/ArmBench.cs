@@ -157,20 +157,20 @@ static class ArmBench
     }
 
     /// <param name="touched">The actor whose skin the hand goes on, when it is not the arm's own.</param>
-    internal static Scene Make(string name, BodySnapshot snap, BodyData data, bool left, int? touched = null)
+    internal static Scene Make(string name, BodySnapshot snap, BodyData data, bool left, int? touched = null, float reach = Reach)
     {
         var pose = snap.Bodies.ToArray().First(b => b.Body == data);
         var other = touched is { } actor ? snap.Bodies.ToArray().First(b => b.Actor == actor) : null;
         int region = left ? LeftArm : RightArm;
         Part[] own = [new(pose.Actor, 0, region)];
-        var points = new PointSurface(snap, range: .025f); // farther than any answer matters here
+        var points = new PointSurface(snap);
         points.Rebind(own);
         var rig = new ArmRig(data, left);
         var (at, way) = other == null ? RealPoints.Skin(pose, data, region) : RealPoints.Skin(other, other.Body);
         var frame = rig.Read(pose.Model, pose.ModelToWorld);
         // Skin under clothes is inside the body. Only what lies open can be touched.
         var open = Enumerable.Range(0, at.Length).AsParallel().AsOrdered()
-            .Where(i => way[i].LengthSquared() > .5f && (other == null || Vector3.Distance(at[i], frame.ToWorld(default)) < Reach) && points.Query(Sweep.Ball(at[i] + way[i] * .008f), own).Gap > .004f).ToArray();
+            .Where(i => way[i].LengthSquared() > .5f && (other == null || Vector3.Distance(at[i], frame.ToWorld(default)) < reach) && points.Query(Sweep.Ball(at[i] + way[i] * .008f), own).Gap > .004f).ToArray();
         var scene = new Scene
         {
             Name = name, Pose = pose, Touched = other, Rig = rig, Frame = frame, Points = points,
@@ -420,7 +420,7 @@ static class ArmBench
         // What was asked for: joints inside take, the hand within its 60 degrees.
         float strained = 0, turned = 0;
         for (int i = 0; i < spots.Length; i++)
-            if (found[i].State == ArmState.Held) strained = MathF.Max(strained, ArmLimits.Take(found[i].Pose.Angles).Most);
+            if (found[i].State == ArmState.Held) strained = MathF.Max(strained, ArmLimits.Enter(found[i].Pose.Angles).Most);
         for (int k = 0; k < given.Length; k++)
         {
             if (given[k].State != ArmState.Held) continue;
@@ -428,10 +428,10 @@ static class ArmBench
             var way = Vector3.Transform(Square(n), Quaternion.CreateFromAxisAngle(n, k % 4 * MathF.PI / 2));
             // The palm's way, which is what turns: the bones slope against it, and a rocked hand swings them aside.
             var lies = Vector3.Transform(Vector3.Transform(Vector3.UnitX, Quaternion.Inverse(s.Rig.PalmTurn)), s.Frame.Turn * given[k].Pose.Hand);
-            strained = MathF.Max(strained, ArmLimits.Take(given[k].Pose.Angles).Most);
+            strained = MathF.Max(strained, ArmLimits.Enter(given[k].Pose.Angles).Most);
             turned = MathF.Max(turned, MathF.Abs(MathF.Atan2(Vector3.Dot(n, Vector3.Cross(way, lies)), Vector3.Dot(way, lies))) / ArmRig.Degree);
         }
-        Say(strained <= 1.0001f && turned < 60.5f, $"joints of the arms found at most {strained:F2} of take, hands at most {turned:F1} degrees off the given way");
+        Say(strained <= 1.0001f && turned < 60.5f, $"joints of the arms found at most {strained:F2} of what one may begin with, hands at most {turned:F1} degrees off the given way");
         // The mesh itself on every limb of every held pose.
         ArmPose[] all = [.. found.Where(f => f.State == ArmState.Held).Select(f => f.Pose), .. given.Where(f => f.State == ArmState.Held).Select(f => f.Pose)];
         var (inside, worst) = Meshed(s, all);

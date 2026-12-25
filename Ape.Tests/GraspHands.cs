@@ -163,10 +163,11 @@ static partial class ArmTests
             asked.Add(sweep);
             return c;
         });
-        bool Asked(in ArmPose p, int part)
+        bool Asked(in ArmPose p, int part) => Off(p, part, true) < 1e-5f;
+        float Off(in ArmPose p, int part, bool opposed)
         {
-            var limb = ArmPose.FingerSweep(s.Rig, s.Frame, ArmRig.Fingers - 1, part, p.Grip[ArmRig.Fingers - 1], p.WristAt, p.Hand, true);
-            return asked.Any(a => Vector3.Distance(a.A, limb.A) + Vector3.Distance(a.B, limb.B) < 1e-5f);
+            var limb = ArmPose.FingerSweep(s.Rig, s.Frame, ArmRig.Fingers - 1, part, p.Grip[ArmRig.Fingers - 1], p.WristAt, p.Hand, opposed);
+            return asked.Min(a => Vector3.Distance(a.A, limb.A) + Vector3.Distance(a.B, limb.B));
         }
         var grasp = new ArmGrasp(s.Rig);
         ArmState state;
@@ -189,16 +190,16 @@ static partial class ArmTests
         asked.Clear();
         var way = new ArmWay(s.Rig);
         for (int i = 0; i < 2000 && !way.Find(s.Frame, s.Model, s.World, p, listens, s.Own); i++) { }
-        // The last places of the way as they were asked about, and a little short of its end.
-        int there = 0;
-        float near = 0;
-        foreach (float at in new[] { .88f, .95f, .97f })
+        // Along the end of the way it goes by the last places as they were asked about, but for what evens the way out. The other thumb does not.
+        float near = 0, there = 1, other = 1;
+        for (float at = .7f; at < 1; at += .005f)
         {
+            if (way.At(at) < .8f) continue; // (its fingers are not all its own yet)
             model = [.. s.Model];
             var arm = way.Write(at, s.Frame, p, model, s.World);
-            if (Asked(arm, 1)) there++;
+            (there, other) = (MathF.Min(there, Off(arm, 1, true)), MathF.Min(other, Off(arm, 1, false)));
             near = MathF.Max(near, FingersOff(s, model, arm, true));
         }
-        check($"{s} {what}: the opposed thumb is the one written, held and on the way", written < .1f && near < .1f && there > 0, $"off by {written:F3} and {near:F3} mm or degrees, asked about at {there} places");
+        check($"{s} {what}: the opposed thumb is the one written, held and on the way", written < .1f && near < .1f && there < .004f && other > 2 * there, $"off by {written:F3} and {near:F3} mm or degrees, {there * 1000:F1} mm from one asked about, the other {other * 1000:F1}");
     }
 }

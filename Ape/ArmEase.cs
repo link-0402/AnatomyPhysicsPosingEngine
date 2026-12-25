@@ -15,6 +15,8 @@ sealed class ArmEase(ArmRig rig) {
     const int Enough = 100;      // body queries, with which it stops looking for a way over while the hand can stay
     const float Span = .01f;     // metres behind from which it lies on the skin as it is there
     const float WaitMost = .2f;  // seconds
+    // Seconds without getting nearer to a leading one that stands still, and metres it is off it: with something in its way it would try for ever, to and fro.
+    const float LateMost = .3f, LateOff = .003f;
 
     /// <summary>What lies between two arms, in body space: the palm's spot in metres, the hand's turn about an axis in radians, and the elbow's
     /// swing, the collarbone's raise and forward in degrees with the palm's lift in metres.</summary>
@@ -28,6 +30,9 @@ sealed class ArmEase(ArmRig rig) {
 
     Apart pace;     // the held arm's speed over the body
     float waited;   // seconds something has been in its way
+    bool hindered;  // something was since it was last there
+    // Seconds in which it hasn't got nearer, how near it was, and how the leading one was held then.
+    (float For, float Off, ArmSetting Lead) late;
 
     /// <summary>The held arm is the leading one.</summary>
     public bool There { get; private set; } = true;
@@ -39,13 +44,16 @@ sealed class ArmEase(ArmRig rig) {
     public void Release() {
         pace = default;
         waited = Behind = 0;
+        hindered = false;
+        late = default;
         There = true;
     }
 
     /// <summary>The held arm's next step. False: there is no way to the leading one, and it is held where it is no longer or has waited too long.</summary>
     /// <param name="now">The held hand's spot and the way the skin faces there, carried along by the body. In body space, as the leading one's.</param>
+    /// <param name="rest">Seconds since the leading hand's last step.</param>
     public bool Follow(ArmSolver held, ArmSolver lead, (Vector3 At, Vector3 Outward) now, (Vector3 At, Vector3 Outward) to, in ArmFrame frame, PointSurface skin,
-        ReadOnlySpan<Part> own, float seconds) {
+        ReadOnlySpan<Part> own, float seconds, float rest) {
         var last = held.Pose;
         var was = held.Built(frame, now.At, now.Outward);
         bool stays = was.Reaches;
@@ -60,12 +68,19 @@ sealed class ArmEase(ArmRig rig) {
             return true;
         }
         There = false;
+        float left = MathF.Max(Vector3.Distance(last.ElbowAt, lead.Pose.ElbowAt), Vector3.Distance(last.WristAt, lead.Pose.WristAt));
+        if (rest <= 0 || left < late.Off * .7f || Moved(late.Lead, b)) late = (0, left, b);
+        else if ((late.For += seconds) > LateMost && hindered && left > LateOff) return false;
         // The spring, solved for the time that has passed: the same way at any number of frames a second.
         float share = MathF.Exp(-Rate * seconds);
         var by = (pace + off * Rate) * seconds;
         var (next, speed) = ((off + by) * share, (pace + by * -Rate) * share);
         held.Toward(lead, seconds);
-        if (Shown(next, Most, frame, own)) return Went(next, speed);
+        if (Shown(next, Most, frame, own)) {
+            hindered |= held.Reseated;
+            return Went(next, speed);
+        }
+        hindered = true;
         var half = (off + next) * .5f;
         if (Shown(half, Most, frame, own)) return Went(half, speed * .5f);
         held.Give = Give;
@@ -104,6 +119,10 @@ sealed class ArmEase(ArmRig rig) {
             return true;
         }
     }
+
+    // Whether an arm is held another way by more than comfort does in some frames.
+    static bool Moved(in ArmSetting a, in ArmSetting b) =>
+        MathF.Max(MathF.Max(MathF.Abs(a.Swing - b.Swing), MathF.Abs(a.Turn - b.Turn)), MathF.Max(MathF.Abs(a.Raise - b.Raise), MathF.Abs(a.Forward - b.Forward))) > 1 || MathF.Abs(a.Lift - b.Lift) > .001f;
 
     internal static Vector3 About(Quaternion q) {
         if (q.W < 0) q = -q;
@@ -197,6 +216,9 @@ public sealed partial class ArmSolver {
         return false;
     }
 
+    /// <summary>The arm that was held last had its palm lifted for it.</summary>
+    internal bool Reseated { get; private set; }
+
     /// <summary>Holds this arm if it passes, its palm lifted out of the skin where it has to be, and is no further than that from the last one.</summary>
     internal bool Fits(in ArmFrame frame, Vector3 spot, Vector3 outward, ArmSetting s, IBodyClearance body, ReadOnlySpan<Part> own, in ArmPose last = default, float most = float.PositiveInfinity) {
         var seat = new Seat(spot, outward, Along(fingers, outward));
@@ -208,10 +230,11 @@ public sealed partial class ArmSolver {
                 if (MathF.Max(turned, MathF.Max(Vector3.Distance(last.ElbowAt, pose.ElbowAt), Vector3.Distance(last.WristAt, pose.WristAt))) > most) return false;
             }
             var lies = ArmIn(frame, pose, body, own);
-            if (!(lies.Spare >= 0)) return false;
+            if (!(lies.Spare >= left)) return false;
             handOf = (float.NaN, 0, 0, 0);
             if (HandRoom(frame, seat, s, body, own) >= 0) {
                 fingers = seat.Fingers;
+                Reseated = round > 0;
                 Accept(pose, lies);
                 return true;
             }

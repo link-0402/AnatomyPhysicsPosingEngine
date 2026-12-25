@@ -136,7 +136,10 @@ public sealed partial class ArmSolver {
         int finger = looked++ % ArmRig.Fingers;
         if (Meets(frame, finger, grip[finger], wrist, Pose.Hand, body, own)) reaching |= 1 << finger;
         else reaching &= ~(1 << finger);
-        if (finger == 0) level = Level(frame, seat, setting, body, own);
+        if (finger != 0) return;
+        level = Level(frame, seat, setting, body, own);
+        // Level it may only fit when it is lifted: then it stays as it is.
+        if (!Fits(frame, seat, setting with { Pitch = level.X, Rock = level.Y }, body, own, true)) level = new(setting.Pitch, setting.Rock);
     }
 
     /// <summary>How the palm would tip to lie level on the skin under its corners.</summary>

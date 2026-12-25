@@ -345,6 +345,14 @@ static class MotionBench
                 $"{Ps(ends.Select(x => x.Off * 100), 1, .5f, .9f, 1)} | {Count(r.Drags, x => x.Break && !x.Switched)} | {Count(r.Drags, x => x.Switched)} | {Ps(r.Drags.SelectMany(d => d).Where(x => x.Switched).Select(x => x.Jump * 1000), 0, .5f, .9f, 1)} |");
         }
 
+        foreach (var r in all)
+        {
+            float asked = Count(r.Drags, x => !x.Break && x.Moving) * Speed * Tick;
+            float Way(Func<Step, Vector3> of, bool moving) => r.Drags.Sum(d => d.Skip(1).Zip(d, (b, a) => a.Break || b.Break || b.Moving != moving ? 0 : Vector3.Distance(of(a), of(b))).Sum()) / asked;
+            Console.WriteLine($"{r.Name}: for each metre of the asked spot's the elbow goes {N(Way(x => x.Elbow, true), 2)} m and the wrist {N(Way(x => x.Wrist, true), 2)}, once that rests {N(Way(x => x.Elbow, false), 2)} and " +
+                $"{N(Way(x => x.Wrist, false), 2)}, and from arm to arm {N(r.Drags.Sum(d => d.Sum(x => x.Switched ? x.Jump : 0)) / asked, 2)}");
+        }
+
         Console.WriteLine($"\n## 3 held on the moving body\n{MotionHead}");
         foreach (var r in all) Console.WriteLine(Motion(r.Name, "moving body", r.Holds, _ => true));
         foreach (var r in all) Console.WriteLine($"{r.Name}: {r.Holds.Count(h => h.Count > 0)} hands of {r.Holds.Count}, elbow reversals {Reversals(r.Holds)}, let go {Count(r.Holds, x => x.Break && !x.Switched)}, over to another arm {Count(r.Holds, x => x.Switched)}");
@@ -418,17 +426,20 @@ static class MotionBench
                 s.Pose.Model.CopyTo(model);
                 left.Write(s.Rig, s.Frame, model, s.Pose.ModelToWorld);
                 var start = s.Rig.Read(model, s.Pose.ModelToWorld);
-                if (way.Found || looked >= 30) share += Tick / .4f;
+                if (way.Found || looked >= 10) share += Tick / (way.Found ? Math.Clamp(way.Seconds, .15f, .8f) : .4f);
                 else
                 {
                     looked++;
-                    way.Find(start, model, s.Pose.ModelToWorld, arm, s.Points, s.Own, Math.Max(120 - slide.Queries, 40));
+                    way.Find(start, model, s.Pose.ModelToWorld, arm, s.Points, s.Own, Math.Max(250 - slide.Queries, 100));
+                    if (looked >= 10) way.Take(start, model, s.Pose.ModelToWorld, arm);
                 }
-                next = share > 0 ? way.Write(MathF.Min(share, 1) is var t ? t * t * (3 - 2 * t) : 0, start, arm, model, s.Pose.ModelToWorld) : left;
+                next = share > 0 ? way.Write(MathF.Min(share, 1), start, arm, model, s.Pose.ModelToWorld, Flows ? flow : null, Tick) : Flows ? flow.Next(start, left, Tick) : left;
                 if (share >= 1) (from, looked) = (null, 0);
+                (Came, Note) = (next, $"{(slide.Switched ? "switched " : "")}way {share:0.00} ");
+                return shown = next;
             }
             Came = next;
-            Note = $"{(slide.Switched ? "switched " : "")}{(from != null ? $"way {share:0.00} " : "")}";
+            Note = slide.Switched ? "switched " : "";
             return shown = Flows ? flow.Next(s.Frame, next, Tick) : next;
         }
     }

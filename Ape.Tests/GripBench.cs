@@ -2,12 +2,13 @@ using Ape;
 using Ape.Fixtures;
 using System.Numerics;
 
-// `-- grip <recording> [frame]` and `-- gripoutfits <folder> [names]`: how a held hand lies on the skin, measured on the mesh itself.
+// `-- grip <recording> [frame] [cm]` and `-- gripoutfits <folder> [names]`: how a held hand lies on the skin, measured on the mesh itself: on one's
+// own, or on somebody who stands so far before one.
 static class GripBench
 {
-    static bool Measure(ArmBench.Scene s, float apart, bool detail)
+    static bool Measure(ArmBench.Scene s, float apart, bool detail, ArmAsk[]? asked = null)
     {
-        var spots = ArmBench.Spots(s, apart);
+        var spots = asked ?? ArmBench.Spots(s, apart);
         var rig = s.Rig;
         var rows = new (string Place, ArmSetting Set, Grip Grip, float Palm, float[] Fingers, bool[] Reach, float Deepest)?[spots.Length];
         Parallel.For(0, spots.Length, i =>
@@ -36,6 +37,9 @@ static class GripBench
         Line("lift", held.Select(h => h.Set.Lift * 1000));
         Line("tipped", held.Select(h => new Vector2(h.Set.Pitch, h.Set.Rock).Length()));
         Line("palm to mesh", held.Select(h => h.Palm));
+        // Nothing hangs and nothing is sunk in: the palm touches, and so do four of the fingers.
+        int hangs = held.Count(h => h.Palm > 3), sunk = held.Count(h => h.Palm < -5 || h.Fingers.Min() < -3), loose = held.Count(h => h.Fingers.Count(g => g <= 3) < 4);
+        Console.WriteLine($"  lies cleanly {held.Count(h => h.Palm is <= 3 and >= -5 && h.Fingers.Min() >= -3 && h.Fingers.Count(g => g <= 3) >= 4)} of {held.Length}; the palm hangs {hangs}, sunk in {sunk}, two fingers off {loose}");
         var four = held.SelectMany(h => Enumerable.Range(0, 4).Select(f => (Bend: h.Grip[f], Gap: h.Fingers[f], Reach: h.Reach[f]))).ToArray();
         var touching = four.Where(f => f.Reach).Select(f => f.Gap).ToArray();
         Line("fingers to mesh", touching);
@@ -53,9 +57,21 @@ static class GripBench
         static void Line(string name, IEnumerable<float> v) => Console.WriteLine($"  {name,-16} least {ArmBench.Pick(v, 0),6:F1}  p10 {ArmBench.Pick(v, .1f),6:F1}  p50 {ArmBench.Pick(v, .5f),6:F1}  p90 {ArmBench.Pick(v, .9f),6:F1}  most {ArmBench.Pick(v, 1),6:F1}");
     }
 
-    public static bool Table(string folder, int frame)
+    public static bool Table(string folder, int frame, int cm = 0)
     {
         using var f = Fixture.Load(folder);
+        if (cm > 0)
+        {
+            var (holder, data) = ArmBench.Holder(f);
+            var at = PairBench.At(f, holder, data, Matrix4x4.CreateRotationY(MathF.PI) * Matrix4x4.CreateTranslation(0, 0, cm / 100f), frame);
+            bool ok = true;
+            foreach (bool left in new[] { false, true })
+            {
+                var s = ArmBench.Make($"at {cm} cm", new(PairBench.Posed(data, at[0]), PairBench.Posed(data, at[1])), data, left, touched: 1, reach: 1);
+                ok &= Measure(s, 0, true, TowardBench.Clicks(s, .05f));
+            }
+            return ok;
+        }
         return Measure(ArmBench.Recorded(f, frame, false), .05f, true) & Measure(ArmBench.Recorded(f, frame, true), .05f, true);
     }
 

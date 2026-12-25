@@ -27,7 +27,7 @@ static class WayBench
             starts.Add((i, -2));
             for (int k = 1; k < 4; k++) starts.Add((i, (i + k * held.Length / 4) % held.Length));
         }
-        var rows = new (float New, float Old, float Excess, float Step, float Ends, int Queries, string Place)[starts.Count];
+        var rows = new (float New, float Old, float Excess, float Step, float Ends, int Queries, float Seconds, float Travel, float Change, string Place)[starts.Count];
         Parallel.For(0, starts.Count, i =>
         {
             var (to, from) = starts[i];
@@ -50,7 +50,6 @@ static class WayBench
             for (int k = 1; k <= 20; k++)
             {
                 float t = k / 20f;
-                t = t * t * (3 - 2 * t);
                 var now = model.ToArray();
                 way.Write(t, frame, held[to].Pose, now, s.Pose.ModelToWorld);
                 var pose = ArmPose.Of(rig, frame, now, s.Pose.ModelToWorld);
@@ -59,13 +58,26 @@ static class WayBench
                 last = pose;
                 old = MathF.Max(old, Deeper(ArmPose.Of(rig, frame, Blended(rig, model, end, t), s.Pose.ModelToWorld), least));
             }
+            // As it is shown, 60 frames a second in the time it asks for, but no more than a second.
+            var flow = new ArmFlow(rig);
+            float takes = Math.Clamp(way.Seconds, .15f, 1), travel = 0, change = 0;
+            for (int k = 0; k < 5; k++) flow.Next(frame, start, 1 / 60f);
+            var (was, before) = (start, start);
+            for (int k = 1; k <= 60 * takes + 10; k++)
+            {
+                var now = model.ToArray();
+                var pose = way.Write(MathF.Min(1, k / (60 * takes)), frame, held[to].Pose, now, s.Pose.ModelToWorld, flow, 1 / 60f);
+                travel += Vector3.Distance(pose.ElbowAt, was.ElbowAt);
+                change = MathF.Max(change, MathF.Max((pose.ElbowAt - 2 * was.ElbowAt + before.ElbowAt).Length(), (pose.WristAt - 2 * was.WristAt + before.WristAt).Length()));
+                (before, was) = (was, pose);
+            }
             var tiny = model.ToArray();
             way.Write(1e-4f, frame, held[to].Pose, tiny, s.Pose.ModelToWorld);
             float ends = 0;
             for (int b = 0; b < tiny.Length; b++)
                 ends = MathF.Max(ends, MathF.Max(Vector3.Distance(tiny[b].Translation, model[b].Translation),
                     .1f * 2 * MathF.Acos(MathF.Min(1, MathF.Abs(Quaternion.Dot(ArmRig.Turn(tiny[b]), ArmRig.Turn(model[b])))))));
-            rows[i] = (past * 1000, old * 1000, way.Excess * 1000, step * 1000, ends * 1000, queries, $"{(from == -1 ? "animation" : from == -2 ? "side" : ArmBench.Place(s, held[from].ask))} to {ArmBench.Place(s, held[to].ask)}");
+            rows[i] = (past * 1000, old * 1000, way.Excess * 1000, step * 1000, ends * 1000, queries, way.Seconds, travel, change * 1000, $"{(from == -1 ? "animation" : from == -2 ? "side" : ArmBench.Place(s, held[from].ask))} to {ArmBench.Place(s, held[to].ask)}");
         });
         bool ok = true;
         foreach (int kind in new[] { -1, -2, 0 })
@@ -77,6 +89,10 @@ static class WayBench
             Console.WriteLine($"  {(good ? "ok  " : "FAIL")} {s.Name}, {(rig.Left ? "left" : "right")}, {(kind == -1 ? "from the animated arm" : kind == -2 ? "from an arm at the side" : "from a hand elsewhere")}: {clean} of {r.Length} ways stay within 3 mm of what is allowed (blended straight over: {before})");
             Console.WriteLine($"  way   deeper than allowed p50 {ArmBench.Pick(r.Select(x => x.New), .5f):F0} p90 {ArmBench.Pick(r.Select(x => x.New), .9f):F0} max {r.Max(x => x.New):F0} mm; blended p50 {ArmBench.Pick(r.Select(x => x.Old), .5f):F0} p90 {ArmBench.Pick(r.Select(x => x.Old), .9f):F0} max {r.Max(x => x.Old):F0} mm; " +
                 $"no way found {r.Count(x => x.Excess > 0)}; queries p50 {ArmBench.Pick(r.Select(x => (float)x.Queries), .5f):F0} max {r.Max(x => x.Queries)}; elbow p50 {ArmBench.Pick(r.Select(x => x.Step), .5f):F0} p90 {ArmBench.Pick(r.Select(x => x.Step), .9f):F0} max {r.Max(x => x.Step):F0} mm in a 20th of the way, over 200 in {r.Count(x => x.Step > 200)}; at its start off by {r.Max(x => x.Ends):F2} mm");
+            Console.WriteLine($"  way   takes p50 {ArmBench.Pick(r.Select(x => x.Seconds), .5f):F2} p90 {ArmBench.Pick(r.Select(x => x.Seconds), .9f):F2} max {r.Max(x => x.Seconds):F2} s, longer than 1 s {r.Count(x => x.Seconds > 1)}; " +
+                $"elbow goes p50 {ArmBench.Pick(r.Select(x => x.Travel), .5f):F2} p90 {ArmBench.Pick(r.Select(x => x.Travel), .9f):F2} max {r.Max(x => x.Travel):F2} m; " +
+                $"steps change by p50 {ArmBench.Pick(r.Select(x => x.Change), .5f):F1} p90 {ArmBench.Pick(r.Select(x => x.Change), .9f):F1} max {r.Max(x => x.Change):F1} mm a frame, more than 6 mm {r.Count(x => x.Change > 6)}");
+            foreach (var x in r.OrderByDescending(x => x.Change).Take(5)) Console.WriteLine($"  way     steps change by {x.Change:F1} mm, {x.Seconds:F2} s, elbow {x.Travel:F2} m: {x.Place}");
             foreach (var x in r.Where(x => x.New > 3).OrderByDescending(x => x.New).Take(8)) Console.WriteLine($"  way     {x.New:F0} mm (told {x.Excess:F0}): {x.Place}");
         }
         return ok;

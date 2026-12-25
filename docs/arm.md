@@ -70,9 +70,14 @@ tested is what is written.
 - **A palm lifted 3 mm or more** is seated anew every 8 frames, and when it would lie 2 mm lower that way, it goes there at 4 cm a
   second, lift and tips together, while the fingers open. In small steps of one kind it stays up: an edge of it or a finger is always
   in the way. Before, a hand that had slid over the body hovered up to 2 cm above it.
+- **A palm that only fits lifted** lies level first, by the skin under its corners. Then tips of 8 and of 4 degrees are tried, and one that lets it lie 3 mm
+  lower is taken: a palm beside a breast lies on its heel or its edge, with the fingers up. On somebody 45 cm away no palm hangs in the air by it any more, 9 of 120 did, and the lift
+  comes close to the least there is. Only where a hand is seated: one that slides would hop from tip to tip.
 
 Comfort only chooses among arms that pass. It is the distance from where the game's own clips have the elbow and
-the collarbone for that place of the wrist, a straight wrist, and the hand turned as meant.
+the collarbone for that place of the wrist, a straight wrist, and the hand turned as meant. From 70 % of a joint's `Take` on it costs more and more to go
+nearer to the limit, so the arm gives way before it gets there. Without that a hand carried along by a body had its wrist run into the limit, and the elbow had to swing
+by 10 to 18 degrees in one frame to free it.
 
 ## The limits
 
@@ -103,9 +108,11 @@ are measured on the body's mesh, palm and fingers as [reader.md](reader.md) says
 skin, the hand's bones slope down 8 to 10 degrees toward the knuckles. A finger has two, one to each side of its middle joint. They stop at the strongest bare arm the game has: a wider sleeve is cloth, and
 cloth gives. So a wide sleeve can go a few centimetres into the body where the arm in it does not.
 
-The forearm and wrist may press in 6 mm, the fingers 5 mm, the palm and the upper arm 10 mm. A new arm needs 3 mm to spare, the hand and wrist
+The forearm and wrist may press in 6 mm, the fingers 5 mm, the palm 7 mm and the upper arm 10 mm. With 10 mm for the palm too, one in four lay more than 5 mm in the
+mesh. A new arm needs 3 mm to spare, the hand and wrist
 do not: they lie on the skin. An arm like that is clear. Past it the body is a price for the upper arm, forearm
-and wrist, and ends 80 mm deep: nothing deeper is taken, held or stepped to. A limb 12 mm past where it has to give way costs twice what
+and wrist, and ends 80 mm deep: nothing deeper is taken or stepped to. One that is held may get 2 cm deeper before it is let go: without that an arm
+taken at the cap was lost with the next breath and taken again, over and over. A limb 12 mm past where it has to give way costs twice what
 an elbow swung out 90 degrees does, more and more for every one further, and something for the first millimetre, so that a clear arm
 wins where one is near. Nine in ten held arms are less than 35 mm in. The cap was 40 mm at first: twice that brings the hand nearer to one spot in ten
 and lets it go over to another arm less often. `Room` is negative by how much deeper than it may press in the arm is. The hand gets nothing extra, and the
@@ -140,20 +147,33 @@ smoothed over 8 mm for the place and 20 mm for the way it faces, clothes include
   second): the hand and its turn, the elbow, the collarbone and the lift together, as one distance to the leading arm. So a hand dragged at 30 cm a second stays about 2 cm
   behind the leading one, which waits when it is 4 cm ahead. The held arm is tested like any other before it is shown, and at rest it is the leading one, exactly.
   Where it fails it takes half the step, then the hand waits and only the arm goes on, or it goes over what is in the way by at most 12 mm at the elbow and
-  the wrist, 35 mm after 0.2 s. When that is not enough either, the leading arm is another one, as below: `Switched`.
+  the wrist, 35 mm after 0.2 s. When that is not enough either, or it gets no nearer in 0.3 s to a leading arm that stands still, the leading arm is another one, as below:
+  `Switched`.
 - **A step** is at most 5 mm, two a frame or more below 60 frames a second, 80 cm a second. One that no arm can make is taken back as if it had never been tried.
   A sixtieth of a second spends 140 queries on steps, and the ways left over are tried in the next one. A dragged frame costs about 90
   queries at the median, .35 ms, and 440 in one of a hundred, about 4 ms: those in which another arm is looked for.
+- **Not at any price.** Two things bring a hand a centimetre or two nearer that are no gain to the eye, so a step to another spot may cost neither. The palm stays on the skin: over it by
+  4 mm at most, unless it was higher before. And the elbow keeps some bend, 20 degrees from 5 cm off the asked spot on, less from there to 1 cm, and none at the
+  spot. A straight arm is the restless one: its elbow moves by half the cotangent of half its bend for each millimetre the shoulder comes nearer or goes, 19 mm at 3 degrees and
+  3 at 20. Those 20 degrees cost 8 mm of the arm's length.
 - **At an edge** it tries ways up to 75 degrees off, the more off the slower, always nearer to the asked spot, and keeps to the
-  side it chose. With none it stands still (`AtEdge`) until the asked spot moves over the skin.
+  side it chose. With none it stands still (`AtEdge`) until the asked spot moves over the skin. When the body gives way for it instead, it goes on at 10 cm a second: nobody waits for it.
+- **Back from an edge.** A resting palm that the body has left 6 mm or more in the air, or an arm that it has pulled to under 60 % of that bend, goes back over the skin, toward the shoulder,
+  at 10 cm a second at most and the elbow at no more than 30, until the palm is down to 3 mm or the arm has 80 % of it.
 - **When the body comes in**, it goes back to where it stood a little earlier, else to any spot within 1 cm, with a short look at each before a long one, and keeps from that
   edge for 2 seconds, twice as long each time the body pushes it off there again. Only when all of that fails is it Lost. Most of
   the time that takes 30 queries, one time in a hundred more than 500, and about 2,000 in the frame a hand is lost.
 - **To another arm.** When it is 2 cm off for a twentieth of a second and gets no nearer, or the asked spot jumps by 12 cm, a second solver looks for an arm at
-  the asked spot, and round it for one that brings the hand at least 2 cm and 15 % nearer than it is. Once there is one the hand has it, with nothing left of the easing: `Switched` is true for that call, and `Left` is the arm it had. The caller goes
+  the asked spot, and round it for one that brings the hand at least 1 cm and 10 % nearer than it is. As long as the asked spot goes on over the skin the arm must also be worth
+  its way: nearer by 0.3 of what elbow or wrist, whichever goes further, go for it. Without that a dragged hand went over so often that its elbow went as far by it as by all its steps.
+  Once the spot has rested 0.3 s, or after a jump, any will do. Once there is one the hand has it, with nothing left of the easing: `Switched` is true for that call, and `Left` is the arm it had. The caller goes
   from one to the other just like that where `ArmFlow.Straight` says so (see The last step), else with an `ArmWay` whose animated pose is the old arm, written.
 - **At rest** for 0.3 s with the palm lifted, the arm in the body or the hand a little beside the asked spot, 8 mm or more together, it looks for an arm
-  that gains at least 4 mm, on the asked spot or where it is. That is a change to another arm like any other.
+  that gains 4 mm, and half as much again as the elbow would swing for it, on the asked spot or where it is. That is a change to another arm like any other: the swing is seen, a few
+  millimetres of depth are not. In `Settle`, before the hand is shown, the swing costs nothing.
+- **Ever more rarely.** What was looked for in vain is looked for again once the body has stirred, be it by a millimetre: after a second, then after two, and so on up to 16, as long as nobody moves the
+  asked spot. Two bodies that sway would else find another arm at every turn and lose it at the next. A spot the hand has lain on since it was last asked for is looked at after 4 seconds at most, and that
+  even where the body hasn't moved it: something came in there that may be gone again.
 - **A spot no arm can hold** is given up for the nearest skin round it that can be held, up to `Reach` away, in a straight line and across whatever lies between: 5 cm
   unless told, 60 at most. `ArmPlaces` goes through it, the nearest first, 12 mm apart close by and further apart further off, and leaves out what it has found to have no
   arm, with the skin close round it. Those the joints rule out are skipped. Once it holds, the hand slides on toward the asked
@@ -177,6 +197,28 @@ if (found is { } start && slide.Begin(start, frame, ask, points, own, seconds))
 hand gives way to the nearest place that holds, 5 to 10 mm away, as a held hand does in `Update`. When there is none either, or a body was made anew, it says no,
 and `Update` searches as after a click. That no can cost 2,000 queries in one call.
 A spot the other slide has searched in vain is handed over too, so a hand that rests beside it is not followed by a search.
+
+The whole slide can also run beside the frames, so that no search is ever waited for:
+
+```csharp
+// On a worker, with copies of a frame's poses and a surface of its own:
+slide.Update(frame, ask, points, own, seconds);
+while (spare && slide.Further(frame, ask, points, own)) { }       // on with the search for another arm, in the same call
+ArmLaid laid = slide.Laid(frame);                                 // a plain value
+
+// In the bone update, a frame or two later, with that frame's bodies bound:
+if (laid.On(rig, frame, surface, out spot, out outward) is { Reaches: true } arm)
+    arm.Write(rig, frame, model, modelToWorld);
+```
+
+`ArmLaid` has the arm by its choices and the skin its hand lay on. `On` puts it on the bodies as they are now, as a held hand does: the hand stays on its skin exactly, and what
+lags is only what the slide would have changed meanwhile. That takes no body query. So a frame costs what writing an arm costs, and one with a search in it no more than any other.
+
+`Settle` is for a held hand that isn't shown there yet. It runs up to so many seconds ahead on the body as it is: to the edge toward the asked spot, down with the palm, to an arm at ease. Without it
+all that happens while the hand is on its way, and its way is another one every frame.
+
+A given direction for the fingers can jump, where the skin turns under a hand that is dragged. A held hand turns there as it can, like any step. Taken over at once the arm failed its joints
+and the hand let go.
 
 ## Somebody else's skin
 
@@ -205,40 +247,79 @@ shown.Write(rig, frame, model, modelToWorld);
 An arm that goes over to another one jumps, stops dead or sets off all at once. `ArmFlow` passes every arm on as it comes until its elbow, wrist or fingertips
 change their speed by more than 20 cm a second from one frame to the next. Then the shown arm goes on with the speed it has, and what is between the two fades
 out on a critically damped spring, in 0.2 to 0.6 seconds. It costs no body query. At a joint's limit the offset gives way, on a spring too: cut off there, it made jumps of its own of up to 12 cm.
-So for a few frames of a hand-over a joint can be past its limit, up to 4 times as far as it may be held on the worst `ArmWay`. Whatever comes, the shown elbow and wrist go at most 5 m a second.
+So for a few frames of a hand-over a joint can be past its limit, up to 4 times as far as it may be held on the worst `ArmWay`. Whatever comes, the shown elbow, wrist and fingertips go at most 5 m a second.
+
+All of it is in body space, so an arm that goes along with a trunk that turns or leans is no jump.
+
+An arm that is all but straight is a case of its own. The elbow's distance from the line goes with the root of what is missing to straight, so a wrist that comes to its end at
+an even speed throws the elbow the harder the straighter the arm is: up to 60 m/s². `ArmPose` measures the last 2 mm of the stretch by another scale, in which an arm goes flat evenly, and the way and
+the fading out of a break go by that. Twice as much of it stops the arm visibly short.
 
 On an `ArmWay` it belongs before what hangs on the arm is blended: hand it to `ArmWay.Write`, not the arm that returns. Written over that afterwards, the fingers
-jumped from the animation to the held grip and back. `Keep` and `Hang` do the same for an arm written by other means.
+jumped from the animation to the held grip and back. `Write` also says how hard the way pushes the arm on purpose (`pushed`): taken for a jump, a bend in the way
+held the arm back by half a metre and then had it whip after. `Keep` and `Hang` do the same for an arm written by other means.
 
 So the hand can go straight over to an arm less than 40 cm away: `ArmFlow.Straight` says whether every arm between the two is within 1.1 times what the joints
 keep, and with a body to ask, whether the palm stays less than 5 cm in it. The hand is back under the mouse sooner than on the way round. The hand that is told to
 somebody else is the one that comes, not the shown one: it is theirs to ease.
 
+Where an arm sets out from the one that is shown, on a way over to another one or back in the middle of that, call `Anew` first. The shown arm is then what the way starts from,
+and nothing that was still fading out is left to be added to it: that pushed the arm at up to 40 m/s² where a hand changed its mind. In the first frame after a way tell `Next` that it is
+pushed (`ArmWay.Pushed`), since the arm comes to a stand there: else the hand went up to 6 cm too far at 25 frames a second.
+
 `most` is for an arm that goes out, back to the animation: let it fall to 0 with the last of its weight, so that nothing of the offset is left to jump.
 
 ## Leaning
 
-Some spots on somebody no arm holds from where the shoulder is, above all the middle and the lower front of one who stands close
-before you. `ArmLean` finds the smallest turn and lean of the trunk from which there is an arm:
+Some spots no arm holds from where the shoulder is: on somebody the middle and the lower front of one who stands close before you, or what is an arm's length away, and on yourself your
+hips and legs. `ArmLean` finds the smallest turn and lean of the trunk from which there is an arm:
 
 ```csharp
-var lean = new ArmLean(new BodySnapshot(me, them), rig);          // once per pair, on a worker thread
+var lean = new ArmLean(new BodySnapshot(me, them), rig);          // once per pair, or for yourself alone, on a worker thread
 
 // On a worker, with copies of this frame's poses, the trunk upright:
-if (lean.Find(poses, [new(0, new ArmAsk(spot, outward))], now, hung) is { } to)
+if (lean.Find(poses, [new(0, new ArmAsk(spot, outward))], now, hung, stop) is { } to)
     // On the pose, over some time, before the arm is read:
-    lean.Apply(to * share, model, hung);
-// Once it is there, search the arm anew: Release, then Update as after a click.
+    spine.Apply(to * share, model, hung);                         // new Spine(me): for any thread
 ```
 
 `TrunkLean` is degrees forward, to the left and over to the left side, shared by the three joints of the spine as 40, 35 and 25 %. The search
 goes through 126 of them, -20 to 30 forward, 45 each way round, 15 aside, the smallest first, and makes a whole arm search at each one the joints
 allow. The trunk may not get deeper into the others than it is upright, or 1 cm. With two hands given both must have an arm, and none more than 3 cm in a body: a deeper one is no reason to lean, and one to. An arm
-that is not asked about goes along as it is and is in the way. It takes 0.1 to 0.9 s to find one, 2.7 s at most, and up to 3.5 s to know there is
-none. That is why it runs on a worker.
+that is not asked about goes along as it is and is in the way. Up to four threads share the leans, a quarter of what the machine has, and the first one in order that will do is taken, as with one thread.
+To find one takes 12 ms at the median and 63 for nine in ten, to know that there is none 20 and 170, 0.55 s at most. That is why it runs on a worker.
 
-Leaning forward alone does not help: from 10 degrees on the chests meet, and the shoulder is no better placed. What helps is mostly to turn the
-reaching shoulder forward, by 15 to 45 degrees.
+Leaning forward alone does not help on somebody close: from 10 degrees on the chests meet, and the shoulder is no better placed. What helps is mostly to turn the
+reaching shoulder forward, by 15 to 45 degrees. On your own legs bending forward does most. Up to 60 degrees instead of 30 brought 2 or 3 more spots of 268, so it stays at 30.
+
+The arm need not wait until the trunk is there. Take the leant pose for the arm (`Undo` the lean there is, `Apply` the one to come), work the arm out on that, and
+write it with the frame of the body as it is: an `ArmPose` is in body space, so it goes along with the trunk and is right once both are there. Waiting cost up to 1.7 s.
+
+A spot on a body goes with that body's trunk or stays: `Spine.Carries` tells for each bone. Leaning for a spot that goes along gains nothing.
+
+## Reaching out
+
+Where neither helps, a hand can still get there with its fingertips:
+
+```csharp
+// As the trunk is now: the best of nine ways, none if a body is in the way of all. Or with a lean, for a worker.
+if (rig.Toward(frame, ask, clearance, own, float.PositiveInfinity, out float shortBy) is { } how) { }
+if (lean.Toward(poses, hand, now, stays: false, hung, stop) is { } far) { }   // far.Lean, far.How, far.Short
+
+// Every frame:
+var arm = rig.Toward(frame, ask, how, out shortBy);
+if (rig.Free(frame, arm, clearance, own, more: .01f)) arm.Write(rig, frame, model, modelToWorld);
+```
+
+- The arm is a closed form of the spot and the way the skin faces, no search: it moves as evenly as they do. The hand goes on from the arm's line, bent back to lay the fingers on the skin by as much as there
+  is length to spare. A spot out of reach gets the arm toward it, which stops short of straight softly. `shortBy` is what the middle fingertip is off it.
+- An `ArmReach` is all there is to choose: the palm turned by 0 or 40 degrees each way about the arm, and the tips on the skin, 2 or 4 cm off it. The caller keeps it while it is good. Chosen anew every frame it
+  would jump.
+- The joints are held to like anywhere. Where the elbow's natural side fails them, it swings as far as it has to. `Free` asks the bodies: the arm may be 3 cm in one, the hand 12 mm.
+- `ArmLean.Toward` weighs a lean against what is missing: a centimetre nearer is worth 10 degrees.
+
+Of the spots at 65 and 80 cm on somebody that a click takes and no palm gets to, all have such an arm, the fingertips 1 to 2 cm off at the median. Before, the palm lay
+up to 48 cm away or there was no arm at all.
 
 ## An arm told to another machine
 
@@ -266,15 +347,31 @@ var way = new ArmWay(rig);                     // one per hand
 
 // Once solver.Pose is there, or when it is to be let go:
 if (way.Find(frame, model, modelToWorld, solver.Pose, clearance, own))
-    way.Write(share, frame, solver.Pose, model, modelToWorld);   // share: 0 the animation, 1 the held arm
+    way.Write(share, frame, solver.Pose, model, modelToWorld);   // share of its time: 0 the animation, 1 the held arm
+// Long enough looked for: way.Take(frame, model, modelToWorld, solver.Pose) settles for the best so far.
 way.Release();                                 // once there: the way back is another one
+
+share = way.Go(share, +1, seconds, frame, model, modelToWorld, solver.Pose);   // where on it the hand is a frame later. -1: back, 0: to a stand
 ```
 
 `ArmWay` takes the arm from the animated pose to the held one and back, round the body. The wrist leaves the skin straight
 out, goes round the trunk by its front and comes straight down onto the spot, fingers open until the last part. The arm is
 tested at ten places of the way and halfway between them. Where a limb would be in the body, that place is moved, wrist and
 elbow, until it is not. A limb may be as deep in the body as the animation or the held arm has it. An elbow that has to hurry from one place
-to the next counts too. What is written goes the same way round as what was tested, there and back.
+to the next counts too, and so does a hand that has to turn by more than 45 degrees. What is written goes the same way round as what was tested, there and back.
+
+- **The elbow's side** is carried along the way in 64 small steps, from the start. What it is off at the end is shared out over the way, the short way
+  round or, where that goes into the body, the other. Taken over from both ends at once it had no answer where the arm points the other way than
+  there, and the elbow changed sides within a frame.
+- **The hand** goes over joint by joint, on its forearm. Turned in space it went past the wrist's limits between two arms well within them.
+- **A wrist that hardly goes anywhere** hardly leaves the skin either: the 6 cm it is lifted grow with the way it has to go, up to 30 cm.
+- **Past the shoulder.** Where the wrist would go by the shoulder's joint closer than 14 cm, it makes a bow round it, in front and outside. Through the joint itself the arm turns about within a frame.
+- **Which way.** Six are tried at most, with the elbow round either side. One is good that is no deeper than 1 cm past what is allowed and takes less than 0.9 s. Else the best is taken, a second less being worth 8 cm in the body.
+- **Time.** Once a way is found its places are evened out, at most about a centimetre, and it is timed: as fast as it goes with neither elbow, wrist nor fingertips pushed by
+  more than 16 m/s², from a stand to a stand, slower round a bend. `Seconds` is what that takes, 0.45 to 0.7 for most and up to
+  about a second round the body. `Write` takes a share of that time.
+- **The pace** is `Go`'s: every frame as fast as it can go from there with the ends where they are now, from the speed the hand has. Passed on evenly instead, a way whose held end moves meanwhile jerks. Turned round on
+  its way, or let go, a hand slows down first, comes to a stand and goes back. `shortest` and `longest` bound the whole way's time; quicker than `Seconds` it is pushed harder.
 
 `Find` takes as many calls as it needs, and allocates nothing. From an arm at the side it makes about 180 body queries, from
 a hand elsewhere on the body about 250, 3,000 at most. `Excess` says how much deeper than allowed the way still goes.
@@ -357,6 +454,8 @@ dotnet run --project Ape.Tests -c Release -- otherarm <recording> [frame] [outfi
 dotnet run --project Ape.Tests -c Release -- pair <recording> [frame] [right|left] [front|back|beside]
 dotnet run --project Ape.Tests -c Release -- pairoutfits <recording> <folder> [names]
 dotnet run --project Ape.Tests -c Release -- lean <recording> [cm] [right|left]
+dotnet run --project Ape.Tests -c Release -- toward <recording> [cm|own]
+dotnet run --project Ape.Tests -c Release -- sway <recording> [cm] [frames]
 dotnet run --project Ape.Tests -c Release -- armcost <recording>
 ```
 
@@ -370,7 +469,8 @@ of each finger.
 
 `grasphands` closes the hands of the reader's characters round tubes of 9 to 24 mm: the thumb against the fingers, and no finger that jumps along strokes.
 
-`grip` measures how far palm and fingers of every held hand are from the mesh. `way` goes to held hands from the animated
+`grip` measures how far palm and fingers of every held hand are from the mesh, on the holder's own body or on somebody so many centimetres ahead, and counts the hands that lie cleanly:
+the palm not more than 3 mm off nor 5 mm in, no finger deeper than 3 mm, and four fingers at the skin. `way` goes to held hands from the animated
 arm, from an arm at the side and from hands elsewhere, and measures the arm against the mesh all along, next to joints blended
 straight over.
 
@@ -386,3 +486,10 @@ both bodies move. `pairoutfits` does it with a clothed one.
 
 `lean` clicks on the front of a second body 35, 45, 55 and 65 cm ahead, chest to hip, looks for a lean where no arm holds, and then leans and
 takes hold while both bodies move.
+
+`toward` clicks on the front of a second body, or on the holder's own, and tells how each spot is answered: by the arm as it is, with a lean, with the fingertips, or not at all, how far off the
+spot the hand ends up, and how long the search takes.
+
+`sway` leaves hands on the front of a second body 45 and 65 cm ahead, once with both only breathing and once with them shifting about too, and tells how restless they
+are: how often a minute one goes over to another arm, is lost, or moves more than 12 mm in a frame, how far the elbows travel, how far off the spot the hands are, and how far over the skin. It checks
+nothing. Any change to how a hand is held is worth a look at it: what helps a dragged hand can make a resting one fidget.

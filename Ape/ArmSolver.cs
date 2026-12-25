@@ -35,6 +35,7 @@ public sealed partial class ArmSolver {
     // stays, or it would go back and forth on a body that breathes. Likewise the hand, which comes down from the
     // second to the first.
     const float Ease = .006f, HandEase = .003f, HandLoose = .005f, FingerEase = .002f, FingerLow = .0005f;
+    const float TipMost = 8, TipLeast = 4; // degrees by which a lifted palm is tipped to lie lower
     const float Hover = .003f, Worth = .002f, DownSpeed = .04f; // metres of lift worth a look, metres it has to gain, metres a second
     internal const int RepairMost = 200;  // body queries spent on keeping a hold before it lets go
     // Metres a limb may press into the body, the way flesh gives. The game's own idle arms go 15 to 34 mm in.
@@ -42,14 +43,18 @@ public sealed partial class ArmSolver {
     // Past that the body is a price for the upper arm, the forearm and the wrist, never for the hand, and this deep in the body it ends. So
     // much deeper than it may press in, with its reserve, a limb costs twice what an elbow swung out 90 degrees does, twice that six times.
     internal const float Buried = .08f;
+    // Metres deeper yet that a held arm may come to be before it is lost: a body that breathes would take away one found close to that end, and again the next one.
+    internal const float Deeper = .02f;
     const float Firm = .012f;
-    internal const float PalmPress = .01f; // the palm: spots in a fold, where it would never lie otherwise
+    internal const float PalmPress = .007f;
     const float LiftMost = .03f;
+    const float AloftMost = .004f; // metres the palm may hang over the skin after a step to another spot
     internal const float CollarMost = 18; // degrees off its natural place, each way: 98 of 100 samples of the clips lie within
     const float JumpMost = .025f;  // metres the elbow and the wrist may move in one step while held
     const float Comfort = 6.3f;    // a second: the share of the way to a better arm
     const float SwingSpeed = 120, TurnSpeed = 90, CollarSpeed = 30, LiftSpeed = .02f; // a second
     const float Straight = 15;   // degrees of elbow bend
+    const float StrainFrom = .7f; // of a joint's limit
     const float FollowMost = 5;  // degrees a call that a given way for the fingers takes a held hand along
     const float DriftMost = .005f; // metres around where a search began for which its refusal stands
     const float AgainAfter = .5f;  // seconds a refusal stands for a spot that only drifts away from there
@@ -68,7 +73,7 @@ public sealed partial class ArmSolver {
     readonly float[] seedRoom = new float[12];
     int options, tested, blockedCount, seeds, seed, move;
     int variant, wait, repairs = RepairMost;
-    float left;    // metres less deep than any may be that the held arm has to stay in this call
+    float left = -Deeper; // metres less deep than one may be taken that the held arm has to stay in this call
     bool searching, walking, held, refused, drifted, again, twice; // twice: this search is the second, as the spot drifted during the first
     float since;
     // What the search began with and what its last call was asked.
@@ -100,6 +105,9 @@ public sealed partial class ArmSolver {
     public int Queries { get; private set; }
 
     internal Vector3 Fingers => fingers;
+    /// <summary>How far the held palm hangs over the skin, metres: lifted off it with nothing under it.</summary>
+    internal float Aloft => Over(palmRoom, setting.Lift);
+    static float Over(float room, float lift) => MathF.Max(MathF.Min(room - PalmPress, lift), 0);
 
     public ArmSolver(ArmRig rig) : this(rig, true) { }
 
@@ -126,7 +134,8 @@ public sealed partial class ArmSolver {
         Queries = 0;
         handOf = (float.NaN, 0, 0, 0);
         if (!frame.IsValid || !Seated(frame, ask, out var seat, out float most)) return State = ArmState.None;
-        if (held) return State = Hold(frame, seat, most, body, own, Math.Clamp(seconds, 0, .1f));
+        // (its way has jumped away from under a held hand: it turns there as it can, not all at once)
+        if (held) return State = Hold(frame, seat, MathF.Max(most, MathF.Abs(setting.Turn)), body, own, Math.Clamp(seconds, 0, .1f));
         if (refused) {
             since += Math.Max(seconds, 0);
             float apart = most == startMost ? Apart(seat, start) : float.PositiveInfinity;
@@ -147,15 +156,18 @@ public sealed partial class ArmSolver {
 
     /// <summary>For a held hand: as <see cref="Update"/>, but when it does not hold, everything is as before the call.</summary>
     /// <param name="repair">Body queries it may spend on looking for room.</param>
-    /// <param name="further">To another spot: not so deep in the body there that its next breath makes the arm give way.</param>
-    internal bool Try(in ArmFrame frame, in ArmAsk ask, IBodyClearance body, ReadOnlySpan<Part> own, float seconds, int repair, bool further = false) {
+    /// <param name="further">To another spot: not so deep in the body there that its next breath makes the arm give way, and not with the palm off the
+    /// skin for it. Lifted it gets a little further, but a hand in the air is no nearer.</param>
+    /// <param name="bend">Degrees the elbow keeps on that way, unless it has less as it is.</param>
+    internal bool Try(in ArmFrame frame, in ArmAsk ask, IBodyClearance body, ReadOnlySpan<Part> own, float seconds, int repair, bool further = false, float bend = 0) {
         var kept = Stand;
         var looks = (reaching, looked, beat, variant, wait, handTight);
         var rooms = (armRoom, palmRoom, fingerRoom, Room, Pose);
-        (repairs, left) = (repair, further ? Reserve : 0);
+        (repairs, left) = (repair, further ? Reserve : -Deeper);
         var state = Update(frame, ask, body, own, seconds);
-        (repairs, left) = (RepairMost, 0);
-        if (state == ArmState.Held) return true;
+        (repairs, left) = (RepairMost, -Deeper);
+        if (state == ArmState.Held && !(further && (Aloft > MathF.Max(AloftMost, Over(rooms.palmRoom, kept.Setting.Lift)) ||
+            Pose.Angles.Bend < MathF.Min(bend, rooms.Pose.Angles.Bend)))) return true;
         Stand = kept;
         (reaching, looked, beat, variant, wait, handTight) = looks;
         (armRoom, palmRoom, fingerRoom, Room, Pose) = rooms;
@@ -448,8 +460,12 @@ public sealed partial class ArmSolver {
     static float Cost(in ArmSetting s, in ArmStrain take) {
         float swing = s.Swing / 90, turn = s.Turn / 60;
         return swing * swing + take.Wrist * take.Wrist + .5f * take.Shoulder * take.Shoulder + .35f * turn * turn +
-            .1f * (s.Raise * s.Raise + s.Forward * s.Forward) / 64 + s.Lift * 25 + .1f * (s.Pitch * s.Pitch + s.Rock * s.Rock) / 400;
+            .1f * (s.Raise * s.Raise + s.Forward * s.Forward) / 64 + s.Lift * 25 + .1f * (s.Pitch * s.Pitch + s.Rock * s.Rock) / 400 +
+            Strained(take.Shoulder) + Strained(take.Elbow) + Strained(take.Wrist);
     }
+
+    // What a joint costs that comes near its limit. Without it the arm would only give way at the limit, by a leap of the elbow.
+    static float Strained(float share) => share > StrainFrom ? 25 * (share - StrainFrom) * (share - StrainFrom) : 0;
 
     static float Total(in ArmPose pose, in Lying lies) => Cost(pose.Setting, ArmLimits.Take(pose.Angles)) + lies.Price;
 
@@ -686,7 +702,7 @@ public sealed partial class ArmSolver {
     // ---- the body
 
     /// <summary>An arm against the body, metres. Room: the least of any limb, less what may press in; Bare: the same without what the wrist is
-    /// spared; Spare: how much deeper it may go; Price: what its depth costs.</summary>
+    /// spared; Spare: how much deeper one may be taken; Price: what its depth costs.</summary>
     readonly record struct Lying(float Room, float Bare, float Spare, float Price);
 
     // Stops at the first limb with less room than needed. Unknown answers count as no room at all.
@@ -695,7 +711,7 @@ public sealed partial class ArmSolver {
         for (int i = 0; i < 3 && room >= need; i++) {
             var (sweep, press) = i switch { 0 => (pose.ForeSweep(rig, frame), ForePress), 1 => (pose.UpperSweep(rig, frame), UpperPress), _ => (pose.WristSweep(rig, frame), WristPress) };
             // By how deep it may be at most: a deeper one's answer only says that it is too deep.
-            float more = Ask(body, sweep, own, Buried + Give), at = more - Buried - Give + press;
+            float more = Ask(body, sweep, own, Buried + Deeper + Give) - Deeper, at = more - Buried - Give + press;
             (bare, spare) = (MathF.Min(bare, at), MathF.Min(spare, more));
             // The wrist lies on the skin and keeps no reserve.
             if (i == 2) at += Reserve;
@@ -734,6 +750,38 @@ public sealed partial class ArmSolver {
         return float.IsNaN(room) || room >= 0 && c.Quality != Quality.ProvenClear ? float.NegativeInfinity : room;
     }
 
+    // Whether a hand turned, tipped and lifted so may lie on the skin, with its fingers as held or open.
+    bool Fits(in ArmFrame frame, in Seat seat, in ArmSetting s, IBodyClearance body, ReadOnlySpan<Part> own, bool gently) {
+        var hand = ArmPose.HandTurn(rig, seat, s);
+        var wrist = ArmPose.WristOf(rig, frame, seat, s, hand);
+        for (int i = 0; i < ArmRig.PalmLimbs; i++)
+            if (Ask(body, ArmPose.PalmSweep(rig, frame, i, wrist, hand), own, PalmPress) < 0) return false;
+        for (int i = 0; i < ArmRig.Fingers; i++) {
+            var bend = gently ? grip[i] : default;
+            if (!Bend(frame, i, ref bend, 0, wrist, hand, body, own)) return false;
+        }
+        return true;
+    }
+
+    // A palm that had to be lifted may lie lower tipped otherwise than level: with the fingers up beside a breast, or over the edge it lies on. A tip
+    // with which it does is taken and tried again, down to where none helps.
+    void Lower(in ArmFrame frame, in Seat seat, ref ArmSetting s, IBodyClearance body, ReadOnlySpan<Part> own, int stop) {
+        for (float by = TipMost; by >= TipLeast; by /= 2)
+            for (int way = 0, vain = 0; vain < 4 && s.Lift > Hover && Queries < stop; way = (way + 1) % 4) {
+                float more = way % 2 == 0 ? by : -by;
+                var tried = Down(s) with { Pitch = s.Pitch + (way < 2 ? more : 0), Rock = s.Rock + (way < 2 ? 0 : more) };
+                if (MathF.Max(MathF.Abs(tried.Pitch), MathF.Abs(tried.Rock)) > TiltMost || !Fits(frame, seat, tried, body, own, false)) {
+                    vain++;
+                    continue;
+                }
+                do s = tried;
+                while (s.Lift > 0 && Fits(frame, seat, tried = Down(s), body, own, false));
+                vain = 0;
+            }
+
+        static ArmSetting Down(in ArmSetting s) => s with { Lift = MathF.Max(s.Lift - Hover, 0) };
+    }
+
     // Tip and lift the palm until it lies on the skin instead of in it, with fingers that can bend back far enough.
     // While held only by what is missing, and as tipped as it is: the hand follows the skin and does not hop. Given up at so many queries.
     bool SeatHand(in ArmFrame frame, in Seat seat, ArmSetting s, IBodyClearance body, ReadOnlySpan<Part> own, out ArmSetting seated, bool gently = false, int stop = int.MaxValue) {
@@ -763,6 +811,7 @@ public sealed partial class ArmSolver {
                 fits = Bend(frame, i, ref bend, 0, wrist, hand, body, own);
             }
             if (fits) {
+                if (!gently) Lower(frame, seat, ref s, body, own, stop);
                 seated = s;
                 return true;
             }

@@ -17,6 +17,28 @@ public readonly struct ArmStart {
 }
 
 /// <summary>
+/// An arm as an <see cref="ArmSlide"/> held it, and the skin its hand lay on. On the same bodies a little later it goes along with that skin as a held one does, so an
+/// arm can be worked out beside the frames it is shown in. A plain value, for any thread.
+/// </summary>
+public readonly struct ArmLaid {
+    readonly ArmPose arm;
+    readonly SkinAnchor on;
+    readonly Vector3 spot, outward; // body space: where the hand was
+
+    internal ArmLaid(in ArmPose arm, in ArmFrame frame, in SkinAnchor on, Vector3 spot, Vector3 outward) =>
+        (this.arm, this.on, this.spot, this.outward) = (arm, on, frame.ToBody(spot), Vector3.Transform(outward, Quaternion.Conjugate(frame.Turn)));
+
+    /// <summary>The arm on the bodies as they are now, and where its hand is held. Of the surface it takes their poses only: it needn't be rebound.</summary>
+    /// <returns>Does not reach when there is no arm.</returns>
+    public ArmPose On(ArmRig rig, in ArmFrame frame, PointSurface skin, out Vector3 spot, out Vector3 outward) {
+        (spot, outward) = skin.Where(on) ?? (frame.ToWorld(this.spot), Vector3.Transform(this.outward, frame.Turn));
+        if (!arm.Reaches || !frame.IsValid) return default;
+        var by = ArmPose.Shortest(this.outward, Vector3.Transform(outward, Quaternion.Conjugate(frame.Turn)));
+        return ArmPose.Build(rig, frame, frame.ToBody(spot) + Vector3.Transform(arm.WristAt - this.spot, by), Quaternion.Normalize(by * arm.Hand), arm.Setting, true).With(arm.Grip, arm.Opposed);
+    }
+}
+
+/// <summary>
 /// A hand that is dragged over the body. It stays on the skin and goes toward the asked spot as far as an arm can
 /// follow: straight, along the edge of what can be held, or not at all until the asked spot is somewhere else.
 /// A step that no arm can make is taken back as if it had never been tried, so the hand never lets go over it.
@@ -35,7 +57,9 @@ public sealed class ArmSlide {
     const float Elsewhere = .003f;   // metres the asked spot has to move for a stopped hand to try again at once
     const float Again = .25f;        // seconds until it does anyway
     const float Shy = 2, ShyMost = 16; // seconds it keeps from the edge that just came toward it, twice as long every time it does
-    const float Carried = .01f;      // metres the body has to take a stopped hand further off for it to count from there again
+    // Metres the body has to take a stopped hand further off for it to count from there again. Well below a step: with more, no step would bring it nearer
+    // than it once was, and it would stay there for good.
+    const float Carried = .002f;
     const float SideFor = 1;         // seconds after a step to one side in which it does not try the other
     const float ElbowMost = .012f;   // metres the elbow may have moved in a frame's first step for there to be a second
     const float Angle = 15;          // degrees between two ways that are tried
@@ -51,15 +75,30 @@ public sealed class ArmSlide {
     const float Closing = .1f;       // metres a second it has to go toward it for that time not to count
     const int ScoutQueries = 200, FarQueries = 400; // a sixtieth of a second for that other arm, and when the hand is further off than Far
     const float Far = .1f;
+    // While the asked spot is on its way, another arm has to bring the hand nearer by such a share of the way elbow or wrist go for it: a hand that
+    // goes from one to the next all the time swings its elbow more by that than by all its steps.
+    const float Pays = .3f;
     // Metres of a resting hand's lift, its arm's depth in the body and its way to the asked spot together for another arm to be looked for,
-    // metres that one has to gain, and seconds it has to rest.
-    const float Short = .008f, Gains = .004f, RestFor = .3f;
+    // metres that one has to gain, how much more for each metre a shown elbow swings for it, and seconds the hand has to rest.
+    const float Short = .008f, Gains = .004f, Swings = .5f, RestFor = .3f;
+    // Metres a resting palm may hang over the skin until it goes back to where it can lie on it, metres a second it goes, and of way at most for each
+    // metre it hangs.
+    const float Hangs = .006f, BackSpeed = .1f, BackWorth = 2;
+    // An arm almost straight swings its elbow by centimetres for a millimetre that the body moves. So a hand off the asked spot keeps so many degrees
+    // of bend, rising to that between so many metres off it: near it, it goes as far as it gets. With less than the first share of that it goes back
+    // until it has the second, the elbow no faster than so many metres a second.
+    const float Slack = 20, SlackFrom = .01f, SlackTo = .05f, Tight = .6f, Eased = .8f, ElbowSpeed = .3f;
+    const float CalmSpeed = .1f;     // metres a second a hand goes on that was stopped, when nobody has moved the asked spot since
     const int NearMost = 40000;      // body queries for the skin round a spot that can't be held
     const int PickQueries = 6, JointQueries = 20; // the time it takes to pick a place there and to ask the joints, as queries
     const float Stray = .05f;        // metres the asked spot may go on from a place there while that is looked at
-    const float Better = .02f, BetterBy = .15f; // metres, and of its way to the asked spot, that a held hand has to come nearer by going over to one
+    const float Better = .01f, BetterBy = .1f; // metres, and of its way to the asked spot, that a held hand has to come nearer by going over to one
     const int FirstQueries = 600;    // while there is no arm yet, a sixtieth of a second: a hand that is waited for comes as soon at any number of frames
-    const float LookAfter = 1;       // seconds after which a spot without an arm is looked at again, once the body has moved it by Off
+    const float SettleStep = .05f, Still = 5e-4f; // seconds at a time in which a hand settles, and metres in which it counts as at rest
+    // Seconds after which a spot without an arm, or without a better one, is looked at again once the body has moved it by Off: twice as long every time,
+    // up to ShyMost. Two bodies that sway would find an arm at every turn, and lose it at the next. Once it is moved by Far they stand otherwise.
+    // And where the hand was once, after so many at most.
+    const float LookAfter = 1, OnceMost = 4;
 
     /// <summary>A spot as it was asked for: on the skin, and in body space, with the seconds since.</summary>
     internal struct Mark {
@@ -78,12 +117,14 @@ public sealed class ArmSlide {
     SkinAnchor anchor, heldAt;
     PointLayout[] on = []; // the bodies it is an anchor on
     Mark asked;        // the asked spot, as of when it last moved over the skin
+    bool dear;         // an arm was found there that didn't pay as long as it moves
     float nearest;     // the least distance to it so far
     int enough;        // body queries for the tries of this frame
     float waited, shy, shyFor, sided;
     int side, angle;   // the way it goes round an edge: which side, how many angles off
     int next;          // the next way to try, over frames
     bool stopped, onward; // onward: a step was made since the body last pushed it back
+    bool calm;         // it was stopped, and nobody has moved the asked spot since
     // A little way back, where it stood before: the body can come in only so fast.
     (SkinAnchor Anchor, (ArmSetting, Vector3, Grip, Grip, int, Vector3, Vector2) Stand)? trail;
     ArmSolver scout;
@@ -91,12 +132,16 @@ public sealed class ArmSlide {
     float off, went;   // seconds it has been off the asked spot without going toward it, and how far it went that way last time
     Vector3 goalWas;   // body space: the asked spot last time
     float rest;        // seconds since its last step
+    bool backing;      // it is on its way back to where its palm can lie
+    bool had;          // it has lain at the asked spot since that was last moved: what the body took away it may give back
+    float look = LookAfter; // how long what was looked for in vain counts now
     Mark declined, refusedAt, settled; // where the scout found no arm, no search at all, and nothing better for a resting hand
     // The skin round a spot that can't be held, for the first hold and for a held hand that can't get there.
     readonly ArmPlaces places = new();
     int spent;         // the queries so far
     float sought;      // how far round the refused spot all is done with
     bool seeking;      // that is what the scout looks at
+    bool settling;     // nothing is shown yet: any better arm will do
 
     /// <summary>
     /// Metres round a spot no arm can hold in which another is looked for, .05 to .6. When it grows after a refusal the
@@ -129,6 +174,10 @@ public sealed class ArmSlide {
 
     /// <summary>The hand as it is held now, null unless it is.</summary>
     public ArmStart? Start => Solver.State == ArmState.Held ? new(on, heldAt, Solver, declined, settled) : null;
+
+    /// <summary>The held arm to be shown a little later, on the bodies as they are then. None unless it is held.</summary>
+    /// <param name="frame">Of the last call.</param>
+    public ArmLaid Laid(in ArmFrame frame) => Solver.State == ArmState.Held ? new(Solver.Pose, frame, heldAt, Spot, Outward) : default;
 
     /// <summary>
     /// Takes hold at once with an arm found by another slide. Where the body has come into it since, the hand gives way as any held one does.
@@ -171,11 +220,12 @@ public sealed class ArmSlide {
     void Rest() {
         (waited, shy, sided, side, angle, next) = (0, 0, 0, 0, 0, 0);
         nearest = float.PositiveInfinity;
-        stopped = onward = scouting = seeking = false;
+        stopped = onward = scouting = seeking = dear = false;
         shyFor = Shy / 2;
         trail = null;
         scout.Release();
         off = rest = 0;
+        backing = false;
         asked = declined = settled = Nowhere;
     }
 
@@ -197,7 +247,7 @@ public sealed class ArmSlide {
         }
         var back = Quaternion.Conjugate(frame.Turn);
         var now = skin.Where(heldAt) ?? (Spot, Outward);
-        bool goes = ease.Follow(Solver, lead, (frame.ToBody(now.At), Vector3.Transform(now.Facing, back)), (frame.ToBody(spot), Vector3.Transform(outward, back)), frame, skin, own, seconds);
+        bool goes = ease.Follow(Solver, lead, (frame.ToBody(now.At), Vector3.Transform(now.Facing, back)), (frame.ToBody(spot), Vector3.Transform(outward, back)), frame, skin, own, seconds, backing ? 0 : rest);
         if (!goes) (Left, Switched) = (Solver.Pose, true);
         if (!goes || ease.There) Show(skin);
         else {
@@ -205,6 +255,38 @@ public sealed class ArmSlide {
             (Spot, Outward) = (frame.ToWorld(ease.Spot.At), Vector3.Transform(ease.Spot.Outward, frame.Turn));
             heldAt = skin.Anchor(Spot, Outward);
         }
+        return state;
+    }
+
+    /// <summary>
+    /// On with the search for another arm where <see cref="Update"/> has left it, on the same frame: for a caller with time to spare. Nothing else moves.
+    /// </summary>
+    /// <returns>Whether it goes on still. When the hand was taken over to the arm it found, <see cref="Switched"/> says so.</returns>
+    public bool Further(in ArmFrame frame, in ArmAsk ask, PointSurface skin, ReadOnlySpan<Part> own) {
+        if (!scouting || lead.State != ArmState.Held || !Usable(frame, ask)) return false;
+        if (Scout(frame, ask, skin, own, 0, frame.ToBody(ask.Spot), false)) Show(skin);
+        return scouting;
+    }
+
+    /// <summary>
+    /// A held hand as it would be a while later on the body as it is now: at the edge toward the asked spot, with the arm at ease. For one that isn't
+    /// shown there yet, so that it doesn't change any more while it goes there. Nothing is eased.
+    /// </summary>
+    /// <param name="seconds">How much later at most. Once nothing moves and nothing is looked for it is done.</param>
+    /// <param name="queries">About how many body queries it may make.</param>
+    public ArmState Settle(in ArmFrame frame, in ArmAsk ask, PointSurface skin, ReadOnlySpan<Part> own, float seconds, int queries) {
+        Queries = 0;
+        if (lead.State != ArmState.Held || !Usable(frame, ask)) return Solver.State;
+        var state = ArmState.Held;
+        int still = 0; // a solver waits for a call or two before it tries another way
+        settling = true;
+        for (float at = 0; at < seconds && Queries < queries && state == ArmState.Held && !(at > RestFor && still > 3 && !scouting); at += SettleStep) {
+            var was = lead.Pose;
+            state = Lead(frame, ask, skin, own, SettleStep);
+            still = Vector3.Distance(was.ElbowAt, lead.Pose.ElbowAt) + Vector3.Distance(was.WristAt, lead.Pose.WristAt) < Still ? still + 1 : 0;
+        }
+        settling = false;
+        Show(skin);
         return state;
     }
 
@@ -229,7 +311,7 @@ public sealed class ArmSlide {
         if (Scout(frame, ask, skin, own, seconds, goal, jumped)) return ArmState.Held;
         // While another arm is looked for right after a jump it stays: it won't need to go there on the skin.
         bool still = seeking && places.Asked && off == float.PositiveInfinity;
-        if (!still && Go(frame, ask, skin, own, seconds, goal)) return ArmState.Held;
+        if (!still && (Go(frame, ask, skin, own, seconds, goal) || Back(frame, ask, skin, own, seconds, goal))) return ArmState.Held;
         if (Try(frame, ask, skin, own, spot, outward, seconds, ArmSolver.RepairMost)) return ArmState.Held;
         if (Yield(frame, ask, skin, own, seconds, goal)) return ArmState.Held;
         // For what the caller sees it is the solver that lost it.
@@ -296,7 +378,8 @@ public sealed class ArmSlide {
             used += by.Queries;
             spent += by.Queries;
             if (found == ArmState.Searching) break; // on with it next frame
-            if (found == ArmState.Held) (state, spot, outward) = (found, now.At, now.Facing);
+            // A held hand isn't taken to where it would only go back from.
+            if (found == ArmState.Held && !(by == scout && by.Pose.Angles.Bend < Bent(ask, now.At))) (state, spot, outward) = (found, now.At, now.Facing);
             else {
                 by.Release();
                 places.Rule(skin);
@@ -309,6 +392,7 @@ public sealed class ArmSlide {
     ArmState Held(PointSurface skin, Vector3 at, Vector3 outward) {
         (spent, sought) = (0, 0);
         refusedAt = Nowhere;
+        (had, look) = (false, LookAfter);
         Rest();
         Stay(skin, at, outward);
         return ArmState.Held;
@@ -317,12 +401,16 @@ public sealed class ArmSlide {
     // Looks for an arm at the asked spot while the hand is held elsewhere, or for one nearer to it. True when it was taken over to it.
     bool Scout(in ArmFrame frame, in ArmAsk ask, PointSurface skin, ReadOnlySpan<Part> own, float seconds, Vector3 goal, bool jumped) {
         float away = Vector3.Distance(ask.Spot, spot);
+        had |= away < Off;
+        asked.For += seconds;
+        bool goes = off < float.PositiveInfinity && !settling && !(asked.For > RestFor && Since(skin, asked, ask, goal) <= Elsewhere);
         if (jumped) off = float.PositiveInfinity;
         else if (away < Off) off = 0;
         else if (seeking || went < Closing * seconds) off += seconds;
         rest += seconds;
-        if (off >= OffFor && !Settled(skin, ref declined, ask, goal, seconds)) {
+        if (off >= OffFor && (!Settled(skin, ref declined, ask, goal, seconds, true, had) || dear && !goes)) {
             if (!seeking) {
+                dear = false;
                 scout.Release();
                 spent = 0;
                 // The body has moved since: what had no arm may have one.
@@ -332,14 +420,19 @@ public sealed class ArmSlide {
             var was = (spot, outward);
             var found = Seek(scout, frame, ask, skin, own, seconds, MathF.Max(MathF.Min(Reach, away * (1 - BetterBy) - Better), 0), PerFrame(away > Far ? FarQueries : ScoutQueries, seconds));
             if (found == ArmState.Held) {
-                Over(skin, spot, outward);
-                return true;
+                dear = goes && away - Vector3.Distance(ask.Spot, spot) <=
+                    Pays * MathF.Max(Vector3.Distance(scout.Pose.ElbowAt, lead.Pose.ElbowAt), Vector3.Distance(scout.Pose.WristAt, lead.Pose.WristAt));
+                if (!dear) {
+                    Over(skin, spot, outward);
+                    return true;
+                }
+                scout.Release();
             }
             (spot, outward) = was;
             if (found == ArmState.Searching) return false;
             scouting = seeking = false;
-            off = 0;
-            declined = Marked(skin, ask, goal);
+            Looked();
+            declined = Marked(skin, ask, goal); // once that spot has moved on it is looked at at once: the hand is still behind
             return false;
         }
         if (seeking) {
@@ -364,9 +457,11 @@ public sealed class ArmSlide {
         var state = scout.Update(frame, ask with { Spot = there.At, Outward = there.Outward }, skin, own, seconds, PerFrame(ScoutQueries, seconds));
         Queries += scout.Queries;
         if (state == ArmState.Searching) return false;
-        if (state != ArmState.Held || Up(scout) >= up + Vector3.Distance(there.At, spot) - Gains) {
+        float gain = lead.Pose.Setting.Lift - scout.Pose.Setting.Lift + Deep(lead) - Deep(scout) + Vector3.Distance(there.At, spot);
+        if (state != ArmState.Held || gain <= Gains + (settling ? 0 : Swings * Vector3.Distance(scout.Pose.ElbowAt, lead.Pose.ElbowAt))) {
             scout.Release();
             scouting = false;
+            Looked();
             settled = Marked(skin, ask with { Spot = there.At, Outward = there.Outward }, frame.ToBody(there.At));
             return false;
         }
@@ -377,16 +472,23 @@ public sealed class ArmSlide {
     }
 
     // The scout's arm is the one that is held from now on.
-    void Over(PointSurface skin, Vector3 at, Vector3 outward) {
+    void Over(PointSurface skin, Vector3 to, Vector3 outward) {
         Left = Solver.Pose;
         Switched = true;
         (lead, scout) = (scout, lead);
+        var kept = asked;
         Rest();
-        Stay(skin, at, outward);
+        asked = kept; // nobody has moved it
+        Looked();
+        Stay(skin, to, outward);
     }
 
+    // Another arm was looked for: the next time not so soon, as long as nobody moves the asked spot.
+    void Looked() => look = MathF.Min(look * 2, ShyMost);
+
     // How far a hand is from lying as well as it could: the palm off the skin, and the arm in the body.
-    static float Up(ArmSolver of) => of.Pose.Setting.Lift + MathF.Max(-of.Room, 0);
+    static float Up(ArmSolver of) => of.Pose.Setting.Lift + Deep(of);
+    static float Deep(ArmSolver of) => MathF.Max(-of.Room, 0);
 
     static Mark Marked(PointSurface skin, in ArmAsk ask, Vector3 goal) => new() { At = skin.Anchor(ask.Spot, ask.Outward), Goal = goal };
 
@@ -394,10 +496,13 @@ public sealed class ArmSlide {
     static float Since(PointSurface skin, in Mark from, in ArmAsk ask, Vector3 goal) =>
         skin.Where(from.At) is { } was ? Vector3.Distance(was.At, ask.Spot) : Vector3.Distance(from.Goal, goal);
 
-    // No arm was found there, and nothing has changed that could give one: neither the spot nor how the body holds it.
-    static bool Settled(PointSurface skin, ref Mark mark, in ArmAsk ask, Vector3 goal, float seconds) {
+    // No arm was found there, and nothing has changed that could give one: neither the spot nor how the body holds it. A held hand looks again for all that,
+    // by and by, once the body has stirred: near the end of its reach a millimetre decides. And sooner where it was once: then something else of the body
+    // came in, and may be gone.
+    bool Settled(PointSurface skin, ref Mark mark, in ArmAsk ask, Vector3 goal, float seconds, bool held = false, bool once = false) {
         mark.For += seconds;
-        return Since(skin, mark, ask, goal) <= StepMost && !(mark.For > LookAfter && Vector3.Distance(mark.Goal, goal) > Off);
+        float moved = Vector3.Distance(mark.Goal, goal);
+        return Since(skin, mark, ask, goal) <= StepMost && !(mark.For > (moved > Far ? LookAfter : moved > Off ? look : once ? MathF.Min(look, OnceMost) : held && moved > Still ? look : float.PositiveInfinity));
     }
 
     // Toward the asked spot. False when no step was made.
@@ -412,14 +517,14 @@ public sealed class ArmSlide {
             nearest = float.PositiveInfinity;
             // The round of ways it is in goes on: a mouse that moves on every frame would keep it at the first few.
             if (stopped) next = 0;
-            stopped = false;
-            (shy, shyFor) = (0, Shy / 2);
+            stopped = calm = had = false;
+            (shy, shyFor, look) = (0, Shy / 2, LookAfter);
         }
         if (stopped) {
             if (waited < Again || shy > 0) return false;
             if (left > nearest + Carried) nearest = float.PositiveInfinity;
         }
-        float way = MathF.Min(MathF.Min(SpeedMost * seconds, left), AheadMost - ease.Behind);
+        float way = MathF.Min(MathF.Min((calm ? CalmSpeed : SpeedMost) * seconds, left), AheadMost - ease.Behind);
         if (left < There || way < There * .1f) return false;
         enough = (int)(FrameQueries * MathF.Max(1, seconds * 60));
         int steps = Math.Clamp((int)MathF.Ceiling(way / StepMost), 1, Math.Max(2, (int)MathF.Round(StepsMost * seconds)));
@@ -459,7 +564,7 @@ public sealed class ArmSlide {
             float gone = Vector3.Distance(there.At, spot);
             // Not over a wide gap or round a corner, and always nearer: it can't go round in circles.
             if (gone > reach + Ledge || Vector3.Dot(there.Outward, outward) < .7f || !(Vector3.Distance(ask.Spot, there.At) < nearest - Gain * reach / StepMost)) continue;
-            if (!Try(frame, ask, skin, own, there.At, there.Outward, seconds, Math.Min(off == 0 ? ArmSolver.RepairMost : TryQueries, enough - Queries), true)) continue;
+            if (!Try(frame, ask, skin, own, there.At, there.Outward, seconds, Math.Min(off == 0 ? ArmSolver.RepairMost : TryQueries, enough - Queries), true, Bent(ask, there.At))) continue;
             if (trail is not { } last || skin.Where(last.Anchor) is not { } was || Vector3.Distance(was.At, there.At) > 2 * StepMost) trail = before;
             went += Vector3.Dot(there.At - spot, to);
             Stay(skin, there.At, there.Outward);
@@ -471,7 +576,7 @@ public sealed class ArmSlide {
             onward = true;
             return true;
         }
-        (stopped, next, waited, angle) = (true, 0, 0, 0);
+        (stopped, calm, next, waited, angle) = (true, true, 0, 0, 0);
         return false;
     }
 
@@ -515,6 +620,36 @@ public sealed class ArmSlide {
         return false;
     }
 
+    // The bend an arm keeps with its hand there.
+    static float Bent(in ArmAsk ask, Vector3 at) => Slack * Math.Clamp((Vector3.Distance(ask.Spot, at) - SlackFrom) / (SlackTo - SlackFrom), 0, 1);
+
+    // A resting palm that the body has left in the air, or an arm that it has pulled straight: over the skin back to where the hand lies at ease,
+    // toward the shoulder, as that is the least way.
+    bool Back(in ArmFrame frame, in ArmAsk ask, PointSurface skin, ReadOnlySpan<Part> own, float seconds, Vector3 goal) {
+        bool was = backing;
+        backing = false;
+        float bend = lead.Pose.Angles.Bend;
+        if (bend >= Bent(ask, spot) * (was ? Eased : Tight) && (lead.Aloft <= (was ? Hangs / 2 : Hangs) || rest <= RestFor || scouting)) return false;
+        var to = frame.ToWorld(lead.Pose.ShoulderAt) - spot;
+        float over = Vector3.Dot(to, outward);
+        to -= outward * over;
+        // Straight under the shoulder it would go far for little.
+        if (to.Length() * BackWorth < over || to.LengthSquared() < 1e-6f) return false;
+        float way = MathF.Min(BackSpeed, 2 * MathF.Tan(bend / 2 * ArmRig.Degree) * ElbowSpeed) * seconds;
+        int steps = Math.Max(1, (int)MathF.Ceiling(way / StepMost));
+        to = Vector3.Normalize(to) * (way / steps);
+        for (int i = 0; i < steps; i++) {
+            if (Laid(skin, spot + to, outward) is not { } there || Vector3.Distance(there.At, spot) > StepMost + Ledge || Vector3.Dot(there.Outward, outward) < .7f ||
+                !Try(frame, ask, skin, own, there.At, there.Outward, seconds / steps, TryQueries, true)) break;
+            Stay(skin, there.At, there.Outward);
+            backing = true;
+        }
+        if (!backing) return false;
+        Shun(skin, ask, goal);
+        declined = Marked(skin, ask, goal); // the arm it had there is known
+        return true;
+    }
+
     // Not straight back to where it just had to go from.
     void Shun(PointSurface skin, in ArmAsk ask, Vector3 goal) {
         (waited, angle, next, trail) = (0, 0, 0, null);
@@ -522,12 +657,12 @@ public sealed class ArmSlide {
         nearest = float.PositiveInfinity; // it counts from where it is now
         if (onward || shyFor < Shy) shyFor = MathF.Min(shyFor * 2, ShyMost); // not for every push of the same one
         onward = false;
-        stopped = true;
+        stopped = calm = true;
         shy = shyFor;
     }
 
-    bool Try(in ArmFrame frame, in ArmAsk ask, PointSurface skin, ReadOnlySpan<Part> own, Vector3 at, Vector3 outward, float seconds, int repair, bool further = false) {
-        bool held = lead.Try(frame, ask with { Spot = at, Outward = outward }, skin, own, seconds, repair, further);
+    bool Try(in ArmFrame frame, in ArmAsk ask, PointSurface skin, ReadOnlySpan<Part> own, Vector3 at, Vector3 outward, float seconds, int repair, bool further = false, float bend = 0) {
+        bool held = lead.Try(frame, ask with { Spot = at, Outward = outward }, skin, own, seconds, repair, further, bend);
         Queries += lead.Queries;
         return held;
     }

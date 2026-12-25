@@ -121,7 +121,7 @@ if (args.Length >= 2 && args[0] == "outfits")
 if (args.Length >= 2 && args[0] == "arm")
     return ArmBench.Table(args[1], args.Length > 2 ? int.Parse(args[2]) : 199, args.Length > 3 ? args[3] : "") ? 0 : 1;
 if (args.Length >= 2 && args[0] == "grip")
-    return GripBench.Table(args[1], args.Length > 2 ? int.Parse(args[2]) : 199) ? 0 : 1;
+    return GripBench.Table(args[1], args.Length > 2 ? int.Parse(args[2]) : 199, args.Length > 3 ? int.Parse(args[3]) : 0) ? 0 : 1;
 // "grasphands <folder> [name]" closes real characters' hands round tubes.
 if (args.Length >= 2 && args[0] == "grasphands")
     return ArmTests.HandsTable(args[1], args.Length > 2 ? args[2] : "") ? 0 : 1;
@@ -155,6 +155,16 @@ if (args.Length >= 2 && args[0] == "armcost")
     return ArmCostBench.Table(args[1]) ? 0 : 1;
 if (args.Length >= 2 && args[0] == "lean")
     return LeanBench.Table(args[1], args.Length > 2 ? args[2] : "", args.Length > 3 ? args[3] : "") ? 0 : 1;
+// "toward <recording> [cm]" measures how near the fingertips of an arm that reaches out get to somebody else's skin.
+if (args.Length >= 2 && args[0] == "toward") {
+    if (args.Length > 2 && args[2] == "own") TowardBench.Own(args[1]);
+    else TowardBench.Table(args[1], args.Length > 2 ? args[2] : "");
+    return 0;
+}
+if (args.Length >= 2 && args[0] == "sway") {
+    SwayBench.Table(args[1], args.Length > 2 ? args[2] : "", args.Length > 3 ? args[3] : "");
+    return 0;
+}
 if (args.Length >= 3 && args[0] == "pairoutfits")
     return PairBench.OutfitTable(args[1], args[2], args.Length > 3 ? args[3] : "") ? 0 : 1;
 if (args.Length >= 2 && args[0] == "gripoutfits")

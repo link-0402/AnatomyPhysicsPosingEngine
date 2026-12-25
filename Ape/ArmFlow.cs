@@ -7,23 +7,26 @@ namespace Ape;
 /// goes over to another arm, the shown one goes on with the speed it has and what is between them fades out. One per hand, for every frame.
 /// </summary>
 public sealed class ArmFlow(ArmRig rig) {
-    const float Sudden = .2f;           // metres a second that the elbow, the wrist or the fingertips may change their speed by in a frame
-    const float Push = 20;              // about the metres a second squared it takes to bring an arm back to its way
+    const float Sudden = .2f;           // metres a second that the elbow, the wrist or the fingertips may change their speed by in a 60th of a second
     const float Slow = 6, Quick = 16;   // a second: the least and the most of the rate that makes
     const float JointsMost = 1.1f;      // of the wider limits, as on an ArmWay
     const float Yield = 25;                       // a second: the rate at which it gives way to them
     const float StraightMost = .4f;     // metres, the elbow and the wrist
-    const float Fastest = 5;            // metres a second the shown elbow and wrist go at most
+    const float Fastest = 5;            // metres a second the shown elbow, wrist and fingertips go at most
     const float Leap = 3;               // metres a second that nothing sets off with: right after a break that is another one
     const float PalmMost = .05f;        // metres the palm may go into a body on the way straight over
     const float Hand = .15f;            // metres from the wrist to the fingertips
     const float Snap = 900, Fade = 14;  // degrees a second a finger may go by itself, and a second: the rate at which what goes faster is made up for
 
-    /// <summary>What lies between two arms, body space: the wrist, and in radians the hand's turn, the collarbone's and the elbow's round the arm.</summary>
-    readonly record struct Apart(Vector3 Wrist, Vector3 Hand, Vector3 Collar, float Elbow) {
-        public static Apart operator +(in Apart a, in Apart b) => new(a.Wrist + b.Wrist, a.Hand + b.Hand, a.Collar + b.Collar, a.Elbow + b.Elbow);
-        public static Apart operator *(in Apart a, float by) => new(a.Wrist * by, a.Hand * by, a.Collar * by, a.Elbow * by);
-        public float Size => MathF.Max(Wrist.Length(), MathF.Max(Hand.Length() * ArmFlow.Hand, MathF.Max(Collar.Length(), MathF.Abs(Elbow)) * .2f));
+    /// <summary>About the metres a second squared it takes to bring an arm back to its way.</summary>
+    public const float Push = 20;
+
+    /// <summary>What lies between two arms, body space: the wrist, in radians the hand's turn, the collarbone's and the elbow's round the arm, and how much
+    /// flatter one is that is all but straight.</summary>
+    readonly record struct Apart(Vector3 Wrist, Vector3 Hand, Vector3 Collar, float Elbow, float Flat = 0) {
+        public static Apart operator +(in Apart a, in Apart b) => new(a.Wrist + b.Wrist, a.Hand + b.Hand, a.Collar + b.Collar, a.Elbow + b.Elbow, a.Flat + b.Flat);
+        public static Apart operator *(in Apart a, float by) => new(a.Wrist * by, a.Hand * by, a.Collar * by, a.Elbow * by, a.Flat * by);
+        public float Size => MathF.Max(MathF.Max(Wrist.Length(), MathF.Abs(Flat) * .016f), MathF.Max(Hand.Length() * ArmFlow.Hand, MathF.Max(Collar.Length(), MathF.Abs(Elbow)) * .2f));
     }
 
     ArmFrame at;
@@ -48,11 +51,19 @@ public sealed class ArmFlow(ArmRig rig) {
         known = false;
     }
 
+    /// <summary>What comes next sets out from the arm as it is shown, from a stand, as on an <see cref="ArmWay"/> looked for from there. The shown one may still be moving.</summary>
+    public void Anew() {
+        if (!shown.Reaches) return;
+        (came, off, offPace, camePace) = (shown, default, pace, default);
+        (part, partPace, bent, known) = (1, 0, default, true);
+        rate = Math.Clamp(Push / (2 * MathF.Max(pace.Size, 1e-4f)), Slow, Quick);
+    }
+
     /// <summary>Whether a hand can go from one arm to another just like that, no <see cref="ArmWay"/> round the body needed: not far, with every
     /// arm between them about as easy on the joints, and with a body to ask, with the palm not deep in it.</summary>
     public static bool Straight(ArmRig rig, in ArmFrame frame, in ArmPose from, in ArmPose to, IBodyClearance? body = null, ReadOnlySpan<Part> own = default) {
         if (!(MathF.Max(Vector3.Distance(from.ElbowAt, to.ElbowAt), Vector3.Distance(from.WristAt, to.WristAt)) < StraightMost)) return false;
-        var lies = Between(to, from);
+        var lies = Loose(frame, to, from);
         for (float share = .2f; share < .9f; share += .2f) {
             var arm = Beside(rig, frame, to, lies, share);
             if (!(ArmLimits.Keep(arm.Angles).Most <= JointsMost)) return false;
@@ -63,7 +74,8 @@ public sealed class ArmFlow(ArmRig rig) {
 
     /// <summary>The arm to show for the one that comes this frame.</summary>
     /// <param name="most">How much of what lies between the two may show: down to 0 where the arm goes out, so that nothing of it is left to jump.</param>
-    public ArmPose Next(in ArmFrame frame, in ArmPose to, float seconds, float most = 1) {
+    /// <param name="pushed">Metres a second squared the one that comes is pushed by on purpose, as on an <see cref="ArmWay"/>: no jump.</param>
+    public ArmPose Next(in ArmFrame frame, in ArmPose to, float seconds, float most = 1, float pushed = 0) {
         if (!to.Reaches || !frame.IsValid) {
             Release();
             return to;
@@ -73,15 +85,15 @@ public sealed class ArmFlow(ArmRig rig) {
             Release();
             return came = shown = to;
         }
-        var goes = Between(came, to) * (1 / seconds);
+        Apart goes = Between(came, to) * (1 / seconds), loose = Loose(frame, came, to) * (1 / seconds);
         float fade = MathF.Exp(-Fade * seconds);
         for (int i = 0; i < ArmRig.Fingers; i++) bent[i] = Vector2.Distance(to.Grip[i], came.Grip[i]) > Snap * seconds ? shown.Grip[i] - to.Grip[i] : bent[i] * fade;
         (came, at) = (to, frame);
-        bool breaks = known ? (goes + camePace * -1).Size > Sudden : goes.Size > Leap;
+        bool breaks = known ? (goes + camePace * -1).Size > Sudden * MathF.Max(1, 60 * seconds) + pushed * seconds : goes.Size > Leap;
         if (breaks) {
             // On as it went. What came last says nothing about where it goes from here. The choices together can swing the elbow wider on this
             // arm than on the last one: so much of their speed as makes the same step.
-            var lies = Between(to, shown);
+            var lies = Loose(frame, to, shown);
             float best = float.PositiveInfinity, keeps = 0;
             for (float k = 1; k >= 0; k -= .125f) {
                 off = lies + pace * (k * seconds);
@@ -95,7 +107,11 @@ public sealed class ArmFlow(ArmRig rig) {
             rate = Math.Clamp(MathF.Min(MathF.Sqrt(Push / MathF.Max(far, 1e-4f)), Push / (2 * MathF.Max(fast, 1e-4f))), Slow, Quick);
             known = false;
         } else {
-            if (!known && off != default) offPace = pace + goes * -1;
+            if (!known && off != default) {
+                // The one that comes may go on after a jump: the faster the two go apart, the softer it is caught up with.
+                offPace = pace + loose * -1;
+                rate = Math.Clamp(MathF.Min(rate, Push / (2 * MathF.Max(offPace.Size, 1e-4f))), Slow, Quick);
+            }
             known = true;
             var by = (offPace + off * rate) * seconds;
             float share = MathF.Exp(-rate * seconds);
@@ -124,10 +140,10 @@ public sealed class ArmFlow(ArmRig rig) {
         // No arm goes that fast, whatever comes: the rest of the way is made up for as any other.
         float goesBy = Step(next), may = Fastest * seconds;
         if (goesBy > may) {
-            var (toward, by) = (Between(shown, next), may / goesBy);
+            var (toward, by) = (Loose(frame, shown, next), may / goesBy);
             next = Beside(rig, frame, shown, toward, by);
             for (int i = 0; i < 4 && Step(next) > may * 1.05f; i++) next = Beside(rig, frame, shown, toward, by *= .6f);
-            (off, part, partPace) = (Between(to, next), 1, 0);
+            (off, part, partPace) = (Loose(frame, to, next), 1, 0);
             if (rate == 0) rate = Quick;
         }
         Eases = off != default;
@@ -138,30 +154,33 @@ public sealed class ArmFlow(ArmRig rig) {
             grip[i] += bent[i];
         }
         next = next.With(grip, to.Opposed);
-        pace = Between(shown, next) * (1 / seconds);
+        pace = Loose(frame, shown, next) * (1 / seconds);
         stepped = ((next.ElbowAt - shown.ElbowAt) / seconds, (next.WristAt - shown.WristAt) / seconds);
         return shown = next;
     }
 
-    float Step(in ArmPose to) => MathF.Max(Vector3.Distance(shown.ElbowAt, to.ElbowAt), Vector3.Distance(shown.WristAt, to.WristAt));
+    float Step(in ArmPose to) => MathF.Max(ArmEase.About(to.Hand * Quaternion.Conjugate(shown.Hand)).Length() * Hand,
+        MathF.Max(Vector3.Distance(shown.ElbowAt, to.ElbowAt), Vector3.Distance(shown.WristAt, to.WristAt)));
 
     ArmPose Beside(float share) => share > 0 ? Beside(rig, at, came, off, share) : came;
 
     static ArmPose Beside(ArmRig rig, in ArmFrame frame, in ArmPose arm, in Apart by, float share) =>
-        ArmPose.Beside(rig, frame, arm, by.Wrist * share, by.Hand * share, by.Collar * share, by.Elbow * share);
+        ArmPose.Beside(rig, frame, arm, by.Wrist * share, by.Hand * share, by.Collar * share, by.Elbow * share, by.Flat * share);
+
+    // Wrists as if the arms stretched evenly all the way: added on to an arm, it stops short of straight as softly as any.
+    static Apart Loose(in ArmFrame frame, in ArmPose from, in ArmPose to) =>
+        Between(from, to) with { Wrist = to.Loose(frame, out float flat) - from.Loose(frame, out float was), Flat = flat - was };
 
     static Apart Between(in ArmPose from, in ArmPose to) => new(to.WristAt - from.WristAt, ArmEase.About(to.Hand * Quaternion.Conjugate(from.Hand)),
         ArmEase.About(to.Collar * Quaternion.Conjugate(from.Collar)), ArmEase.Round(from, to) * ArmRig.Degree);
 }
 
 public readonly partial struct ArmPose {
-    /// <summary>An arm a little beside another one: its wrist moved, hand and collarbone turned, and the elbow round the arm, radians.</summary>
-    internal static ArmPose Beside(ArmRig rig, in ArmFrame frame, in ArmPose arm, Vector3 wrist, Vector3 hand, Vector3 collar, float elbow) {
+    /// <summary>An arm a little beside another one: its wrist moved, hand and collarbone turned, the elbow round the arm, radians, and so much flatter.</summary>
+    internal static ArmPose Beside(ArmRig rig, in ArmFrame frame, in ArmPose arm, Vector3 wrist, Vector3 hand, Vector3 collar, float elbow, float flatter) {
         var by = new ArmPose(arm.Setting, arm.Angles, arm.ShoulderAt, arm.ElbowAt, arm.WristAt, Quaternion.Normalize(Turn(collar) * arm.Collar), arm.Upper, arm.Fore,
             Quaternion.Normalize(Turn(hand) * arm.Hand));
-        float none = 0;
-        Quaternion same = default;
-        return Between(rig, frame, by, by, arm.WristAt + wrist, elbow, 1, 1, ref none, ref same).With(arm.Grip, arm.Opposed);
+        return Between(rig, frame, by, by, arm.Loose(frame, out _) + wrist, elbow, 1, flatter: flatter).With(arm.Grip, arm.Opposed);
 
         static Quaternion Turn(Vector3 v) => v.Length() is > 1e-7f and var angle ? Quaternion.CreateFromAxisAngle(v / angle, angle) : Quaternion.Identity;
     }

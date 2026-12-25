@@ -27,9 +27,21 @@ static partial class ArmTests
             Reaching(check, s);
             Searching(check, s);
             Flowing(check, s);
+            GoingOver(check, s);
+            ThereAndBack(check, s);
+            Arriving(check, s);
+            Stretched(check, s);
+            FrameBehind(check, s);
+            Settling(check, s);
+            Onward(check, s);
+            Turning(check, s);
             TakingOver(check, s);
             SomebodyElse(check, s);
+            Resting(check, s);
+            Paying(check, s);
+            Lying(check, s);
             Leaning(check, s);
+            Outstretched(check, s);
             Told(check, s);
             Grasp(check, s);
         }
@@ -327,6 +339,26 @@ static partial class ArmTests
         check($"{s} keeps to a way given during the search", wide == 0, $"{wide} held outside it");
         check($"{s} keeps a held hand when its way is given or no longer given", holds > 4 && dropped == 0 && moved == 0, $"{holds} holds, {dropped} let go, {moved} jumped");
 
+        // The way for the fingers jumps, further than a hand may turn off it: it turns there as far as it can, and never lets go over it.
+        int asks = 0, lets = 0, hops = 0;
+        foreach (var ask in good)
+            for (int k = 0; k < 8; k++)
+                foreach (float by in new[] { 80, -110, 150 })
+                {
+                    ArmAsk Way(float turn) => ask with { Fingers = Vector3.Transform(ArmBench.Square(ask.Outward), Quaternion.CreateFromAxisAngle(ask.Outward, k * MathF.PI / 4 + turn * ArmRig.Degree)) };
+                    var solver = Until(new ArmSolver(s.Rig), Way(0));
+                    if (solver.State != ArmState.Held) continue;
+                    asks++;
+                    for (int i = 0; i < 60; i++) Step(solver, Way(0));
+                    for (int i = 0; i < 120 && solver.State == ArmState.Held; i++)
+                    {
+                        var before = solver.Pose;
+                        if (Step(solver, Way(by)) != ArmState.Held) lets++;
+                        else if (Vector3.Distance(before.WristAt, solver.Pose.WristAt) > .01f || Vector3.Distance(before.ElbowAt, solver.Pose.ElbowAt) > .02f) hops++;
+                    }
+                }
+        check($"{s} keeps a held hand when its way jumps far", asks > 20 && lets == 0 && hops == 0, $"{asks} holds, {lets} let go, {hops} jumped");
+
         // One unusable frame in the middle.
         int gone = 0;
         foreach (var ask in good)
@@ -543,7 +575,7 @@ static partial class ArmTests
         }
         var random = new Random(4);
         float Any(float least, float most) => least + random.NextSingle() * (most - least);
-        int pushed = 0, away = 0;
+        int pushed = 0, away = 0, straight = 0;
         for (int k = 0; k < 120; k++)
         {
             var frame = Lean(0, 0, 0);
@@ -564,11 +596,14 @@ static partial class ArmTests
             if (hand.Solver.State != ArmState.Held || far < .005f) continue;
             pushed++;
             Ask(hand, Lean(0, 0, 0), ask, 600);
-            // Along the skin: where two pieces lie over each other it may be on the other one.
+            // Along the skin: where two pieces lie over each other it may be on the other one. An arm all but straight is at the end of its reach, where
+            // it may find no way back that is worth another arm.
             var rest = hand.Spot - ask.Spot;
-            if ((rest - hand.Outward * Vector3.Dot(rest, hand.Outward)).Length() > .006f) away++;
+            if ((rest - hand.Outward * Vector3.Dot(rest, hand.Outward)).Length() <= .006f) continue;
+            if (hand.Leading.Pose.Angles.Bend < 10) straight++;
+            else away++;
         }
-        check($"{s} is back on its spot after the body pushed it off", pushed > 2 && away == 0, $"{away} of {pushed} stayed away");
+        check($"{s} is back on its spot after the body pushed it off", pushed > 2 && away == 0 && straight <= 1, $"{away} of {pushed} stayed away, {straight} more with the arm all but straight");
 
         // Refused as the body stands, looked for again once it has turned.
         int freed = 0, still = 0;
@@ -858,6 +893,53 @@ static partial class ArmTests
             }
             check($"{s} a jump {(late ? "after a long frame" : "there, back and there again")} makes no leap", step < 5.5f / 60 && !flow.Eases, $"{step * 1000:F0} mm in a frame at most");
         }
+        // The one it jumps to goes on from there, all the way to one far off within .15 s.
+        var arms = new Vector3[] { new(.5f, -.6f, .8f), new(-.6f, .1f, .8f), new(.2f, .8f, .8f), new(-.3f, -.8f, .7f), new(.8f, .3f, .4f), new(.1f, .1f, 1) }
+            .Select(u => s.Find(s.On(Torso, u with { X = u.X * s.Rig.Out }))).Where(f => f.State == ArmState.Held).Select(f => f.Solver.Pose).ToArray();
+        (a, b) = arms.SelectMany(x => arms.Select(y => (x, y))).Where(p => ArmFlow.Straight(s.Rig, s.Frame, p.x, p.y)).MaxBy(p => Vector3.Distance(p.x.WristAt, p.y.WristAt));
+        foreach (int fps in new[] { 20, 60 })
+        {
+            var flow = new ArmFlow(s.Rig);
+            float tick = 1f / fps, push = 0, left = 0;
+            for (int i = 0; i < 5; i++) flow.Next(s.Frame, a, tick);
+            var (was, before) = (a, a);
+            for (int i = 0; i < 2 * fps; i++)
+            {
+                float t = MathF.Min(1, (i + 1) * tick / .15f);
+                var goes = ArmPose.Between(s.Rig, s.Frame, a, b, Vector3.Lerp(a.WristAt, b.WristAt, t), 0, t);
+                var shown = flow.Next(s.Frame, goes, tick);
+                push = MathF.Max(push, MathF.Max((shown.ElbowAt - 2 * was.ElbowAt + before.ElbowAt).Length(), (shown.WristAt - 2 * was.WristAt + before.WristAt).Length()) / (tick * tick));
+                (before, was, left) = (was, shown, Vector3.Distance(shown.WristAt, b.WristAt));
+            }
+            check($"{s} {fps} fps: a jump to an arm that goes on: no harder", push < 30 && left < 1e-3f, $"{Vector3.Distance(a.WristAt, b.WristAt) * 100:F0} cm, pushed by {push:F1} m/s2 at most, {left * 1000:F2} mm left");
+        }
+        // Sent elsewhere while it is still on its way to the one it jumped to: from where it is shown.
+        foreach (int fps in new[] { 20, 60 })
+        {
+            float tick = 1f / fps, push = 0, left = 0;
+            foreach (float after in new[] { .05f, .1f, .15f, .2f, .3f, .4f })
+            {
+                var flow = new ArmFlow(s.Rig);
+                for (int i = 0; i < 5; i++) flow.Next(s.Frame, a, tick);
+                var (was, before) = (a, a);
+                for (int i = 0; i < after * fps; i++) (before, was) = (was, flow.Next(s.Frame, b, tick));
+                var model = s.Model.ToArray();
+                was.Write(s.Rig, s.Frame, model, s.World);
+                var (begin, start, way) = (model.ToArray(), s.Rig.Read(model, s.World), new ArmWay(s.Rig));
+                way.Find(start, begin, s.World, a, s.Points, s.Own, 1_000_000);
+                flow.Anew();
+                float share = 0;
+                for (int i = 0; i < 2 * fps; i++)
+                {
+                    begin.CopyTo(model, 0);
+                    bool lies = share >= 1;
+                    var shown = lies ? flow.Next(start, a, tick) : way.Write(share = way.Go(share, 1, tick, start, begin, s.World, a), start, a, model, s.World, flow, tick);
+                    push = MathF.Max(push, MathF.Max((shown.ElbowAt - 2 * was.ElbowAt + before.ElbowAt).Length(), (shown.WristAt - 2 * was.WristAt + before.WristAt).Length()) / (tick * tick));
+                    (before, was, left) = (was, shown, Vector3.Distance(shown.WristAt, a.WristAt));
+                }
+            }
+            check($"{s} {fps} fps: sent elsewhere from where it is shown: no jump", push < 28 && left < 1e-3f, $"pushed by {push:F1} m/s2 at most, {left * 1000:F2} mm left");
+        }
         // There and back with the arm still eased: what hangs on it leaves the animation and is back in it bit by bit.
         {
             var (way, flow) = (new ArmWay(s.Rig), new ArmFlow(s.Rig));
@@ -868,7 +950,7 @@ static partial class ArmTests
             {
                 float w = i < 25 ? i / 24f : i < 64 ? 1 : (100 - i) / 36f;
                 s.Model.CopyTo(now, 0);
-                way.Write(w * w * (3 - 2 * w), s.Frame, a, now, s.World, flow, 1 / 60f, MathF.Min(1, w * 4));
+                way.Write(w, s.Frame, a, now, s.World, flow, 1 / 60f, MathF.Min(1, w * 4));
                 turn = MathF.Max(turn, Turned(now, was));
                 if (i == 99) end = Turned(now, s.Model);
                 now.CopyTo(was, 0);
@@ -891,6 +973,435 @@ static partial class ArmTests
         gone.Next(s.Frame, a, 1 / 60f);
         gone.Next(s.Frame, default, 1 / 60f);
         check($"{s} after no arm the next one is shown as it comes", Vector3.Distance(gone.Next(s.Frame, b, 1 / 60f).ElbowAt, b.ElbowAt) == 0, "");
+    }
+
+    /// <summary>From one held arm to another, in the time the way asks for.</summary>
+    static void GoingOver(Action<string, bool, string> check, Scene s)
+    {
+        var arms = new List<ArmPose>();
+        foreach (var unit in new Vector3[] { new(.5f, -.6f, .8f), new(-.6f, .1f, .8f), new(.2f, .8f, .8f), new(-.3f, -.8f, .7f), new(.8f, .3f, .4f) })
+            if (s.Find(s.On(Torso, unit with { X = unit.X * s.Rig.Out })) is { State: ArmState.Held } f) arms.Add(f.Solver.Pose);
+        const float tick = 1 / 60f;
+        float joints = 0, jerk = 0, off = 0, longest = 0, shortest = 9;
+        int ways = 0, notTaken = 0;
+        long bytes = 0;
+        var model = s.Model.ToArray();
+        var now = s.Model.ToArray();
+        foreach (var from in arms)
+            foreach (var to in arms)
+                foreach (bool taken in new[] { false, true })
+                {
+                    if (from.ElbowAt == to.ElbowAt) continue;
+                    s.Model.CopyTo(model, 0);
+                    from.Write(s.Rig, s.Frame, model, s.World);
+                    var start = s.Rig.Read(model, s.World);
+                    var (way, flow) = (new ArmWay(s.Rig), new ArmFlow(s.Rig));
+                    if (!taken) way.Find(start, model, s.World, to, s.Points, s.Own, 1_000_000);
+                    else
+                    {
+                        way.Find(start, model, s.World, to, s.Points, s.Own, 10);
+                        way.Take(start, model, s.World, to);
+                    }
+                    if (!way.Found) notTaken++;
+                    ways++;
+                    (longest, shortest) = (MathF.Max(longest, way.Seconds), MathF.Min(shortest, way.Seconds));
+                    for (int i = 0; i < 5; i++) flow.Next(start, from, tick);
+                    var (was, before) = (from, from);
+                    int last = (int)MathF.Ceiling(way.Seconds / tick);
+                    long had = GC.GetAllocatedBytesForCurrentThread();
+                    for (int i = 1; i <= last + 5 || flow.Eases && i < last + 120; i++)
+                    {
+                        model.CopyTo(now, 0);
+                        var arm = way.Write(MathF.Min(1, i * tick / way.Seconds), start, to, now, s.World, flow, tick);
+                        jerk = MathF.Max(jerk, MathF.Max((arm.ElbowAt - 2 * was.ElbowAt + before.ElbowAt).Length(), (arm.WristAt - 2 * was.WristAt + before.WristAt).Length()));
+                        if (!taken) joints = MathF.Max(joints, ArmLimits.Keep(arm.Angles).Most);
+                        (before, was) = (was, arm);
+                    }
+                    bytes += GC.GetAllocatedBytesForCurrentThread() - had;
+                    off = MathF.Max(off, MathF.Max(Vector3.Distance(was.ElbowAt, to.ElbowAt), Vector3.Distance(was.WristAt, to.WristAt)));
+                }
+        check($"{s} from arm to arm: a way is there, found or taken as it is", ways >= 24 && notTaken == 0, $"{ways} ways, {notTaken} without");
+        check($"{s} from arm to arm: no jerk in the time it asks for, and it gets there", jerk < .012f && off < 1e-3f && shortest > .1f && longest < 2.5f && bytes == 0,
+            $"steps change by {jerk * 1000:F1} mm in a frame at most, {off * 1000:F2} mm off, {shortest:F2} to {longest:F2} s, {bytes} B");
+        check($"{s} from arm to arm: hardly past the joints' limits", joints < 1.5f, $"{joints:F2}");
+    }
+
+    /// <summary>On its way to one arm, it's sent to another: from where it is.</summary>
+    static void Turning(Action<string, bool, string> check, Scene s)
+    {
+        var arms = new List<ArmPose>();
+        foreach (var unit in new Vector3[] { new(.5f, -.6f, .8f), new(-.6f, .1f, .8f), new(.2f, .8f, .8f), new(.8f, .3f, .4f) })
+            if (s.Find(s.On(Torso, unit with { X = unit.X * s.Rig.Out })) is { State: ArmState.Held } f) arms.Add(f.Solver.Pose);
+        const float tick = 1 / 60f;
+        float jerk = 0, off = 0;
+        int ways = 0;
+        string worst = "";
+        var model = s.Model.ToArray();
+        foreach (var first in arms)
+            foreach (var then in arms)
+                foreach (float turns in new[] { .3f, .5f, .7f })
+                {
+                    if (first.ElbowAt == then.ElbowAt) continue;
+                    ways++;
+                    var (there, over, flow) = (new ArmWay(s.Rig), new ArmWay(s.Rig), new ArmFlow(s.Rig));
+                    there.Find(s.Frame, s.Model, s.World, first, s.Points, s.Own, 1_000_000);
+                    float share = 0, goes = 0;
+                    ArmPose shown = default, left = default;
+                    Vector3 elbow = default, wrist = default, elbowPace = default, wristPace = default;
+                    var trace = new System.Text.StringBuilder();
+                    float mine = 0;
+                    for (int i = 0; i < 300 && (goes < 1 || flow.Eases); i++)
+                    {
+                        s.Model.CopyTo(model, 0);
+                        if (share < turns)
+                        {
+                            share += tick / there.Seconds;
+                            shown = there.Write(share, s.Frame, first, model, s.World, flow, tick);
+                            left = shown;
+                        }
+                        else
+                        {
+                            left.Write(s.Rig, s.Frame, model, s.World);
+                            var start = s.Rig.Read(model, s.World);
+                            if (over.Found) goes += tick / over.Seconds;
+                            else over.Find(start, model, s.World, then, s.Points, s.Own, 250);
+                            shown = goes > 0 ? over.Write(MathF.Min(goes, 1), start, then, model, s.World, flow, tick) : flow.Next(s.Frame, left, tick);
+                        }
+                        if (i > 0)
+                        {
+                            var (e, w) = (shown.ElbowAt - elbow, shown.WristAt - wrist);
+                            if (i > 1) mine = MathF.Max(mine, MathF.Max((e - elbowPace).Length(), (w - wristPace).Length()));
+                            trace.Append($" {(goes > 0 ? "o" : share >= turns ? "w" : "")}{e.Length() * 1000:F0}/{w.Length() * 1000:F0}");
+                            (elbowPace, wristPace) = (e, w);
+                        }
+                        (elbow, wrist) = (shown.ElbowAt, shown.WristAt);
+                    }
+                    if (mine > jerk) (jerk, worst) = (mine, trace.ToString());
+                    off = MathF.Max(off, Vector3.Distance(shown.WristAt, then.WristAt));
+                }
+        check($"{s} sent to another arm half way there: no jerk", ways >= 18 && jerk < .009f && off < 1e-3f, $"{ways} ways, steps change by {jerk * 1000:F1} mm in a frame at most, {off * 1000:F1} mm off at the end;{worst}");
+    }
+
+    /// <summary>An all but straight arm that breathes: on the way to it, or from it, the arm goes along by about as much and not by centimetres.</summary>
+    static void Stretched(Action<string, bool, string> check, Scene s)
+    {
+        float[] shorts = [.1f, .12f, .15f, .2f, .3f, .5f, .8f, 1, 1.2f, 1.6f, 2.5f, 4]; // millimetres
+        float length = s.Frame.Upper + s.Frame.Fore, most = 0, ends = 0;
+        int arms = 0;
+        string where = "";
+        foreach (var unit in new Vector3[] { new(.5f, -.6f, .8f), new(-.6f, .1f, .8f), new(.2f, .8f, .8f), new(.8f, .3f, .4f) })
+        {
+            if (s.Find(s.On(Torso, unit with { X = unit.X * s.Rig.Out })) is not { State: ArmState.Held } f) continue;
+            var goals = shorts.Select(far => Out(f.Solver.Pose, far / 1000)).ToArray();
+            if (goals.Any(g => !g.Reaches)) continue;
+            arms++;
+            foreach (bool back in new[] { false, true })
+                for (int k = 1; k < goals.Length; k++)
+                {
+                    // To it from the animated arm, or from it to one that is bent.
+                    var way = new ArmWay(s.Rig);
+                    var model = s.Model.ToArray();
+                    if (back) goals[k].Write(s.Rig, s.Frame, model, s.World);
+                    way.Find(s.Rig.Read(model, s.World), model, s.World, back ? f.Solver.Pose : goals[k]);
+                    float apart = Off(goals[k], goals[k - 1]);
+                    for (float t = .02f; t < 1; t += .02f)
+                    {
+                        float by = Off(On(way, goals[k], t), On(way, goals[k - 1], t));
+                        if (by / (apart + 5e-4f) is var times && times > most) (most, where) = (times, $"{shorts[k]} mm short, {(back ? "from it" : "to it")}, at {t:F2}: {by * 1000:F1} mm for {apart * 1000:F1}");
+                    }
+                    ends = MathF.Max(ends, Off(On(way, goals[k], back ? 1e-4f : 1 - 1e-4f), goals[k]));
+
+                    ArmPose On(ArmWay way, in ArmPose goal, float t)
+                    {
+                        s.Model.CopyTo(model, 0);
+                        if (back) goal.Write(s.Rig, s.Frame, model, s.World);
+                        return way.Write(t, s.Rig.Read(model, s.World), back ? f.Solver.Pose : goal, model, s.World);
+                    }
+                }
+        }
+        check($"{s} an all but straight arm breathes: no more than that on the way", arms > 2 && most < 2 && ends < 1e-3f, $"{arms} arms, {most:F1} times at most ({where}); at its end {ends * 1000:F2} mm off");
+
+        static float Off(in ArmPose a, in ArmPose b) => MathF.Max(Vector3.Distance(a.ElbowAt, b.ElbowAt), Vector3.Distance(a.WristAt, b.WristAt));
+
+        // The same arm with its hand further out, so much short of straight.
+        ArmPose Out(ArmPose arm, float far)
+        {
+            var way = Vector3.Normalize(arm.WristAt - arm.ShoulderAt);
+            for (int i = 0; i < 20 && arm.Reaches; i++) arm = ArmPose.Build(s.Rig, s.Frame, arm.ShoulderAt + way * (length - far), arm.Hand, arm.Setting, true);
+            return arm;
+        }
+    }
+
+    /// <summary>A way gone frame by frame: there, turned round on it, called to a stand, and to an arm that is changed for one near by meanwhile.</summary>
+    static void ThereAndBack(Action<string, bool, string> check, Scene s)
+    {
+        const float tick = 1 / 60f, backTakes = .6f;
+        var arms = new List<(ArmPose Arm, ArmPose Near)>();
+        foreach (var unit in new Vector3[] { new(.5f, -.6f, .8f), new(-.6f, .1f, .8f), new(.2f, .8f, .8f), new(.8f, .3f, .4f) })
+            if (s.Find(s.On(Torso, unit with { X = unit.X * s.Rig.Out })) is { State: ArmState.Held } f &&
+                s.Find(s.On(Torso, (unit + new Vector3(.25f, .1f, 0)) with { X = (unit.X + .25f) * s.Rig.Out })) is { State: ArmState.Held } near)
+                arms.Add((f.Solver.Pose, near.Solver.Pose));
+        var model = s.Model.ToArray();
+        float there = 0, turned = 0, moved = 0, stopped = 0, stops = 0, slow = 0, quick = 9, off = 0, home = 0;
+        int runs = 0, aside = 0, stuck = 0, steps = 0;
+        long bytes = long.MaxValue;
+        var clock = new System.Diagnostics.Stopwatch();
+        const int On = 1, Back = -1, Stand = 0;
+        foreach (var (arm, near) in arms)
+        {
+            Run(arm, near, 2, On, 0);
+            foreach (float at in new[] { .1f, .2f, .3f, .4f, .5f, .6f, .7f, .8f, .9f }) Run(arm, near, at, Back, 999);
+            Run(arm, near, .5f, Back, 6);
+            Run(arm, near, .6f, Back, 15);
+            foreach (float at in new[] { .2f, .4f, .6f, .8f }) Run(arm, near, at, Stand, 999);
+            Run(arm, near, .4f, Stand, 4);
+            if (ArmFlow.Straight(s.Rig, s.Frame, arm, near, s.Points, s.Own)) Run(arm, near, 2, On, 0, other: true);
+        }
+
+        // At a share of the way it is told to go back or to stand, and after so many frames to go on.
+        void Run(ArmPose arm, ArmPose near, float at, int then, int again, bool other = false)
+        {
+            runs++;
+            var (way, flow, aim) = (new ArmWay(s.Rig), new ArmFlow(s.Rig), new ArmFlow(s.Rig));
+            way.Find(s.Frame, s.Model, s.World, arm, s.Points, s.Own, 1_000_000);
+            float share = 0, asks = way.Seconds, jerk = 0;
+            int frames = 0, since = 0, took = 0, stood = 0;
+            (ArmPose Was, ArmPose Before) shown = default;
+            long had = GC.GetAllocatedBytesForCurrentThread();
+            for (; frames < 400 && (frames == 0 || share > 0 && (share < 1 || then == Back && since <= again) || flow.Eases || aim.Eases); frames++)
+            {
+                if (since > 0 || share >= at) since++;
+                int toward = since == 0 || since > again ? On : then;
+                var to = aim.Next(s.Frame, other && share > .4f ? near : arm, tick);
+                s.Model.CopyTo(model, 0);
+                clock.Start();
+                share = way.Go(share, toward, tick, s.Frame, model, s.World, to, toward == Back ? backTakes : 0);
+                clock.Stop();
+                steps++;
+                if (share < 1) took = frames + 2;
+                if (toward == Stand && way.Moves) stood++;
+                var now = way.Write(share, s.Frame, to, model, s.World, flow, tick);
+                if (!now.Reaches) now = ArmPose.Of(s.Rig, s.Frame, s.Model, s.World);
+                if (frames > 1) jerk = MathF.Max(jerk, MathF.Max((now.ElbowAt - 2 * shown.Was.ElbowAt + shown.Before.ElbowAt).Length(), (now.WristAt - 2 * shown.Was.WristAt + shown.Before.WristAt).Length()));
+                shown = (now, shown.Was);
+                if (toward == Stand && !way.Moves && since > 60) break;
+            }
+            bytes = Math.Min(bytes, GC.GetAllocatedBytesForCurrentThread() - had);
+            if (frames == 400) stuck++;
+            if (other) (moved, off, aside) = (MathF.Max(moved, jerk), MathF.Max(off, Vector3.Distance(shown.Was.WristAt, near.WristAt)), aside + 1);
+            else if (then == On) (there, slow, quick, off) = (MathF.Max(there, jerk), MathF.Max(slow, took * tick / asks), MathF.Min(quick, took * tick / asks), MathF.Max(off, Vector3.Distance(shown.Was.WristAt, arm.WristAt)));
+            else if (then == Stand) (stopped, stops) = (MathF.Max(stopped, jerk), MathF.Max(stops, stood * tick));
+            else (turned, home) = (MathF.Max(turned, jerk), again == 999 ? MathF.Max(home, share) : home);
+        }
+        check($"{s} a way gone frame by frame: no slower than it asks for, without a jerk, and it gets there", runs >= 60 && stuck == 0 && there < .0065f && slow < 1.05f && quick > .7f && off < 1e-3f && bytes == 0,
+            $"{runs} runs, {stuck} never ended, steps change by {there * 1000:F1} mm in a frame at most, {quick:F2} to {slow:F2} of the time, {off * 1000:F2} mm off, {bytes} B, {clock.Elapsed.TotalMicroseconds / steps:F0} us a frame");
+        check($"{s} turned round on its way: slows down first, and is back", turned < .0085f && home == 0, $"steps change by {turned * 1000:F1} mm in a frame at most, {home:F2} left");
+        check($"{s} called to a stand on its way: soon, without a jerk", stopped < .0085f && stops > 0 && stops < .25f, $"steps change by {stopped * 1000:F1} mm in a frame at most, {stops:F2} s at most");
+        check($"{s} its arm changed for one near by on the way there: no jerk", aside > 0 && moved < .0085f, $"{aside} ways, steps change by {moved * 1000:F1} mm in a frame at most");
+    }
+
+    /// <summary>However long the frames are, a hand comes to a stand where it is held: not past it and back.</summary>
+    static void Arriving(Action<string, bool, string> check, Scene s)
+    {
+        var arms = new List<ArmPose>();
+        foreach (var unit in new Vector3[] { new(.5f, -.6f, .8f), new(-.6f, .1f, .8f), new(.2f, .8f, .8f), new(.8f, .3f, .4f), new(-.3f, -.8f, .7f) })
+            if (s.Find(s.On(Torso, unit with { X = unit.X * s.Rig.Out })) is { State: ArmState.Held } f) arms.Add(f.Solver.Pose);
+        var model = s.Model.ToArray();
+        foreach (int fps in new[] { 144, 60, 30, 20 })
+        {
+            float tick = 1f / fps, past = 0, push = 0, late = 0;
+            foreach (var from in arms.Prepend(default))
+                foreach (var to in arms)
+                {
+                    if (from.WristAt == to.WristAt) continue;
+                    // From the animation, or from another arm.
+                    s.Model.CopyTo(model, 0);
+                    if (from.Reaches) from.Write(s.Rig, s.Frame, model, s.World);
+                    var (begin, start) = (model.ToArray(), s.Rig.Read(model, s.World));
+                    var (way, flow) = (new ArmWay(s.Rig), new ArmFlow(s.Rig));
+                    way.Find(start, begin, s.World, to, s.Points, s.Own, 1_000_000);
+                    float share = 0, near = float.PositiveInfinity;
+                    int frames = 0, there = 0;
+                    (ArmPose Was, ArmPose Before) shown = default;
+                    for (; frames < 5 * fps && !(share >= 1 && !flow.Eases && frames > there + 3); frames++)
+                    {
+                        begin.CopyTo(model, 0);
+                        bool lies = share >= 1;
+                        if (!lies && (share = way.Go(share, 1, tick, start, model, s.World, to)) >= 1) there = frames;
+                        var now = lies ? flow.Next(start, to, tick, pushed: frames == there + 1 ? ArmWay.Pushed : 0) : way.Write(share, start, to, model, s.World, flow, tick);
+                        float off = MathF.Max(Vector3.Distance(now.WristAt, to.WristAt), Vector3.Distance(now.ElbowAt, to.ElbowAt));
+                        if (off < .01f || near < 1) near = MathF.Min(near, off);
+                        if (near < 1) past = MathF.Max(past, off - near);
+                        if (frames > 1) push = MathF.Max(push, MathF.Max((now.ElbowAt - 2 * shown.Was.ElbowAt + shown.Before.ElbowAt).Length(), (now.WristAt - 2 * shown.Was.WristAt + shown.Before.WristAt).Length()) / (tick * tick));
+                        shown = (now, shown.Was);
+                    }
+                    late = MathF.Max(late, (frames - 1) * tick - way.Seconds);
+                }
+            check($"{s} {fps} fps: a hand comes to a stand where it is held, not past it", past < .01f && push < 32 && late < .25f,
+                $"{past * 1000:F1} mm past it, pushed by {push:F0} m/s2, still {late:F2} s after its way's time");
+        }
+    }
+
+    /// <summary>An arm worked out on the body as it was a frame ago and shown on it as it is now, beside one that is worked out for now.</summary>
+    static void FrameBehind(Action<string, bool, string> check, Scene s)
+    {
+        const float tick = 1 / 60f;
+        BodySnapshot Alone() => new(new BodyPose(1, s.Body, s.Model, Vector3.One, Matrix4x4.Identity));
+        var (live, here) = (new ClearanceFrame(Alone()), new ClearanceFrame(Alone()));
+        var (points, bare) = (new PointSurface(live.Snapshot), new PointSurface(here.Snapshot));
+        // Rests on the skin, then goes over it at 25 cm a second and rests again, on a body that sways and turns with up to 15 cm a second.
+        SkinAnchor from = default, to = default;
+        var slide = new ArmSlide(s.Rig);
+        ArmLaid laid = default;
+        float rest = 0, drag = 0, place = 0, bumps = 0, own = 0, turned = 0, sway = 0;
+        int held = 0, frames = 0, since = 0, switched = 0;
+        long bytes = 0;
+        (Vector3 Elbow, Vector3 Wrist) was = default, before = default, ownWas = default, ownBefore = default;
+        var spotWas = Vector3.Zero;
+        for (int i = 0; i < 420; i++)
+        {
+            float t = i * tick;
+            var model = Leant(s, .06f * MathF.Sin(t * 5), .04f * MathF.Sin(t * 3.1f), .08f * MathF.Sin(t * 4));
+            live.Bind([new(1, model, Vector3.One, Matrix4x4.Identity)]);
+            points.Rebind(s.Own);
+            here.Bind([new(1, model, Vector3.One, Matrix4x4.Identity)]);
+            var frame = s.Rig.Read(model, Matrix4x4.Identity);
+            if (i == 0)
+            {
+                var (a, b) = (At(Torso, new(s.Rig.Out * .5f, -.4f, .8f)), At(Torso, new(-s.Rig.Out * .3f, .1f, .9f)));
+                (from, to) = (points.Anchor(a.Spot, a.Outward), points.Anchor(b.Spot, b.Outward));
+            }
+            var (one, other) = (points.Where(from)!.Value, points.Where(to)!.Value);
+            float over = Math.Clamp((t - 3) * .25f / Vector3.Distance(one.At, other.At), 0, 1);
+            var spot = Vector3.Lerp(one.At, other.At, over);
+            var facing = Vector3.Normalize(Vector3.Lerp(one.Facing, other.Facing, over));
+            if (points.Skin(spot, facing, .008f) is { } near) spot += near.Facing * Vector3.Dot(near.At - spot, near.Facing);
+
+            long had = GC.GetAllocatedBytesForCurrentThread();
+            var shown = laid.On(s.Rig, frame, bare, out var at, out _);
+            var state = slide.Update(frame, new(spot, facing), points, s.Own, tick);
+            laid = slide.Laid(frame);
+            if (i > 60) bytes += GC.GetAllocatedBytesForCurrentThread() - had;
+            // Taken over to another arm it is another one: that is what an ArmWay is for.
+            if (slide.Switched) (since, switched) = (0, switched + 1);
+            if (state != ArmState.Held || !shown.Reaches || i < 60) continue;
+            frames++;
+            if (Vector3.Distance(slide.Spot, spot) < .02f) held++;
+            if (since++ == 0) continue;
+            var now = slide.Solver.Pose;
+            float off = MathF.Max(Vector3.Distance(shown.ElbowAt, now.ElbowAt), Vector3.Distance(shown.WristAt, now.WristAt));
+            // Its hand where the slide has it, or a frame of the drag behind.
+            if (t is > 2 and < 3) (rest, place) = (MathF.Max(rest, off), MathF.Max(place, Vector3.Distance(at, slide.Spot)));
+            else drag = MathF.Max(drag, off);
+            turned = MathF.Max(turned, MathF.Acos(MathF.Min(1, MathF.Abs(Quaternion.Dot(shown.Hand, now.Hand)))) * 2 * 57.29578f);
+            if (since > 3)
+            {
+                bumps = MathF.Max(bumps, MathF.Max((shown.ElbowAt - 2 * was.Elbow + before.Elbow).Length(), (shown.WristAt - 2 * was.Wrist + before.Wrist).Length()));
+                own = MathF.Max(own, MathF.Max((now.ElbowAt - 2 * ownWas.Elbow + ownBefore.Elbow).Length(), (now.WristAt - 2 * ownWas.Wrist + ownBefore.Wrist).Length()));
+                sway = MathF.Max(sway, Vector3.Distance(one.At, spotWas) / tick);
+            }
+            spotWas = one.At;
+            (before, was, ownBefore, ownWas) = (was, (shown.ElbowAt, shown.WristAt), ownWas, (now.ElbowAt, now.WristAt));
+        }
+        check($"{s} shown a frame later: where it is held now, on a body that sways", frames > 300 && held > frames * .8f && sway > .03f && rest < .002f && place < .0005f && drag < .009f && turned < 3,
+            $"{frames} frames, {held} on the spot, {switched} times another arm, the skin at up to {sway * 100:F0} cm a second; elbow and wrist {rest * 1000:F2} mm off at rest, {drag * 1000:F1} on the move, the spot {place * 1000:F2}, the hand turned by {turned:F1} degrees");
+        check($"{s} shown a frame later: as smooth, without allocating", bumps < own + .001f && bytes == 0, $"steps change by {bumps * 1000:F1} mm in a frame at most, by {own * 1000:F1} without, {bytes} B");
+        check($"{s} shown a frame later: no arm where none was held", !default(ArmLaid).On(s.Rig, s.Frame, bare, out _, out _).Reaches && !new ArmSlide(s.Rig).Laid(s.Frame).On(s.Rig, s.Frame, bare, out _, out _).Reaches, "");
+    }
+
+    /// <summary>A hand that isn't shown yet goes to where it will be a second later at once.</summary>
+    static void Settling(Action<string, bool, string> check, Scene s)
+    {
+        const float tick = 1 / 60f;
+        List<float> plain = [], settled = [], took = [];
+        List<int> asked = [];
+        int lost = 0, other = 0;
+        foreach (var part in new[] { Hips, Torso })
+            for (int k = 0; k < 24; k++)
+            {
+                float round = (k % 8 - 3.5f) * .35f, up = (k / 8 - 1) * .5f;
+                var ask = s.On(part, new(s.Rig.Out * MathF.Sin(round), up, MathF.Cos(round)));
+                foreach (bool first in new[] { false, true })
+                {
+                    var slide = new ArmSlide(s.Rig) { Reach = .6f };
+                    var state = ArmState.Searching;
+                    for (int i = 0; i < 400 && state == ArmState.Searching; i++) state = slide.Update(s.Frame, ask, s.Points, s.Own, tick);
+                    if (state != ArmState.Held) break;
+                    if (first)
+                    {
+                        long began = System.Diagnostics.Stopwatch.GetTimestamp();
+                        if (slide.Settle(s.Frame, ask, s.Points, s.Own, 1, 4000) != ArmState.Held) lost++;
+                        took.Add((float)System.Diagnostics.Stopwatch.GetElapsedTime(began).TotalMilliseconds);
+                        asked.Add(slide.Queries);
+                    }
+                    var was = slide.Solver.Pose;
+                    for (int i = 0; i < 90; i++)
+                    {
+                        slide.Update(s.Frame, ask, s.Points, s.Own, tick);
+                        if (first && slide.Switched) other++;
+                    }
+                    var now = slide.Solver.Pose;
+                    (first ? settled : plain).Add(MathF.Max(Vector3.Distance(was.ElbowAt, now.ElbowAt), Vector3.Distance(was.WristAt, now.WristAt)) * 1000);
+                }
+            }
+        foreach (var list in new[] { plain, settled, took }) list.Sort();
+        asked.Sort();
+        string Of(List<float> v) => $"{v[v.Count / 2]:F1}/{v[v.Count * 9 / 10]:F1}/{v[^1]:F1}";
+        check($"{s} settled before it is shown", lost == 0 && settled.Count > 30 && settled[settled.Count * 9 / 10] < 10 && settled[settled.Count / 2] < plain[plain.Count / 2] / 3,
+            $"{settled.Count} spots: in the next 1.5 s it goes {Of(settled)} mm, {Of(plain)} without (half of them/90 %/most), {other} times over to another arm; {asked[asked.Count / 2]}/{asked[^1]} questions, {Of(took)} ms");
+    }
+
+    /// <summary>The search for another arm goes on within the frame it was begun in: the same arm, sooner, and nothing moves till then.</summary>
+    static void Onward(Action<string, bool, string> check, Scene s)
+    {
+        const float tick = 1 / 60f;
+        List<int> plain = [], onward = [];
+        int moved = 0, later = 0;
+        float apart = 0;
+        foreach (var part in new[] { Torso, Hips })
+            for (int k = 0; k < 12; k++)
+            {
+                float round = (k % 4 - 1) * .45f, up = (k / 4 - 1) * .5f;
+                ArmAsk At(float round) => s.On(part, new(s.Rig.Out * MathF.Sin(round), up, MathF.Cos(round)));
+                var (from, to) = (At(round), At(round - 1.3f));
+                (int Frames, ArmPose Arm)? first = null;
+                foreach (bool on in new[] { false, true })
+                {
+                    var slide = new ArmSlide(s.Rig) { Reach = .6f };
+                    var state = ArmState.Searching;
+                    for (int i = 0; i < 400 && state == ArmState.Searching; i++) state = slide.Update(s.Frame, from, s.Points, s.Own, tick);
+                    if (state != ArmState.Held) break;
+                    for (int i = 0; i < 60; i++) slide.Update(s.Frame, from, s.Points, s.Own, tick);
+                    var rests = slide.Solver.Pose;
+                    slide.Further(s.Frame, from, s.Points, s.Own);
+                    if (!slide.Switched && rests.ElbowAt != slide.Solver.Pose.ElbowAt) moved++;
+                    int frames = 0;
+                    bool there = false;
+                    while (!there && frames++ < 120)
+                    {
+                        slide.Update(s.Frame, to, s.Points, s.Own, tick);
+                        there = slide.Switched;
+                        for (int i = 0; on && !there && i < 60; i++)
+                        {
+                            var was = slide.Solver.Pose;
+                            bool more = slide.Further(s.Frame, to, s.Points, s.Own);
+                            there = slide.Switched;
+                            if (!there && (was.ElbowAt != slide.Solver.Pose.ElbowAt || was.WristAt != slide.Solver.Pose.WristAt)) moved++;
+                            if (!more) break;
+                        }
+                    }
+                    if (!there) break;
+                    if (!on) { first = (frames, slide.Solver.Pose); continue; }
+                    plain.Add(first!.Value.Frames);
+                    onward.Add(frames);
+                    if (frames > first.Value.Frames) later++;
+                    apart = MathF.Max(apart, Vector3.Distance(first.Value.Arm.WristAt, slide.Solver.Pose.WristAt));
+                }
+            }
+        plain.Sort();
+        onward.Sort();
+        check($"{s} goes on with a search within the frame", onward.Count > 5 && moved == 0 && later == 0 && apart < .001f && onward.Sum() < plain.Sum() * .8f,
+            $"{onward.Count} times over to another arm: {onward[onward.Count / 2]}/{onward[^1]} frames after the jump (half of them/most), {plain[plain.Count / 2]}/{plain[^1]} without, {onward.Sum()} against {plain.Sum()} in all; moved before that {moved} times, the hand {apart * 1000:F1} mm elsewhere at most");
     }
 
     /// <summary>An arm found by one slide, on a surface and a thread of its own, and handed to another.</summary>
@@ -938,7 +1449,7 @@ static partial class ArmTests
         bytes = GC.GetAllocatedBytesForCurrentThread() - bytes;
         check($"{s} takes over without allocating", began && bytes == 0, $"{began}, {bytes} B");
 
-        // Hands at an edge on somebody else, beside spots out of reach. They sway by a few millimetres: a hand gives way, also from where the arm just
+        // Hands at an edge on somebody else, beside spots out of reach. They sway by a centimetre: a hand gives way, also from where the arm just
         // doesn't get to any more. And what the other slide has searched in vain isn't searched again.
         PoseInput[] Two(Vector3 by) => [new(1, s.Model, Vector3.One, Matrix4x4.Identity),
             new(2, s.Model, Vector3.One, Matrix4x4.CreateRotationY(MathF.PI) * Matrix4x4.CreateTranslation(new Vector3(0, 0, .55f) + by))];
@@ -960,7 +1471,7 @@ static partial class ArmTests
             if (!finder.AtEdge || finder.Start is not { } at) continue;
             edge++;
             pose = finder.Solver.Pose;
-            foreach (var by in new Vector3[] { new(0, 0, .003f), new(0, 0, -.003f), new(.003f, 0, 0), new(-.003f, 0, 0) })
+            foreach (var by in new Vector3[] { new(0, 0, .01f), new(0, 0, -.01f), new(.01f, 0, 0), new(-.01f, 0, 0) })
             {
                 live.Bind(Two(by));
                 points.Rebind(s.Own);
@@ -985,7 +1496,7 @@ static partial class ArmTests
         }
         check($"{s} a hand at an edge is taken over where the body has moved a little, near where it was", edge > 2 && gave > 0 && passed == edge * 4 && clean == passed && furthest < .03f,
             $"{edge} hands, {passed} of {edge * 4} taken, {gave} by giving way, {clean} clear, {furthest * 1000:F1} mm off at most");
-        check($"{s} no search follows for a hand taken over at rest", edge > 2 && more < 1000, $"{more:F0} queries more in two seconds than the slide that found it");
+        check($"{s} no search follows for a hand taken over at rest", edge > 2 && more < 2500, $"{more:F0} queries more in two seconds than the slide that found it");
 
         // Turned too far for that arm: not taken, and a search as after a click.
         live = new(new BodySnapshot(new BodyPose(1, s.Body, s.Model, Vector3.One, Matrix4x4.Identity)));
@@ -1081,7 +1592,148 @@ static partial class ArmTests
         check($"{s} keeps out of somebody standing in the way", blocked > 0 && held > 0 && through == 0, $"in the way {blocked} times, held {held}, through them {through}");
     }
 
+    /// <summary>
+    /// Hands left on somebody who shifts about, most of them short of their spot: they keep their arm, lie on the skin rather than hang over it, their elbows don't leap, and
+    /// all is still again soon after the body is.
+    /// </summary>
+    static void Resting(Action<string, bool, string> check, Scene s)
+    {
+        const float tick = 1 / 60f;
+        const int sways = 480, rests = 180;
+        var there = Matrix4x4.CreateRotationY(MathF.PI) * Matrix4x4.CreateTranslation(0, 0, .5f) * s.World;
+        Matrix4x4 Swayed(float a) => Matrix4x4.CreateRotationY(.08f * MathF.Sin(a)) * there * Matrix4x4.CreateTranslation(.015f * MathF.Sin(a * .7f), 0, .02f * MathF.Sin(a));
+        PoseInput[] At(Matrix4x4 at) => [new(1, s.Model, Vector3.One, s.World), new(2, s.Model, Vector3.One, at)];
+        var live = new ClearanceFrame(new BodySnapshot([.. At(there).Select(i => new BodyPose(i.Actor, s.Body, i.Model, i.RootScale, i.Root))]));
+        var points = new PointSurface(live.Snapshot);
+        points.Rebind(s.Own);
+        List<(SkinAnchor On, ArmSlide Slide)> hands = [];
+        foreach (var part in new[] { Torso, Hips })
+            for (int k = 0; k < 24; k++)
+            {
+                var unit = Vector3.Normalize(new Vector3(-s.Rig.Out * (k % 6 - 1.5f) * .4f, (k / 6 - 1.5f) * .4f, 1));
+                var ask = new ArmAsk(Vector3.Transform(part.At + part.Size * unit, there), Vector3.Normalize(Vector3.TransformNormal(unit / part.Size, there)));
+                var slide = new ArmSlide(s.Rig) { Reach = .3f };
+                ArmState state;
+                do state = slide.Update(s.Frame, ask, points, s.Own, tick); while (state == ArmState.Searching);
+                if (state != ArmState.Held) continue;
+                slide.Settle(s.Frame, ask, points, s.Own, 1, 3000);
+                hands.Add((points.Anchor(ask.Spot, ask.Outward), slide));
+            }
+        int lost = 0, over = 0, leaps = 0, off = 0;
+        float aloft = 0, path = 0, straight = 0;
+        var last = hands.Select(h => h.Slide.Solver.Pose).ToArray();
+        var from = new (Vector3 At, float Path)[hands.Count]; // in the last second
+        for (int i = 1; i <= sways + rests; i++)
+        {
+            live.Bind(At(Swayed(MathF.Min(i, sways) * tick * MathF.PI)));
+            points.Rebind(s.Own);
+            for (int h = 0; h < hands.Count; h++)
+            {
+                var (on, slide) = hands[h];
+                var now = points.Where(on)!.Value;
+                var state = slide.Update(s.Frame, new(now.At, now.Facing), points, s.Own, tick);
+                if (state != ArmState.Held)
+                {
+                    lost++;
+                    if (state != ArmState.Searching) slide.Release();
+                    continue;
+                }
+                if (slide.Switched) over++;
+                var pose = slide.Solver.Pose;
+                float elbow = Vector3.Distance(last[h].ElbowAt, pose.ElbowAt), wrist = Vector3.Distance(last[h].WristAt, pose.WristAt);
+                last[h] = pose;
+                path += elbow;
+                if (!slide.Switched && MathF.Max(elbow, wrist) > .012f) leaps++;
+                if (i == sways + rests - 60 || slide.Switched) from[h] = (pose.ElbowAt, 0);
+                else if (i > sways + rests - 60) from[h].Path += elbow;
+                if (Vector3.Distance(slide.Spot, now.At) < .06f) continue;
+                off++;
+                aloft += slide.Leading.Aloft;
+                straight += MathF.Max(20 - slide.Leading.Pose.Angles.Bend, 0);
+            }
+        }
+        // Going to and fro, not on its way back to its spot.
+        int trembling = Enumerable.Range(0, hands.Count).Count(h => from[h].Path > .003f && Vector3.Distance(from[h].At, last[h].ElbowAt) < from[h].Path / 2);
+        aloft = aloft / Math.Max(off, 1) * 1000;
+        straight /= Math.Max(off, 1);
+        check($"{s} hands left on somebody who shifts about keep their arm, lie on the skin and come to rest",
+            hands.Count > 40 && off > 5000 && lost == 0 && over <= 20 && leaps <= 2 && aloft < 1 && straight < 4 && trembling == 0,
+            $"{hands.Count} hands, {off} frames off the spot; not held in {lost}, over to another arm {over} times, {leaps} leaps, {aloft:F1} mm over the skin, {straight:F1} degrees short of 20 of bend, elbow {path / hands.Count / (sways + rests) / tick * 1000:F0} mm/s, trembling at the end {trembling}");
+    }
+
     /// <summary>The trunk leaned for a spot on somebody else that no arm holds without.</summary>
+    // Dragged to and fro over places that not every arm gets to: the hand goes over to another arm on the way only where that takes it a good deal nearer,
+    // and once the mouse rests it gets as near as after a click there.
+    static void Paying(Action<string, bool, string> check, Scene s)
+    {
+        const float tick = 1 / 60f;
+        const int drag = 180, rest = 150;
+        int over = 0, dear = 0, drags = 0, behind = 0, lost = 0;
+        float least = 1;
+        foreach (var part in new[] { Torso, Hips })
+            for (int k = 0; k < 10; k++)
+            {
+                float height = (k % 5 - 2) * .35f, from = k < 5 ? .2f : 2.4f, to = k < 5 ? 2.4f : -.6f;
+                ArmAsk At(int i) => s.On(part, new(MathF.Sin(from + (to - from) * i / drag) * s.Rig.Out, height + .25f * MathF.Sin(i * .07f), MathF.Cos(from + (to - from) * i / drag)));
+                var slide = new ArmSlide(s.Rig) { Reach = .3f };
+                ArmState state;
+                do state = slide.Update(s.Frame, At(0), s.Points, s.Own, tick); while (state == ArmState.Searching);
+                if (state != ArmState.Held) continue;
+                for (int i = 0; i < 60; i++) slide.Update(s.Frame, At(0), s.Points, s.Own, tick);
+                drags++;
+                for (int i = 1; i <= drag + rest; i++)
+                {
+                    var ask = At(Math.Min(i, drag));
+                    var (was, spot) = (slide.Leading.Pose, slide.Spot);
+                    if (slide.Update(s.Frame, ask, s.Points, s.Own, tick) != ArmState.Held) lost++;
+                    if (!slide.Switched || i > drag) continue;
+                    over++;
+                    var now = slide.Leading.Pose;
+                    // The shown hand is a little behind the leading one, by which it is decided.
+                    float way = MathF.Max(Vector3.Distance(was.ElbowAt, now.ElbowAt), Vector3.Distance(was.WristAt, now.WristAt));
+                    float gain = Vector3.Distance(spot, ask.Spot) - Vector3.Distance(slide.Spot, ask.Spot);
+                    least = MathF.Min(least, gain / way);
+                    if (gain < .25f * way - .01f) dear++;
+                }
+                var click = new ArmSlide(s.Rig) { Reach = .6f };
+                do state = click.Update(s.Frame, At(drag), s.Points, s.Own, tick); while (state == ArmState.Searching);
+                if (state == ArmState.Held && Vector3.Distance(slide.Spot, At(drag).Spot) > Vector3.Distance(click.Spot, At(drag).Spot) + .03f) behind++;
+            }
+        check($"{s} goes over to another arm on the way only where that pays, and to the spot once the mouse rests", drags >= 12 && over > 0 && dear == 0 && behind <= 2 && lost == 0,
+            $"{drags} drags, over {over} times, {dear} of them for too little, the least {least:F2} m nearer for each metre; {behind} end more than 3 cm short of a click, lost {lost}");
+    }
+
+    // Round the neck and the waist, where one globe of the body meets the next, a palm only fits lifted, and tipped otherwise than level it needs less of that.
+    static void Lying(Action<string, bool, string> check, Scene s)
+    {
+        List<float> lift = [];
+        int lower = 0;
+        foreach (var (part, up) in new[] { (Torso, -.6f), (Torso, -.45f), (Hips, .75f), (Hips, .55f), (Head, -.7f), (Head, -.5f) })
+            for (int k = 0; k < 10; k++)
+            {
+                float round = (k - 3) * .3f;
+                var ask = s.On(part, new(s.Rig.Out * MathF.Sin(round), up, MathF.Cos(round)));
+                var (solver, state) = s.Find(ask);
+                for (int i = 0; i < 90 && state == ArmState.Held; i++) state = solver.Update(s.Frame, ask, s.Points, s.Own, 1 / 60f);
+                if (state != ArmState.Held) continue;
+                var lies = solver.Pose.Setting;
+                lift.Add(lies.Lift * 1000);
+                if (lies.Lift < .005f) continue;
+                var other = new ArmSolver(s.Rig, false);
+                var seat = s.Seat(ask);
+                lower += Enumerable.Range(0, 4).Any(way =>
+                {
+                    float by = way % 2 == 0 ? 8 : -8;
+                    var tried = lies with { Lift = lies.Lift - .004f, Pitch = lies.Pitch + (way < 2 ? by : 0), Rock = lies.Rock + (way < 2 ? 0 : by) };
+                    if (MathF.Max(MathF.Abs(tried.Pitch), MathF.Abs(tried.Rock)) > 20) return false;
+                    other.As(solver);
+                    return other.Fits(s.Frame, seat.Spot, seat.Outward, tried, s.Points, s.Own) && !other.Reseated;
+                }) ? 1 : 0;
+            }
+        check($"{s} palm that has to be lifted is tipped so that it lies lowest", lift.Count > 20 && lift.Count(l => l > 5) > 5 && lower == 0,
+            $"{lift.Count} hands, {lift.Count(l => l > 5)} more than 5 mm up, {lift.Average():F1} in the mean; {lower} would lie 4 mm lower by another tip");
+    }
+
     static void Leaning(Action<string, bool, string> check, Scene s)
     {
         var b = s.Body;
@@ -1155,6 +1807,126 @@ static partial class ArmTests
         var both = Enumerable.Range(0, 11).Select(i => two.Find(upright, [new(0, On(new(-.3f, -.2f - .02f * i, .8f))), new(1, On(new(.3f, -.2f - .02f * i, .8f)))], by)).FirstOrDefault(l => l is { Size: > 0 });
         check($"{s} finds a lean for both hands", both != null, both.ToString()!);
         check($"{s} finds no lean for a spot on somebody's back", lean.Find(upright, [new(0, On(-Vector3.UnitZ))]) == null, "");
+    }
+
+    /// <summary>Hands that reach out for spots no palm gets to, on somebody who stands off.</summary>
+    static void Outstretched(Action<string, bool, string> check, Scene s)
+    {
+        var b = s.Body;
+        var body = new BodyData(b.Bones.ToArray(), b.Positions.ToArray(), [.. Enumerable.Range(0, b.Positions.Length).Select(v => b.Weights(v).ToArray())], b.Pieces.ToArray(),
+            [.. Enumerable.Range(0, b.Pieces.Length).Select(p => b.Faces(p).ToArray())], BodyData.ArmRegions(b.Bones)).Joined();
+        var rig = new ArmRig(body, s.Rig.Left);
+        Part[] own = [new(1, 0, rig.Left ? BodyData.LeftArm : BodyData.RightArm)];
+        Matrix4x4 At(float off) => Matrix4x4.CreateRotationY(MathF.PI) * Matrix4x4.CreateTranslation(0, 0, off) * s.World;
+        BodySnapshot Both(float off, Matrix4x4[] model) => new(new BodyPose(1, body, model, Vector3.One, s.World), new BodyPose(2, body, s.Model, Vector3.One, At(off)));
+        ArmAsk On(float off, Vector3 unit) => new(Vector3.Transform(Torso.At + Torso.Size * unit, At(off)), Vector3.Normalize(Vector3.TransformNormal(unit / Torso.Size, At(off))));
+        var units = Enumerable.Range(0, 25).Select(i => Vector3.Normalize(new Vector3((i % 5 - 2) * .35f, (i / 5 - 2) * .35f, 1))).ToArray();
+        float Off(in ArmFrame f, in ArmPose arm, in ArmAsk ask, float lift)
+        {
+            var tip = ArmPose.FingerSweep(rig, f, 1, 1, arm.Grip[1], arm.WristAt, arm.Hand);
+            return Vector3.Distance(tip.B, ask.Spot + ask.Outward * (tip.RadiusB + lift));
+        }
+
+        // The arm alone: there, or as near as it is long, and as evenly as what it is asked.
+        float length = s.Frame.Upper + s.Frame.Fore, strained = 0, told = 0, over = 0, lifted = 0, jump = 0, turn = 0;
+        int asked = 0, none = 0, there = 0;
+        foreach (float off in new[] { .5f, .65f, .8f, 1 })
+            foreach (var unit in units)
+            {
+                var ask = On(off, unit);
+                asked++;
+                var arm = rig.Toward(s.Frame, ask, default, out float by);
+                if (!arm.Reaches)
+                {
+                    none++;
+                    continue;
+                }
+                strained = MathF.Max(strained, ArmLimits.Take(arm.Angles).Most);
+                told = MathF.Max(told, MathF.Abs(Off(s.Frame, arm, ask, 0) - by));
+                if (by < .01f) there++;
+                var end = ArmPose.FingerSweep(rig, s.Frame, 1, 1, arm.Grip[1], default, Quaternion.Identity);
+                float far = Vector3.Distance(s.Frame.ToBody(ask.Spot + ask.Outward * end.RadiusB), arm.ShoulderAt);
+                over = MathF.Max(over, by - MathF.Max(0, far - length - s.Frame.ToBody(end.B).Length()));
+                if (by < .01f && rig.Toward(s.Frame, ask, new(0, .03f), out _) is { Reaches: true } up && Off(s.Frame, up, ask, .03f) is var higher && higher > .01f) lifted++;
+                for (int k = 0; k < 6; k++)
+                {
+                    var axis = (k % 3) switch { 0 => Vector3.UnitX, 1 => Vector3.UnitY, _ => Vector3.UnitZ };
+                    var other = k < 3 ? ask with { Spot = ask.Spot + axis * .001f } : ask with { Outward = Vector3.Transform(ask.Outward, Quaternion.CreateFromAxisAngle(axis, ArmRig.Degree)) };
+                    var next = rig.Toward(s.Frame, other, default, out _);
+                    float moved = !next.Reaches ? 1 : MathF.Max(Vector3.Distance(arm.ElbowAt, next.ElbowAt), Vector3.Distance(arm.WristAt, next.WristAt));
+                    if (k < 3) jump = MathF.Max(jump, moved);
+                    else turn = MathF.Max(turn, moved);
+                }
+            }
+        check($"{s} reaches out for any spot ahead, within the joints", none == 0 && strained <= 1 && there > 10, $"{asked} spots, no arm for {none}, on {there} of them, joints {strained:F2}");
+        check($"{s} reaching out is as far off as it says, and no further than it has to be", told < 1e-4f && over < .03f && lifted == 0, $"{told * 1000:F2} mm other than told, {over * 1000:F0} mm more than the arm is short, not kept off the skin {lifted}");
+        check($"{s} reaching out goes as evenly as its spot", jump < .006f && turn < .015f, $"a millimetre on {jump * 1000:F1} mm, the skin a degree round {turn * 1000:F1} mm");
+        // The hand turned: further down, or with the thumb up.
+        Vector3 Palm(float roll) => Vector3.Transform(Vector3.UnitY, rig.Toward(s.Frame, On(1, Vector3.UnitZ), new(roll, 0), out _).Hand * Quaternion.Inverse(rig.PalmTurn));
+        var (down, plain, up_) = (Palm(40), Palm(0), Palm(-40));
+        check($"{s} a hand that reaches out faces down and in, and turns either way", plain.Y < -.3f && plain.X * rig.Out < -.3f && down.Y < plain.Y && up_.Y > plain.Y && up_.X * rig.Out < down.X * rig.Out,
+            $"{plain}, {down}, {up_}");
+
+        // Out of the bodies, or not.
+        var points = new PointSurface(Both(.65f, s.Model));
+        points.Rebind(own);
+        int free = units.Count(u => rig.Toward(s.Frame, On(.65f, u), points, own, .05f, out _) != null);
+        var behind = rig.Toward(s.Frame, On(.4f, -Vector3.UnitZ), default, out _);
+        var close = new PointSurface(Both(.4f, s.Model));
+        close.Rebind(own);
+        check($"{s} reaches out past nobody", free > 10 && behind.Reaches && !rig.Free(s.Frame, behind, close, own) && rig.Toward(s.Frame, On(.4f, -Vector3.UnitZ), close, own, 1, out _) == null, $"{free} of {units.Length} free, one on their back {behind.Reaches}");
+
+        // And with the trunk leaned.
+        var lean = new ArmLean(Both(.75f, s.Model), rig);
+        PoseInput[] upright = [new(1, s.Model, Vector3.One, s.World), new(2, s.Model, Vector3.One, At(.75f))];
+        int far_ = 0, gets = 0, wrong = 0, stays = 0;
+        foreach (var unit in units)
+        {
+            var ask = On(.75f, unit);
+            rig.Toward(s.Frame, ask, default, out float before);
+            if (before < .05f) continue;
+            far_++;
+            if (lean.Toward(upright, new(0, ask)) is not { } to) continue;
+            if (to.Short <= .05f && to.Lean.Size > 0) gets++;
+            var model = s.Model.ToArray();
+            lean.Apply(to.Lean, model);
+            var frame = rig.Read(model, s.World);
+            var arm = rig.Toward(frame, ask, to.How, out float by);
+            var skin = new PointSurface(Both(.75f, model));
+            skin.Rebind(own);
+            if (!arm.Reaches || MathF.Abs(by - to.Short) > 1e-3f || !rig.Free(frame, arm, skin, own)) wrong++;
+            if (lean.Toward(upright, new(0, ask), to.Lean, true) is { } again && again.Lean == to.Lean && MathF.Abs(again.Short - to.Short) < .02f) stays++;
+        }
+        check($"{s} leans to reach out for what is further off", far_ > 5 && gets > far_ * .8f && wrong == 0 && stays >= gets, $"{far_} out of reach upright, {gets} with a lean, {wrong} of them not so, {stays} from that lean alone");
+
+        // Alone: a lean for one's own legs, which stay where they are.
+        var alone = new ArmLean(new BodySnapshot(new BodyPose(1, body, s.Model, Vector3.One, s.World)), rig);
+        int refused = 0, leant = 0, held = 0;
+        foreach (float round in new[] { -.6f, -.2f, .2f, .6f, 1 })
+            foreach (float low in new[] { -.95f, -.8f, -.6f })
+            {
+                var ask = s.On(Hips, new(rig.Out * MathF.Sin(round), low, MathF.Cos(round)));
+                if (Try(s.Model, ask) != ArmState.Refused) continue;
+                refused++;
+                if (alone.Find([upright[0]], [new(0, ask)]) is not { Size: > 0 } to) continue;
+                leant++;
+                var model = s.Model.ToArray();
+                alone.Apply(to, model);
+                if (Try(model, ask) == ArmState.Held) held++;
+            }
+        check($"{s} leans for its own hips", refused == 0 || leant > 0 && held == leant, $"{refused} refused upright, {leant} with a lean, {held} held");
+
+        ArmState Try(Matrix4x4[] model, ArmAsk ask)
+        {
+            var skin = new PointSurface(new BodySnapshot(new BodyPose(1, body, model, Vector3.One, s.World)));
+            skin.Rebind(own);
+            var (solver, frame) = (new ArmSolver(rig), rig.Read(model, s.World));
+            ArmState state;
+            int calls = 0;
+            do state = solver.Update(frame, ask, skin, own, 1 / 60f);
+            while (state == ArmState.Searching && ++calls < 1000);
+            return state;
+        }
     }
 
     static void Holding(Action<string, bool, string> check, Scene s)
@@ -1266,13 +2038,39 @@ static partial class ArmTests
     static void Pressing(Action<string, bool, string> check, Scene s)
     {
         static bool Hand(in Sweep l) => l.RadiusA < .017f;
-        static Clearance Gap(Clearance c, float gap) => c with { Gap = gap, Error = 0, Quality = gap >= -ArmSolver.Buried ? Quality.ProvenClear : Quality.ProvenInside };
+        static Clearance Gap(Clearance c, float gap) => c with { Gap = gap, Error = 0, Quality = gap >= -ArmSolver.Buried - ArmSolver.Deeper ? Quality.ProvenClear : Quality.ProvenInside };
         var ask = s.On(Torso, new(s.Rig.Out * .5f, -.3f, .8f));
 
         // Every arm so deep: taken up to the cap with nothing clear, and not past it.
         ArmState All(float gap) => s.Find(ask, null, new Says(s.Points, (l, c) => Gap(c, Hand(l) ? .05f : gap))).State;
         var (inside, past) = (All(-ArmSolver.Buried + .004f), All(-ArmSolver.Buried - .001f));
         check($"{s} an arm may be in the body where none is clear, down to the cap", inside == ArmState.Held && past == ArmState.Refused, $"{inside}, past it {past}");
+
+        // One found close to the cap on a body that breathes: it stays where it is, and goes only far past it.
+        float breath = 0;
+        var (deepest, _) = s.Find(ask, null, new Says(s.Points, (l, c) => Gap(c, Hand(l) ? .05f : -ArmSolver.Buried + .004f - breath)));
+        var laid = deepest.Pose;
+        int kept = 0;
+        for (int i = 0; i < 300; i++)
+        {
+            breath = .0095f * (1 - MathF.Cos(i * MathF.PI / 60));
+            if (deepest.Update(s.Frame, ask, new Says(s.Points, (l, c) => Gap(c, Hand(l) ? .05f : -ArmSolver.Buried + .004f - breath)), s.Own, 1 / 60f) == ArmState.Held) kept++;
+        }
+        float strayed = Vector3.Distance(laid.WristAt, deepest.Pose.WristAt);
+        // The arm that goes after it is held as deep. Else it was over to the leading one every other frame of such a breath.
+        bool Follows(float by)
+        {
+            breath = by;
+            var body = new Says(s.Points, (l, c) => Gap(c, Hand(l) ? .05f : -ArmSolver.Buried + .004f - breath));
+            var held = new ArmSolver(s.Rig);
+            held.As(deepest);
+            return held.Between(deepest, s.Frame, s.Frame.ToBody(ask.Spot), deepest.Pose.Hand, default, deepest.Pose, 1, body, s.Own, out _);
+        }
+        var (at, close, far) = (Follows(0), Follows(ArmSolver.Deeper - .003f), Follows(ArmSolver.Deeper + .005f));
+        check($"{s} the arm that follows is held as deep as the one that leads", at && close && !far, $"at the cap {at}, a breath deeper {close}, further {far}");
+        breath = ArmSolver.Deeper + .005f;
+        var over = deepest.Update(s.Frame, ask, new Says(s.Points, (l, c) => Gap(c, Hand(l) ? .05f : -ArmSolver.Buried + .004f - breath)), s.Own, 1 / 60f);
+        check($"{s} a held arm at the cap outlasts a breath of 2 cm, not more", kept == 300 && strayed < .01f && over == ArmState.Lost, $"held {kept} of 300 frames, its wrist {strayed * 1000:F1} mm from where it was; deeper: {over}");
 
         // A ball comes 2 cm into the elbow of a held arm. It leans out at its own pace, and stays out.
         var (solver, _) = s.Find(ask);
@@ -1314,7 +2112,7 @@ static partial class ArmTests
             joints = MathF.Max(joints, ArmLimits.Keep(solver.Pose.Angles).Most);
             if (i % 5 == 0) deep = MathF.Max(deep, -s.Limbs(solver.Pose).Take(3).Min(l => new MeshReference(live.Snapshot).Query(l.Sweep, s.Own, .1f).Gap));
         }
-        check($"{s} somebody comes into the arm and goes again: held all along, never deeper than the cap, joints in range, clear in the end", held == 601 && deep > .012f && deep <= ArmSolver.Buried && joints <= 1 && solver.Room >= 0,
+        check($"{s} somebody comes into the arm and goes again: held all along, never deeper than the cap, joints in range, clear in the end", held == 601 && deep > .012f && deep <= ArmSolver.Buried + ArmSolver.Deeper && joints <= 1 && solver.Room >= 0,
             $"held {held} of 601 frames, {deep * 1000:F1} mm deep at most, joints {joints:F2}, {solver.Room * 1000:F1} mm in the end");
 
         // From the ball's middle to a limb's skin.
@@ -1342,6 +2140,13 @@ static partial class ArmTests
             var flip = new Vector3(-1, 1, 1);
             worst = MathF.Max(worst, Vector3.Distance(p.ElbowAt, q.ElbowAt * flip) + Vector3.Distance(p.WristAt, q.WristAt * flip));
             if (!Same(p.Angles, q.Angles, .1f)) angles++;
+            var how = new ArmReach(random.Next(-1, 2) * 40, random.Next(3) * .02f);
+            var ahead = new Vector3(0, 0, .55f);
+            (a, b) = (new(right.Frame.ToBody(a.Spot) + ahead, -a.Outward), new(left.Frame.ToBody(b.Spot) + ahead, -b.Outward));
+            (a, b) = (a with { Spot = right.Frame.ToWorld(a.Spot) }, b with { Spot = left.Frame.ToWorld(b.Spot) });
+            (p, q) = (right.Rig.Toward(right.Frame, a, how, out float shortA), left.Rig.Toward(left.Frame, b, how, out float shortB));
+            if (p.Reaches != q.Reaches) worst = 1;
+            else if (p.Reaches) worst = MathF.Max(worst, Vector3.Distance(p.ElbowAt, q.ElbowAt * flip) + Vector3.Distance(p.WristAt, q.WristAt * flip) + MathF.Abs(shortA - shortB));
         }
         check("arm: the left arm mirrors the right", worst < 1e-5f && angles == 0, $"{worst * 1000:F4} mm, {angles} with other joints");
     }

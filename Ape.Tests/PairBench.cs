@@ -36,7 +36,8 @@ static class PairBench
     /// <summary>Both sway and breathe, for as long as is asked: the recording there and back again.</summary>
     static PoseInput[] At(Fixture f, FixtureBody holder, BodyData data, string where, bool left, int t) => At(f, holder, data, Stand(where, left), t);
 
-    internal static PoseInput[] At(Fixture f, FixtureBody holder, BodyData data, Matrix4x4 stand, int t)
+    /// <param name="sway">How much they shift about, of what is said below. 0: they only breathe.</param>
+    internal static PoseInput[] At(Fixture f, FixtureBody holder, BodyData data, Matrix4x4 stand, int t, float sway = 1)
     {
         const int begin = 1;
         var origin = f.Record(begin, holder.Gen)!.Root("in").T;
@@ -44,7 +45,7 @@ static class PairBench
         int Fold(int n) => (n %= 2 * last) <= last ? n : 2 * last - n;
         // Their own breath, not mine, and they shift about: 3 cm to and fro, 1 cm aside, 5 degrees.
         float a = t * Tick * MathF.Tau * .3f;
-        var shift = Matrix4x4.CreateRotationY(.09f * MathF.Sin(a * .7f)) * stand * Matrix4x4.CreateTranslation(.01f * MathF.Sin(a * 1.3f), 0, .03f * MathF.Sin(a));
+        var shift = Matrix4x4.CreateRotationY(sway * .09f * MathF.Sin(a * .7f)) * stand * Matrix4x4.CreateTranslation(sway * .01f * MathF.Sin(a * 1.3f), 0, sway * .03f * MathF.Sin(a));
         return [Input(f, holder, data, 0, begin + Fold(t), origin), Input(f, holder, data, 1, begin + Fold(t + last / 2), origin, shift * Root(f.Record(begin, holder.Gen)!, origin))];
     }
 
