@@ -129,6 +129,17 @@ static class CrowdTests
         reader.Measure(whole);
         made = GC.GetAllocatedBytesForCurrentThread() - made;
         Check("crowd: a second one makes little garbage", made < 3 << 20, $"{made / 1048576.0:F1} MB");
+        var inputForSkin = OutfitInput.From(whole);
+        var buffers = new Scratch();
+        var answer = reader.PrepareMeasures(new(1, 1), inputForSkin);
+        answer.Read(Make.Measures, buffers);
+        var skin = reader.Open(inputForSkin);
+        answer = OutfitAnswer.Ready(new(1, 1), skin);
+        made = GC.GetAllocatedBytesForCurrentThread();
+        var shared = answer.Read(Make.Measures, buffers);
+        made = GC.GetAllocatedBytesForCurrentThread() - made;
+        Check("crowd: measuring an active skin uses the warm buffers", shared.Measures == skin.Measures && made < 3 << 20,
+            $"{made / 1048576.0:F1} MB");
         var broken = new BodyReader(_ => throw new InvalidOperationException("no game"));
         Check("crowd: a light reading survives lost files too", broken.Measure(whole) is { Whole: false, Problems.Length: > 0 } && reader.Measure(bare).Whole);
 

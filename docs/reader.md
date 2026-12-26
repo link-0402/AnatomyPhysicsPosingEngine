@@ -42,7 +42,7 @@ var body = outfit.Body;
 ```
 
 A hidden slot keeps its number and has no meshes. Two slots can use the same file with different masks.
-The low-poly body `b0003` stays available as a decoded model and has no bound meshes.
+The low-poly body `b0003` has bound meshes for point readers. The visible body, measures and hits leave it out.
 Each bound vertex has a rest position and normal in the wearer's race. Take `Count` entries of `mesh.Influences`
 from `FirstInfluence`. Bones the skeleton lacks leave their weight to the others, in file order. Each influence's
 `Slot` still indexes the original vertex's weights. A rigid mesh has no influences here and follows the root in
@@ -51,7 +51,8 @@ body bone. For measuring and posing, `Bone.Reference` keeps each partial's own r
 
 Keep the outfit while using its skin. Equal requests on the same reader share the binding and its revision as
 long as it is alive and its files haven't changed. Missing files are tried again on the next request.
-Body and measures share one projection made on first use.
+Keep `outfit.Body` while inspecting it. The outfit shares a live body and keeps the measures after the
+body goes. Another inspection projects the same bound meshes again and reuses the shape and parts.
 Keeping just the measures lets the binding go. For measures alone, `reader.Measure` uses temporary buffers throughout.
 
 ## In the game
@@ -187,7 +188,8 @@ It never copies models or asks for paths in this mode.
   `OutfitAnswer.Pending` while preparing. The next person can go first and this one can be asked again
   next frame. `OutfitAnswer.Failed(version, reason)` uses the ordinary retry delay.
 - For a skin in use, return `OutfitAnswer.Ready(version, outfit)`. The job keeps its own reference.
-  Measures, late hits and an inspector using `outfit.Body` share that binding and projection.
+  Measures, late hits and an inspector using `outfit.Body` share that binding. Without a live inspector
+  body the worker projects into its reusable buffers for the duration of the request.
 - For measures alone, make the answer once on a worker with `capture.Reader.PrepareMeasures(version, input)`.
   This copies the resolved slots and skeletons. Keep that answer for a later request. The reading thread uses
   an existing binding if one is alive, otherwise it binds in temporary buffers. After measuring, only the

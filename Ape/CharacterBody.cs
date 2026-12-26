@@ -39,8 +39,10 @@ public sealed class CharacterBody {
     /// <summary>How many there are. The arrays are longer in a body made of scratch, which never leaves the reader.</summary>
     internal int Vertices { get; }
 
-    internal CharacterBody(Bone[] bones, Dictionary<string, int> byName, BodyMesh[] meshes, int vertices, int corners, string[] problems, Scratch? scratch = null) {
+    internal CharacterBody(Bone[] bones, Dictionary<string, int> byName, BodyMesh[] meshes, int vertices, int corners, string[] problems,
+        Scratch? scratch = null, BodyMeasures? measured = null) {
         (Bones, this.byName, Meshes, Problems, Vertices) = (bones, byName, meshes, problems, vertices);
+        (shape, parts) = (measured?.Shape, measured?.Parts);
         Rest = Take<Vector3>(vertices);
         Normals = Take<Vector3>(vertices);
         SkinBones = Take<ushort>(vertices * Slots);
@@ -71,20 +73,26 @@ public sealed class CharacterBody {
     BodyShape? shape;
 
     /// <summary>Limbs, torso, neck, breasts and butt as the skin has them, or what is worn. Measured once, some tenths of a second at most.</summary>
-    public BodyShape Shape() {
-        lock (measuring) return shape ??= BodyShape.Measure(this, new());
+    public BodyShape Shape() => Shape(null);
+
+    BodyShape Shape(Scratch? scratch) {
+        lock (measuring) return shape ??= BodyShape.Measure(this, scratch ?? new());
     }
 
     readonly Lock measuringParts = new();
     BodyParts? parts;
 
     /// <summary>Openings, shaft, testicles, tail, ears, lips and tongue. Measured once, some tenths of a second at most.</summary>
-    public BodyParts Parts() {
-        lock (measuringParts) return parts ??= BodyParts.Measure(this, new());
+    public BodyParts Parts() => Parts(null);
+
+    BodyParts Parts(Scratch? scratch) {
+        lock (measuringParts) return parts ??= BodyParts.Measure(this, scratch ?? new());
     }
 
     /// <summary>Its shape and parts and what they need to be posed, without the body: for whoever keeps many people.</summary>
-    public BodyMeasures Measures() => new(this, Shape(), Parts());
+    public BodyMeasures Measures() => Measures(null);
+
+    internal BodyMeasures Measures(Scratch? scratch) => new(this, Shape(scratch), Parts(scratch));
 
     /// <summary>The bone's index, or -1.</summary>
     public int BoneNamed(string name) => byName.GetValueOrDefault(name, -1);

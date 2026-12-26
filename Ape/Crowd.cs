@@ -501,12 +501,13 @@ sealed class Measurer(Func<CharacterInput, BodyMeasures> measure, Action release
     }
 
     void Run() {
+        Scratch? buffers = null;
         while (Next() is { } job) {
             long start = System.Diagnostics.Stopwatch.GetTimestamp();
             var result = new Measured(job.What, job.Files, job.Stamp, 0, null, default, null, 0);
             try {
                 if (job.Prepared.State == OutfitState.Ready) {
-                    var made = job.Prepared.Read(job.What);
+                    var made = job.Prepared.Read(job.What, buffers ??= new());
                     result = result with { Measures = made.Measures, Hits = made };
                 }
                 else {

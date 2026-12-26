@@ -66,17 +66,20 @@ static class ReaderReference
         CheckHits("late hits", light.MeasureHits(input, true), true);
         CheckHits("hits with measures", new BodyReader(bytes).MeasureHits(input, false), false);
 
-        // Start with just hits this time. The later requests must use that projection.
+        // Hits first. The body can go between requests, the binding and measures stay.
         var outfit = reader.Open(OutfitInput.From(input));
         int files = reader.FilesRead;
-        var first = outfit.MeasureHits(true);
+        var ready = OutfitAnswer.Ready(new(1, 1), outfit);
+        var buffers = new Scratch();
+        var first = ready.Read(Make.Hits, buffers);
         CheckHits("outfit hits", first, true);
-        Compare("outfit measures", Measures(outfit.Measures), measured);
-        Compare("outfit body", Body(outfit.Body), read);
+        Compare("outfit measures", Measures(ready.Read(Make.Measures, buffers).Measures!), measured);
+        var inspected = outfit.Body;
+        Compare("outfit body", Body(inspected), read);
         var prepared = light.PrepareMeasures(new(1, 1), OutfitInput.From(input));
-        CheckHits("prepared measures and hits", prepared.Read(Make.Both), false);
-        if (reader.FilesRead != files || first.Bones != outfit.Body.Bones || outfit.Measures.Bones != first.Bones ||
-            outfit.Measures.Shape != outfit.Body.Shape() || outfit.Measures.Parts != outfit.Body.Parts())
+        CheckHits("prepared measures and hits", prepared.Read(Make.Both, buffers), false);
+        if (reader.FilesRead != files || first.Bones != inspected.Bones || outfit.Measures.Bones != first.Bones ||
+            outfit.Measures.Shape != inspected.Shape() || outfit.Measures.Parts != inspected.Parts())
             changes.Add("the outfit was read or measured again");
         check($"reader: {name} to the bit", changes.Count == 0, string.Join(" / ", changes));
     }

@@ -154,6 +154,15 @@ static class ReaderTests
         return (outfit.Measures, new(outfit), new(outfit.Slots.Span[0].Meshes.Span[0]));
     }
 
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+    static WeakReference Inspect(Outfit outfit)
+    {
+        var body = outfit.Body;
+        if (body != outfit.Body || body.Shape() != outfit.Measures.Shape || body.Parts() != outfit.Measures.Parts)
+            throw new InvalidOperationException("The inspector measured the same outfit again.");
+        return new(body);
+    }
+
     static void Binding(Action<string, bool, string> check, byte[] masked, byte[] old)
     {
         void Check(string name, bool ok) => check("outfit: " + name, ok, "");
@@ -188,8 +197,10 @@ static class ReaderTests
             first.Vertices.Span[2].FirstInfluence == blend.FirstInfluence + 7);
         Check("rigid has no weights but the body gives it the root", slots[0].Meshes.Span[1].Influences.IsEmpty &&
             outfit.Body.SkinWeights[outfit.Body.Meshes[1].FirstVertex * CharacterBody.Slots] == 255);
-        var late = outfit.MeasureHits(true);
-        var together = outfit.MeasureHits(false);
+        var ready = OutfitAnswer.Ready(new(1, 1), outfit);
+        var buffers = new Scratch();
+        var late = ready.Read(Make.Hits, buffers);
+        var together = ready.Read(Make.Both, buffers);
         Check("late hits and measures use the same body", late.Measures == null && late.Surface != null &&
             late.Bones == outfit.Body.Bones && together.Measures == outfit.Measures && outfit.Measures.Shape == outfit.Body.Shape() &&
             outfit.Measures.Parts == outfit.Body.Parts() && calls == 2);
@@ -239,7 +250,23 @@ static class ReaderTests
         Check("a missing first influence keeps the second, a missing last bone drops the triangle",
             bound.Influences.Span[2] == new BoundInfluence(1, 1, 1) && bound.Vertices.Span[3].Count == 0 &&
             worn.Body.Corners.SequenceEqual([0, 1, 2]) && worn.Body.Problems.Any(p => p.Contains("gone")));
+        var low = other.Open(rig with { Slots = [new(1, new("piece", "c0101b0003_top.mdl"))] });
+        Check("b0003 has reshaped points but contributes no triangles or missing bones to the body",
+            low.Slots.Span[0].Meshes.Span is [var points] && points.Vertices.Span[0] == bound.Vertices.Span[0] &&
+            points.Influences.Span.SequenceEqual(bound.Influences.Span) && low.Body.Meshes.Length == 0 &&
+            low.Body.Problems.Length == 0);
+        var both = other.Open(rig with { Slots = [low.Input.Slots[0], new(2, new("piece", "c0101e0001_top.mdl"))] });
+        Check("a visible slot sharing the low-poly file keeps its triangles and diagnostics",
+            both.Slots.Span[0].Meshes.Span[0] == both.Slots.Span[1].Meshes.Span[0] &&
+            both.Body.Corners.SequenceEqual(worn.Body.Corners) && both.Body.Problems.SequenceEqual(worn.Body.Problems));
         var different = other.Open(rig);
+        var inspected = Inspect(different);
+        var kept = different.Measures;
+        var meshBefore = different.Slots.Span[0].Meshes.Span[0];
+        GC.Collect();
+        Check("the binding can outlive the projection and measurements survive another inspection",
+            !inspected.IsAlive && different.Body.Shape() == kept.Shape && different.Body.Parts() == kept.Parts &&
+            different.Body.Problems.SequenceEqual(kept.Problems) && different.Slots.Span[0].Meshes.Span[0] == meshBefore);
         other.Invalidate(RaceDeformer.GamePath);
         Check("a changed reference or race file needs another outfit", different != worn && different.Rest.Span[2] != worn.Rest.Span[2] &&
             other.Open(rig) != different && worn.Input.Partials[1].Skeleton.Reference[1].At == Vector3.UnitX);

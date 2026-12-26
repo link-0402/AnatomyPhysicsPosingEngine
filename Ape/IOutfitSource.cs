@@ -38,9 +38,10 @@ public readonly struct OutfitAnswer {
     internal OutfitAnswer(OutfitVersion version, BodyReader reader, OutfitInput input) =>
         (Version, this.reader, this.input) = (version, reader, input);
 
-    internal HitReading Read(Make what) {
-        if (outfit != null) return outfit.Read(what);
-        if (reader != null) return reader.Measure(input!, what, true);
+    internal HitReading Read(Make what, Scratch buffers) {
+        using var _ = buffers.Open();
+        if (outfit != null) return outfit.Read(what, buffers);
+        if (reader != null) return reader.Measure(input!, what, buffers);
         throw new InvalidOperationException(Failure ?? "The outfit isn't ready.");
     }
 }

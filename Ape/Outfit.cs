@@ -40,13 +40,15 @@ public readonly record struct BoundSlot(int Slot, ModelInput Input, ushort MadeF
 sealed record OutfitMap(CapturedPartial[] Partials, (int Partial, int Bone)[] Indices);
 
 /// <summary>
-/// What one skeleton wears. Keep this while using its skin. Body and Measures are made once, on first use on a worker.
+/// What one skeleton wears. Keep this while using its skin. Ask for Body and Measures on a worker.
 /// The measures can outlive the outfit without keeping it or its files.
 /// </summary>
 public sealed class Outfit {
     readonly Lazy<BoundSlot[]> slots;
-    readonly Lazy<CharacterBody> body;
-    readonly Lazy<BodyMeasures> measures;
+    readonly Func<BoundSlot[], Scratch?, BodyMeasures?, CharacterBody> project;
+    readonly Lock gate = new();
+    WeakReference<CharacterBody>? body;
+    BodyMeasures? measures;
 
     internal OutfitInput Input { get; }
     internal OutfitMap? Map { get; }
@@ -64,27 +66,41 @@ public sealed class Outfit {
     public ReadOnlyMemory<Bone> Bones { get; }
     /// <summary>Skin rest in the same order. Extra chains hang from the body's bones, with scale applied before rotation.</summary>
     public ReadOnlyMemory<BoneTransform> Rest { get; }
-    public CharacterBody Body => body.Value;
-    public BodyMeasures Measures => measures.Value;
+    /// <summary>Keep the body while inspecting it. The outfit alone keeps only its measures.</summary>
+    public CharacterBody Body { get { lock (gate) return Project(null); } }
+    public BodyMeasures Measures { get { lock (gate) return measures ?? Measure(new()); } }
 
     internal Outfit(long revision, OutfitInput input, DecodedModel?[] models, RaceDeformer? races,
-        Bone[] bones, BoneTransform[] rest, OutfitMap? map, Func<BoundSlot[]> bind, Func<BoundSlot[], CharacterBody> project) {
+        Bone[] bones, BoneTransform[] rest, OutfitMap? map, Func<BoundSlot[]> bind,
+        Func<BoundSlot[], Scratch?, BodyMeasures?, CharacterBody> project) {
         (Revision, Input, this.models, this.races, Bones, Rest) = (revision, input, models, races, bones, rest);
         Map = map;
         slots = new(bind);
-        body = new(() => project(slots.Value));
-        measures = new(() => Body.Measures());
+        this.project = project;
     }
 
-    internal HitReading Read(Make what) => Read(what, what == Make.Hits ? null : Measures);
+    CharacterBody Project(Scratch? scratch) {
+        if (body != null && body.TryGetTarget(out var live)) return live;
+        var made = project(slots.Value, scratch, measures);
+        // A body made in the worker's buffers must never escape the job.
+        if (scratch == null) body = new(made);
+        return made;
+    }
 
-    internal HitReading Read(Make what, BodyMeasures? measured) {
-        var body = Body;
-        if (what == Make.Measures) return new(measured, null, body.Bones, body.Whole, null, Map);
+    BodyMeasures Measure(Scratch scratch) => measures ??= Project(scratch).Measures(scratch);
+
+    internal HitReading Read(Make what, Scratch scratch) {
+        CharacterBody body;
+        BodyMeasures? measured;
+        lock (gate) {
+            if (what == Make.Measures) {
+                var kept = Measure(scratch);
+                return new(kept, null, kept.Bones, kept.Whole, null, Map);
+            }
+            body = Project(scratch);
+            measured = what == Make.Hits ? null : measures ??= body.Measures(scratch);
+        }
         try { return new(measured, HitSurface.From(body), body.Bones, body.Whole, null, Map); }
         catch (Exception e) { return new(measured, null, body.Bones, body.Whole, e.Message, Map); }
     }
-
-    // Surfaces expire on their own, even while the skin is still needed.
-    internal HitReading MeasureHits(bool alone) => Read(alone ? Make.Hits : Make.Both);
 }
