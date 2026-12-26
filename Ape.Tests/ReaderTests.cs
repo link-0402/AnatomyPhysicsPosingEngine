@@ -48,7 +48,7 @@ static class ReaderTests
         var normals = Enumerable.Repeat(Vector3.UnitZ, 5).ToArray();
         (string, byte)[][] blends = [[("j_kosi", 255)], [("j_kosi", 128), ("j_sebo_c", 127)], [("j_sebo_c", 255)], [("j_te_l", 255)], [("j_kosi", 255)]];
         byte[] flat = Model(["atr_a", "atr_b"], new Mesh("/mt_c0201b0001_a.mtrl", square, normals, blends,
-            [new([0, 1, 2]), new([0, 2, 3], 2)], [(2, 4)]), new Mesh("/mt_c0201e0001_top_a.mtrl", square, normals, blends, [new([2, 1, 0])], Wide: true));
+            [new([0, 1, 2]), new([0, 2, 3], 2)], [[(2, 4)]]), new Mesh("/mt_c0201e0001_top_a.mtrl", square, normals, blends, [new([2, 1, 0])], WeightType: 17));
         var all = DrawnModel.Read(flat, uint.MaxValue, 0);
         Check("reader: a model's vertices, weights and triangles", all.Meshes.Length == 2 && all.Meshes[0].Positions.SequenceEqual(square) &&
             all.Meshes[0].Triangles.SequenceEqual([0, 1, 2, 0, 2, 3]) && all.Meshes[0].Normals.All(n => Near(n, Vector3.UnitZ)) &&
@@ -65,7 +65,7 @@ static class ReaderTests
             ("n_root", 25), ("my_ring_l", 20), ("j_f_eye_l", 15), ("gone", 10)];
         var masked = Model(["atr_a", "atr_b"],
             new Mesh("/mt_c0801b0001_a.mtrl", square, [.. Enumerable.Repeat(new Vector3(1, 2, -3), 5)],
-                [blends[0], eight, blends[2], blends[3], blends[4]], [new([2, 0, 1], 1), new([0, 2, 3], 2)], [(0, 4)], Wide: true),
+                [blends[0], eight, blends[2], blends[3], blends[4]], [new([2, 0, 1], 1), new([0, 2, 3], 2)], [[(0, 4)]], WeightType: 17),
             new Mesh("/mt_c0801e0001_top_a.mtrl", square, normals, [], [new([3, 1, 2], 2)], Rigid: true));
         byte[] damaged = [.. masked];
         damaged[68 + 136 + 2] = 255; // Unknown position type in the hidden mesh's declaration.
@@ -74,11 +74,103 @@ static class ReaderTests
             [new("0", top, 3), new("0", top, 1, 1), new("0", top, 0), new("1", top, 1, 1)]),
             file => file == "0" ? masked : damaged, 0xE7ACAF3B46E63569, 0xC951E24266035A47, 0xBD78BF5B4FEAE3B2);
 
-        byte[] old = [.. flat];
-        old[0] = 5;
+        var partial = new BodyReader(_ => damaged).Read(new(801, [Body, Face], [new("0", top, 3)]));
+        Check("reader: a broken visible mesh is reported and the other one stands", !partial.Whole &&
+            partial.Problems.Any(p => p.Contains("255")) && partial.Meshes is [{ CornerCount: 6 }]);
+
+        var rigid = new Mesh("metal", square, normals, On(5, "j_te_l"), [new([0, 1, 2])], Rigid: true);
+        var cloth = new Mesh("布", square, normals, [eight, eight, eight, eight, eight],
+            [new([2, 0, 1], 3), new([0, 2, 3], 2)], [[(0, 3), (2, 9), (33, 1)], [(0, 4)]], WeightType: 17);
+        string[] labels = ["atr_a", "裾"];
+        byte[] old = Model(true, labels, rigid, cloth);
         string refused = "";
         try { DrawnModel.Read(old, 1, 0); } catch (NotSupportedException e) { refused = e.Message; }
-        Check("reader: an old model is refused by name", refused.Contains("Dawntrail"), refused);
+        var oldBody = new BodyReader(_ => old).Read(new(801, [Body], [new("0", top)]));
+        Check("reader: the body reader still refuses an old model by name", refused.Contains("Dawntrail") &&
+            !oldBody.Whole && oldBody.Meshes.Length == 0 && oldBody.Problems.Single().Contains("Dawntrail"), refused);
+
+        byte[] current = Model(labels, rigid, cloth);
+        foreach (var (bytes, version) in new[] { (old, 5), (current, 6) })
+        {
+            var model = DecodedModel.Read(bytes);
+            var first = model.Meshes.Span[0];
+            var second = model.Meshes.Span[1];
+            Check($"reader: V{version} names and separate palettes", model.Version == 0x01000000 + version &&
+                model.Attributes.Span.SequenceEqual(labels) && model.AllBones.Length == 8 && second.Material == "布" &&
+                first.Slots == 0 && first.Weights.IsEmpty && first.Palette.Length == 1 && model.AllBones.Span[first.Palette.Span[0]] == "j_te_l" &&
+                second.Palette.Span.SequenceEqual<ushort>([1, 0, 2, 3, 4, 5, 6, 7]) && second.Parts.Span.SequenceEqual([new(0, 3, 3), new(3, 3, 2)]));
+            var both = second.View(new(3, 3));
+            Check($"reader: V{version} the last shape wins, invalid swaps do nothing", both.Corners.Span.SequenceEqual([4, 0, 1, 0, 2, 3]) &&
+                both.FirstPart.Span.SequenceEqual([0, 0, 1, 1, 0]) && second.View(new(3, 1)).Corners.Span.SequenceEqual([3, 0, 1, 0, 2, 3]));
+            var one = second.View(new(2, 0));
+            var none = second.View(new(1, 0));
+            Check($"reader: V{version} file order and first shown part", one.OriginalVertices.Span.SequenceEqual([0, 2, 3]) &&
+                one.Corners.Span.SequenceEqual([0, 1, 2]) && one.FirstPart.Span.SequenceEqual([1, 1, 1]) &&
+                second.Parts.Span[one.FirstPart.Span[0]].Attributes == 2 && none.Hidden && none.Corners.IsEmpty && none.OriginalVertices.IsEmpty);
+            var raw = second.View();
+            Check($"reader: V{version} no mask keeps spare vertices and original corners", !raw.Hidden &&
+                raw.OriginalVertices.Span.SequenceEqual([0, 1, 2, 3, 4]) && raw.Corners.Span.SequenceEqual([2, 0, 1, 0, 2, 3]) &&
+                raw.FirstPart.Span.SequenceEqual([-1, -1, -1, -1, -1]));
+        }
+
+        foreach (byte layout in new byte[] { 7, 10, 16, 17 })
+        {
+            var file = Model(labels, cloth with { WeightType = layout, Halves = true });
+            var mesh = DecodedModel.Read(file).Meshes.Span[0];
+            Check($"reader: half positions and eight influences in layout {layout}", mesh.Positions.Span[4] == square[4] &&
+                mesh.Positions.Span[1].X == (float)(Half).01f && mesh.Slots == 8 &&
+                mesh.Weights.Span[8..16].SequenceEqual<byte>([65, 50, 40, 30, 25, 20, 15, 10]) &&
+                mesh.Indices.Span[8..16].SequenceEqual<byte>([0, 1, 2, 3, 4, 5, 6, 7]));
+        }
+
+        int strings = 68 + 2 * 136 + 8;
+        int meshes = strings + BitConverter.ToInt32(current, strings - 4) + 56 + 3 * 60;
+        int parts = meshes + 2 * 36 + labels.Length * 4;
+        int tables = parts + 3 * 16 + (2 + 8) * 4;
+        byte[] packed = [.. current];
+        BitConverter.TryWriteBytes(packed.AsSpan(tables + 4), ushort.MaxValue);
+        var fallback = DecodedModel.Read(packed).Meshes.Span[1];
+        Check("reader: a lost offset falls back to the next padded palette", fallback.Palette.Span.SequenceEqual<ushort>([1, 0, 2, 3, 4, 5, 6, 7]) &&
+            fallback.View(new(3, 3)).Corners.Span[0] == 4);
+        byte[] badLength = [.. current];
+        BitConverter.TryWriteBytes(badLength.AsSpan(tables + 2), ushort.MaxValue);
+        var intact = DecodedModel.Read(badLength);
+        Check("reader: a broken palette cannot take the next one's bones or shapes", intact.Meshes.Span[0].Palette.IsEmpty &&
+            intact.Meshes.Span[1].Palette.Length == 8 && intact.Meshes.Span[1].View(new(3, 3)).Corners.Span[0] == 4);
+
+        byte[] odd = [.. current];
+        odd[meshes + 12] = 0; // No parts on the first mesh.
+        odd[meshes + 14] = 255; // Rigid, with no palette.
+        odd[meshes + 36 + 12] = 9; // The submesh list ends before that.
+        odd[parts + 16] = 2; // The second mesh starts at 3.
+        odd[parts + 16 + 4] = 4;
+        BitConverter.TryWriteBytes(odd.AsSpan(parts + 32 + 4), uint.MaxValue);
+        var clipped = DecodedModel.Read(odd);
+        Check("reader: a mesh without parts is drawn whole even without a palette", clipped.Meshes.Span[0].Palette.IsEmpty &&
+            clipped.Meshes.Span[0].View(new(0, 0)).Corners.Span.SequenceEqual([0, 1, 2]));
+        Check("reader: part ranges stop at the mesh and the end of the table", clipped.Meshes.Span[1].View(new(3, 0)).Corners.Span.SequenceEqual([2, 0, 1, 0, 2, 3]));
+        odd[meshes + 36 + 10] = 9;
+        var lostParts = DecodedModel.Read(odd).Meshes.Span[1];
+        Check("reader: a missing part list doesn't show the whole mesh", lostParts.View(new(3, 0)).Hidden && lostParts.View().Corners.Length == 6);
+
+        byte[] shortFile = current[..(BitConverter.ToInt32(current, 16) + 3 * 12 + 5)];
+        var prefix = DecodedModel.Read(shortFile).Meshes.Span[0];
+        Check("reader: the vertices before a cut survive without normals or indices", prefix.Positions.Span.SequenceEqual(square.AsSpan(0, 3)) &&
+            prefix.Normals.Span[2] == default && prefix.View(new(3, 0)).OriginalVertices.Span.SequenceEqual([0, 1, 2]));
+        byte[] incomplete = Model([], rigid with { Parts = [new([0, 1, 2, 3]), new([2, 1, 12, 4, 3, 0])] });
+        var visible = DecodedModel.Read(incomplete).Meshes.Span[0].View(new(0, 0));
+        Check("reader: incomplete triangles keep their points without joining the next part", visible.OriginalVertices.Length == 5 &&
+            visible.Corners.Span[6] == -1 && DrawnModel.Read(incomplete, 0, 0).Meshes[0].Triangles.SequenceEqual([0, 1, 2, 4, 3, 0]));
+
+        byte[] cramped = [.. current];
+        cramped[meshes + 36 + 32] = 27; // The last index would fall into the following vertex.
+        var sound = DecodedModel.Read(cramped);
+        Check("reader: a bad stride affects only its mesh", sound.Meshes.Span[0].Positions.Length == 5 &&
+            sound.Meshes.Span[1].Positions.IsEmpty && DrawnModel.Read(cramped, 3, 0).Meshes is [{ Material: "metal" }]);
+        var faint = Model([], rigid with { Normals = [Vector3.UnitZ, new(0, .00001f, 0), Vector3.UnitX, default, default] });
+        var faintMesh = DecodedModel.Read(faint);
+        Check("reader: the body keeps its smaller threshold for normals", faintMesh.Meshes.Span[0].Normals.Span[1] == default &&
+            new DrawnModel(faintMesh, new(0, 0), null).Meshes[0].Normals.SequenceEqual([Vector3.UnitZ, Vector3.UnitY, Vector3.UnitX, default, default]));
 
         bool longName = false;
         try { DrawnModel.Read(Model([], new Mesh(new string('m', 600), square, normals, blends, [new([0, 1, 2])])), 1, 0); } catch (InvalidDataException) { longName = true; }
@@ -93,7 +185,12 @@ static class ReaderTests
             catch (Exception e) when (e is InvalidDataException or NotSupportedException) { }
             catch (Exception e) { bad++; worst = $"{what}: {e.GetType().Name}"; }
         }
-        void ReadModel(byte[] b) => DrawnModel.Read(b, uint.MaxValue, 1);
+        void ReadModel(byte[] b)
+        {
+            var decoded = DecodedModel.Read(b);
+            foreach (var mesh in decoded.Meshes.Span) mesh.View(new(uint.MaxValue, 1));
+            _ = new DrawnModel(decoded, new(uint.MaxValue, 1), null);
+        }
         for (int n = 0; n < flat.Length; n++) Try(flat[..n], $"cut at {n}", ReadModel);
         var random = new Random(3);
         for (int i = 0; i < flat.Length; i++)

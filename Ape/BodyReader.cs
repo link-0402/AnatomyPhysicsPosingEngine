@@ -100,6 +100,10 @@ public sealed class BodyReader(Func<string, byte[]?> gameFile) {
                 whole = false;
                 continue;
             }
+            if (model.Problem != null) {
+                problems.Add($"{name}: {model.Problem}");
+                whole = false;
+            }
             var made = BodyLabels.Model(path ?? file);
             // The low-poly body the game loads beside the others and never draws.
             if (made is { Kind: 'b', Set: 3 }) continue;

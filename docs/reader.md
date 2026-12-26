@@ -111,6 +111,31 @@ them race files; 0.11 ms a frame for the bones and 827 spots, without garbage; a
 it the game's own files, and 3 to 9 s until all are known. While it reads the buffers take 5 to 25 MB for one person, 80 for a
 crowd with the largest. A copy from the game and Penumbra's answers come on top.
 
+## A model before it is worn
+
+`DecodedModel.Read(bytes)` reads the highest detail of a V5 or V6 file. `Meshes` includes hidden parts, rigid
+meshes and spare vertices. For vertex `v`, read `Slots` bytes of `Weights` and `Indices` starting at `v * Slots`.
+Weights are out of 255. Indices go through the mesh's `Palette` into the model's `AllBones`. A rigid mesh has
+zero slots and may still have a palette. Allow for missing bones and short palettes on damaged files.
+
+```csharp
+var model = DecodedModel.Read(bytes);
+foreach (var mesh in model.Meshes.Span) {
+    var view = mesh.View(new ModelMask(attributes, shapes));
+    if (view.Hidden) continue;
+    // For vertex v of the view, mesh.Positions.Span[view.OriginalVertices.Span[v]] is its place in the file.
+}
+```
+
+`View()` keeps all vertices and the original corners. With a mask, a part needs every one of its attribute bits on.
+Bit n names `model.Attributes.Span[n]`. The last enabled shape to replace a corner wins. `Corners` indexes the
+view's vertices in file order. `FirstPart` gives the first shown part using each vertex, or -1 without a part.
+Read its mask from `mesh.Parts.Span[part].Attributes`. A short file can leave vertices without triangles, an
+incomplete triangle or a corner of -1 for a missing vertex.
+
+The body reader still takes V6 only. It keeps whole triangles, puts rigid meshes on the root and reports a
+damaged visible mesh in `Problems` while keeping the other meshes.
+
 ## What the caller gives
 
 - **Race**: the skeleton's, 801 for a Miqo'te woman.
