@@ -110,6 +110,9 @@ static class BodyReachTests
         Tiptoes(Check, idle, rig);
         Transfer(Check);
         Staggered(Check, idle.Rig, rig, model);
+        Back(Check);
+        BackOnRig(Check, idle, rig, lost, one);
+        Pitch(Check);
     }
 
     static bool Near(Vector3 a, Vector3 b) => Vector3.Distance(a, b) < 1e-5f;
@@ -472,6 +475,207 @@ static class BodyReachTests
         check("the same knee swing mirrors and leaves the feet planted", swung.Found &&
             moved[left.Knee].Position.X < .06f && moved[right.Knee].Position.X > -.06f &&
             Planted(left, model, moved) && Planted(right, model, moved), "");
+    }
+
+    static void Back(Action<string, bool, string> check)
+    {
+        RigBone Joint(string name, short parent, Vector3 offset) =>
+            new(name, parent, new(offset, Quaternion.Identity, Vector3.One));
+        var skeleton = new PoseRig("back", [
+            .. ShortRig().Bones,
+            Joint("j_sebo_a", 0, new(0, -.01f, -.005f)), Joint("j_sebo_b", 10, new(0, .1f, -.005f)),
+            Joint("j_sebo_c", 11, new(0, .13f, -.015f)), Joint("j_kubi", 12, new(0, .18f, -.005f)),
+            Joint("j_kao", 13, new(0, .08f, .025f)), Joint("j_ude_a_l", 12, new(.14f, .12f, -.005f)),
+            Joint("j_ude_a_r", 12, new(-.14f, .12f, -.005f)),
+        ]);
+        var rig = ReachRig.Prepare(skeleton);
+        var frame = new ReachFrame(rig, rig.Rest, MotionTransform.Identity);
+        Span<ReachMove> moves = stackalloc ReachMove[BodyReach.BackMoves];
+        Span<ReachMiss> misses = stackalloc ReachMiss[3];
+        int head = rig.Back[4];
+        // The point aimed with is four millimetres ahead of the marker in the recorded poses.
+        Vector3 marker = new(0, -.034f, .09f);
+        var offset = marker + .004f * Vector3.UnitZ;
+        foreach (var (target, chestAt, headAt, end) in new (Vector3, Vector3, Vector3, Vector3)[] {
+            (new(.04f, 1.25f, .323f), new(.017f, 1.206f, .070f), new(.046f, 1.326f, .283f), new(.040f, 1.244f, .333f)),
+            (new(-.03f, .55f, .453f), new(-.013f, 1.096f, .185f), new(-.028f, .920f, .371f), new(-.026f, .824f, .379f)),
+            (new(.35f, 1.2f, .303f), new(.138f, 1.152f, .075f), new(.352f, 1.236f, .204f), new(.347f, 1.201f, .293f)),
+        })
+        {
+            var goal = new ReachGoal(ReachPoint.HeadPoint, target, offset, Vector3.UnitZ);
+            int count = BodyReach.BendBack(frame, [goal], moves, misses);
+            var pose = Apply(skeleton, rig.Rest, moves[..count]);
+            var chest = pose[rig.Back[2]].Position;
+            var now = pose[head];
+            var at = now.Position + Vector3.Transform(marker, now.Rotation);
+            var reached = now.Position + Vector3.Transform(offset, now.Rotation);
+            float off = MathF.Acos(Math.Clamp(Vector3.Transform(Vector3.UnitZ, now.Rotation).Z, -1, 1));
+            check($"the recorded back, head and marker reaching {target}", count == BodyReach.BackMoves &&
+                Vector3.Distance(chest, chestAt) < .001f && Vector3.Distance(now.Position, headAt) < .001f &&
+                Vector3.Distance(at, end) < .001f && Near(reached, misses[0].At) && Near(target - reached, misses[0].Remaining) &&
+                MathF.Abs(off - misses[0].FacingError) < 1e-5f && pose[rig.Body] == rig.Rest[rig.Body] &&
+                Planted(rig.Left, rig.Rest, pose) && Planted(rig.Right, rig.Rest, pose),
+                $"chest {chest}, head {now.Position}, marker {at}");
+        }
+
+        var headGoal = new ReachGoal(ReachPoint.HeadPoint, rig.Rest[head].Position, Facing: Vector3.UnitX);
+        int used = BodyReach.BendBack(frame, [headGoal], moves, misses);
+        check("the head turns at most 35 degrees and reports the angle left", used == 5 &&
+            SameTurn(moves[4].Rotation, Quaternion.CreateFromAxisAngle(Vector3.UnitY, 35 * MathF.PI / 180)) &&
+            MathF.Abs(misses[0].FacingError - 55 * MathF.PI / 180) < 1e-5f && Near(misses[0].Remaining, default), "");
+
+        var aim = Quaternion.CreateFromAxisAngle(Vector3.UnitY, .3f);
+        var tilt = Quaternion.CreateFromAxisAngle(Vector3.UnitX, -.2f);
+        var turned = headGoal with { Facing = Vector3.Transform(Vector3.UnitZ, aim), Turn = tilt };
+        used = BodyReach.BendBack(frame, [turned], moves, misses);
+        check("the authored turn follows the facing correction", used == 5 && SameTurn(moves[4].Rotation, tilt * aim) &&
+            misses[0].FacingError < .001f, $"{moves[4].Rotation}");
+
+        var free = headGoal with { Target = new(.28f, 1.18f, .29f), Offset = offset, Facing = default };
+        int countFree = BodyReach.BendBack(frame, [free], moves, misses);
+        var plain = moves.ToArray();
+        used = BodyReach.BendBack(frame, [free with { Turn = -Quaternion.Identity }], moves, misses);
+        check("either sign of an identity turn leaves the same free reach", countFree == 5 && used == 5 &&
+            moves.SequenceEqual(plain), "");
+
+        var lower = rig.Rest[rig.Back[0]].Position;
+        var pitch = Quaternion.CreateFromAxisAngle(Vector3.UnitX, .18f);
+        var shaped = rig.Rest[head].Position + Vector3.Transform(offset, tilt);
+        var about = free with { Target = lower + Vector3.Transform(shaped - lower, pitch) };
+        used = BodyReach.BendBack(frame, [about], moves, misses,
+            [new(.3f), new(.15f), new(.15f), default, new(0, tilt)]);
+        check("with neck and head held the base reaches before the upper back bends", used == 5 &&
+            SameTurn(moves[1].Rotation, Quaternion.Identity) && SameTurn(moves[2].Rotation, Quaternion.Identity) &&
+            misses[0].Remaining.Length() < .001f, $"{misses[0]}");
+
+        var l = rig.Rest[rig.LeftShoulder].Position;
+        var r = rig.Rest[rig.RightShoulder].Position;
+        var left = new ReachGoal(ReachPoint.LeftHand, l + .51f * Vector3.UnitZ, Radius: .42f);
+        var right = new ReachGoal(ReachPoint.RightHand, r - .63f * Vector3.UnitZ, Radius: .55f);
+        used = BodyReach.BendBack(frame, [left, right], moves, misses);
+        var bent = Apply(skeleton, rig.Rest, moves[..used]);
+        var leftAt = bent[rig.LeftShoulder].Position;
+        var rightAt = bent[rig.RightShoulder].Position;
+        check("opposite hand goals turn the shoulders, each within its own reach", used == 5 &&
+            Vector3.Distance(leftAt, left.Target) <= left.Radius + .0005f &&
+            Vector3.Distance(rightAt, right.Target) <= right.Radius + .0005f &&
+            misses[0].Remaining.Length() < .0005f && misses[1].Remaining.Length() < .0005f,
+            $"shoulders {leftAt} and {rightAt}, misses {misses[0].Remaining} and {misses[1].Remaining}");
+        var first = moves.ToArray();
+        used = BodyReach.BendBack(frame, [right, left], moves, misses);
+        check("changing hand order leaves the pose alone and returns misses in request order",
+            used == 5 && moves.SequenceEqual(first) && Near(misses[0].At + misses[0].Remaining, right.Target) &&
+            Near(misses[1].At + misses[1].Remaining, left.Target), "");
+
+        var within = right with { Radius = .9f };
+        used = BodyReach.BendBack(frame, [left, within], moves, misses);
+        bent = Apply(skeleton, rig.Rest, moves[..used]);
+        check("the longer arm leaves the shorter one free to reach", used == 5 && misses[1].Remaining == default &&
+            Vector3.Distance(bent[rig.LeftShoulder].Position, left.Target) <= left.Radius + .0005f, $"{misses[0]}");
+        used = BodyReach.BendBack(frame, [within], moves, misses);
+        check("a hand in reach leaves the back alone", used == 5 && misses[0].At == within.Target &&
+            moves.ToArray().All(m => SameTurn(m.Rotation, Quaternion.Identity)), "");
+        used = BodyReach.BendBack(frame, [left], moves, misses);
+        bent = Apply(skeleton, rig.Rest, moves[..used]);
+        check("one shoulder takes only the bend it needs and the head comes partway back up",
+            used == 5 && misses[0].Remaining.Length() < .002f && bent[rig.LeftShoulder].Position.Z > l.Z + .08f &&
+            MathF.Abs(bent[head].Rotation.W) > MathF.Abs(bent[rig.Back[2]].Rotation.W), $"{misses[0]}");
+
+        used = BodyReach.BendBack(frame, [right, headGoal, left], moves, misses);
+        check("a head goal reserves the back and both hands still report their own shortfall", used == 5 &&
+            Near(misses[0].Remaining, -.08f * Vector3.UnitZ) && Near(misses[2].Remaining, .09f * Vector3.UnitZ) &&
+            Near(misses[1].At, headGoal.Target), "");
+    }
+
+    static void BackOnRig(Action<string, bool, string> check, PosingTests.Figure idle, ReachRig rig,
+        in ReachFrame noHead, in ReachFrame noLeft)
+    {
+        var root = new MotionTransform(new(1, -2, 4), Quaternion.CreateFromYawPitchRoll(.5f, -.4f, .3f), new(.8f, 1.6f, 1.1f));
+        var frame = new ReachFrame(rig, idle.Pose, root, 1.3f);
+        Span<ReachMove> moves = stackalloc ReachMove[BodyReach.BackMoves];
+        Span<ReachMiss> misses = stackalloc ReachMiss[2];
+        Span<BackJoint> joints = stackalloc BackJoint[BodyReach.BackMoves];
+        for (int i = 0; i < joints.Length; i++)
+            joints[i] = new(0, Quaternion.CreateFromYawPitchRoll(.08f * i, -.06f, .05f));
+        int head = rig.Back[4];
+        var goal = new ReachGoal(ReachPoint.HeadPoint, frame.ToWorld(new(0, .4f, 2)), new(.02f, .09f, .01f), Vector3.UnitX);
+        int used = BodyReach.BendBack(frame, [goal], moves, misses, joints);
+        bool exact = used == 5;
+        for (int i = 0; i < used; i++)
+            exact &= moves[i].Bone == rig.Back[i] && SameTurn(moves[i].Rotation, joints[i].Bias);
+        var shaped = Apply(idle.Rig, idle.Pose, moves[..used]);
+        var at = frame.ToWorld(shaped[head].Position + Vector3.Transform(goal.Offset, shaped[head].Rotation));
+        check("each bias survives a locked chain with a sized head offset", exact && Near(at, misses[0].At) &&
+            Near(goal.Target - at, misses[0].Remaining), $"{at}, {misses[0]}");
+
+        joints[0] = joints[0] with { Limit = .1f };
+        joints[2] = joints[2] with { Limit = .05f };
+        used = BodyReach.BendBack(frame, [goal], moves, misses, joints);
+        var pose = Apply(idle.Rig, idle.Pose, moves[..used]);
+        bool bounded = used == 5;
+        var parent = Quaternion.Identity;
+        for (int i = 0; i < used; i++)
+        {
+            int bone = rig.Back[i];
+            var change = pose[bone].Rotation * Quaternion.Conjugate(shaped[bone].Rotation);
+            float dot = MathF.Abs(Quaternion.Dot(change, parent));
+            bounded &= dot >= MathF.Cos(joints[i].Limit * .5f) - 1e-6f;
+            parent = change;
+        }
+        var reached = frame.ToWorld(pose[head].Position + Vector3.Transform(goal.Offset, pose[head].Rotation));
+        var looks = Vector3.Transform(Vector3.UnitZ, pose[head].Rotation * Quaternion.Conjugate(rig.Rest[head].Rotation));
+        float error = MathF.Acos(Vector3.Normalize(Vector3.Transform(looks * root.Scale, root.Rotation)).X);
+        check("only the allowed joints reach beyond the bias, with a world miss under uneven scale", bounded &&
+            Vector3.Distance(reached, goal.Target) < Vector3.Distance(at, goal.Target) && Near(reached, misses[0].At) &&
+            Near(goal.Target - reached, misses[0].Remaining) && MathF.Abs(misses[0].FacingError - error) < 1e-5f,
+            $"{at} to {reached}, {misses[0]}");
+
+        var left = new ReachGoal(ReachPoint.LeftHand, frame.ToWorld(new(.3f, .4f, 1)), Radius: .45f);
+        used = BodyReach.BendBack(frame, [left], moves, misses, joints[..3]);
+        pose = Apply(idle.Rig, idle.Pose, moves[..used]);
+        var shoulder = pose[rig.LeftShoulder].Position;
+        var tip = shoulder + Vector3.Normalize(frame.ToModel(left.Target) - shoulder) * left.Radius;
+        check("an unreachable hand reports the world excess beyond the arm's model length", used == 3 &&
+            Near(frame.ToWorld(tip), misses[0].At) && Near(left.Target - frame.ToWorld(tip), misses[0].Remaining), "");
+
+        var kept = moves.ToArray();
+        var old = misses.ToArray();
+        check("missing joints, a bad turn, duplicate targets or a short buffer write nothing",
+            BodyReach.BendBack(noHead, [goal], moves, misses) == 0 &&
+            BodyReach.BendBack(noLeft, [goal, left], moves, misses) == 0 &&
+            BodyReach.BendBack(frame, [goal with { Turn = new(float.NaN, 0, 0, 1) }], moves, misses) == 0 &&
+            BodyReach.BendBack(frame, [left, left], moves, misses) == 0 &&
+            BodyReach.BendBack(frame, [goal], moves[..4], misses) == 0 &&
+            BodyReach.BendBack(frame, [left, goal], moves, misses[..1]) == 0 &&
+            moves.SequenceEqual(kept) && misses.SequenceEqual(old), "");
+        check("a lost head still permits a shoulder reach", BodyReach.BendBack(noHead, [left], moves, misses) == 3, "");
+
+        var right = left with { Point = ReachPoint.RightHand, Radius = .6f };
+        long start = GC.GetAllocatedBytesForCurrentThread();
+        bool ok = true;
+        for (int i = 0; i < 100; i++)
+            ok &= BodyReach.BendBack(frame, [goal], moves, misses, joints) == 5 &&
+                BodyReach.BendBack(frame, [left, right], moves, misses) == 5;
+        long bytes = GC.GetAllocatedBytesForCurrentThread() - start;
+        check("reaching with the back allocates nothing", ok && bytes == 0, $"{bytes} B");
+    }
+
+    static void Pitch(Action<string, bool, string> check)
+    {
+        ReadOnlySpan<Vector3> pivots = [default, .12f * Vector3.UnitY, .25f * Vector3.UnitY];
+        ReadOnlySpan<float> shares = [.4f, .35f, .25f];
+        var shoulder = new Vector3(.1f, .4f, 0);
+        var target = new Vector3(.1f, .25f, .6f);
+        const float maximum = MathF.PI / 4;
+        float pitch = BodyReach.PitchForReach(pivots, shares, Vector3.UnitX, shoulder, target, .5f, maximum);
+        Vector3 Segment(float length, float turn) => new(0, length * MathF.Cos(turn), length * MathF.Sin(turn));
+        float Far(float angle) => Vector3.Distance(target, .1f * Vector3.UnitX + Segment(.12f, .4f * angle) +
+            Segment(.13f, .75f * angle) + Segment(.15f, angle));
+        check("pitch stops at the first reach with the upper pivots carried along", pitch > 0 && pitch < maximum &&
+            Far(pitch) <= .5f && Far(pitch - .001f) > .5f, $"{pitch}");
+        check("no pitch for an easy reach and a bounded pitch for a far one",
+            BodyReach.PitchForReach(pivots, shares, Vector3.UnitX, shoulder, target, .7f, maximum) == 0 &&
+            BodyReach.PitchForReach(pivots, shares, Vector3.UnitX, shoulder, target, .1f, maximum) == maximum, "");
     }
 
     static PoseRig ShortRig(string? missing = null, bool crossed = false)

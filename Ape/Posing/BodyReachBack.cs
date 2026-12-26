@@ -1,0 +1,354 @@
+using System.Numerics;
+
+namespace Ape.Posing;
+
+/// <summary>
+/// A world target. For a point on the head give its already sized offset in head axes, optionally a world direction
+/// to look in and an extra world turn. For a hand give its reach from that shoulder in model metres.
+/// </summary>
+public readonly record struct ReachGoal(ReachPoint Point, Vector3 Target, Vector3 Offset = default,
+    Vector3 Facing = default, Quaternion Turn = default, float Radius = 0);
+
+/// <summary>The point reached and the way left in world metres, and the final angle off the requested facing in radians.</summary>
+public readonly record struct ReachMiss(Vector3 At, Vector3 Remaining, float FacingError = 0);
+
+/// <summary>
+/// Start with Bias in model axes. Allow Limit radians of bend from there, plus Extra for facing and reaching again.
+/// A zero quaternion leaves the animated turn alone.
+/// </summary>
+public readonly record struct BackJoint(float Limit, Quaternion Bias = default, float Extra = 0);
+
+public static partial class BodyReach
+{
+    /// <summary>Three back joints, neck and head.</summary>
+    public const int BackMoves = 5;
+    private const float Degree = MathF.PI / 180;
+
+    /// <summary>
+    /// Bend above the hips. A head goal reserves the back. Otherwise bring each shoulder within its own reach.
+    /// Give joints from the bottom up, three for shoulders alone, five including the neck and head, or none for
+    /// the usual limits. Returns the move count, or zero without writing either buffer on failure.
+    /// </summary>
+    public static int BendBack(in ReachFrame frame, ReadOnlySpan<ReachGoal> goals, Span<ReachMove> moves,
+        Span<ReachMiss> misses, scoped ReadOnlySpan<BackJoint> joints = default)
+    {
+        if (goals.Length is < 1 or > 3 || misses.Length < goals.Length)
+            return 0;
+        int head = -1, left = -1, right = -1;
+        for (int i = 0; i < goals.Length; i++)
+        {
+            ref readonly var goal = ref goals[i];
+            if (!frame.ValidFor(goal.Point) || !float.IsFinite(frame.ToModel(goal.Target).LengthSquared()) ||
+                !float.IsFinite(goal.Offset.LengthSquared()) || !float.IsFinite(goal.Facing.LengthSquared()) ||
+                !ValidTurn(goal.Turn) || !(goal.Radius is >= 0 and < float.PositiveInfinity))
+                return 0;
+            switch (goal.Point)
+            {
+                case ReachPoint.HeadPoint when head < 0: head = i; break;
+                case ReachPoint.LeftHand when left < 0: left = i; break;
+                case ReachPoint.RightHand when right < 0: right = i; break;
+                default: return 0;
+            }
+        }
+
+        Span<BackJoint> usual = stackalloc BackJoint[BackMoves];
+        if (joints.IsEmpty)
+        {
+            if (head >= 0)
+            {
+                usual[..3].Fill(new(32 * Degree, Extra: 10 * Degree));
+                usual[3] = new(40 * Degree, Extra: 10 * Degree);
+                usual[4] = new(36 * Degree, Extra: 35 * Degree);
+            }
+            else
+            {
+                usual[..3].Fill(new(30 * Degree));
+                usual[3] = default;
+                usual[4] = new(55 * Degree);
+            }
+            joints = frame.ValidFor(ReachPoint.HeadPoint) ? usual : usual[..3];
+        }
+        if (joints.Length is not (3 or BackMoves) || moves.Length < joints.Length ||
+            head >= 0 && joints.Length != BackMoves || joints.Length == BackMoves && !frame.ValidFor(ReachPoint.HeadPoint))
+            return 0;
+
+        Span<Pivot> storage = stackalloc Pivot[BackMoves];
+        var chain = storage[..joints.Length];
+        var bones = frame.Rig.Back;
+        for (int i = 0; i < chain.Length; i++)
+        {
+            var joint = joints[i];
+            if (!(joint.Limit >= 0 && joint.Extra >= 0 && float.IsFinite(joint.Limit + joint.Extra)) || !ValidTurn(joint.Bias))
+                return 0;
+            chain[i] = new(frame.Model[bones[i]].Position, joint.Limit);
+        }
+        for (int i = 0; i < chain.Length; i++)
+            if (joints[i].Bias != default)
+                Rotate(chain, i, Quaternion.Normalize(joints[i].Bias));
+
+        Span<ReachMiss> results = stackalloc ReachMiss[3];
+        if (head >= 0)
+            results[head] = HeadPoint(frame, goals[head], chain, joints);
+
+        if (left >= 0 || right >= 0)
+        {
+            var chest = frame.Model[bones[2]].Position;
+            var l = left < 0 ? default : new BackTarget(frame, goals[left], chest, frame.Rig.LeftShoulder);
+            var r = right < 0 ? default : new BackTarget(frame, goals[right], chest, frame.Rig.RightShoulder);
+            if (head < 0)
+            {
+                if (left >= 0 && right >= 0)
+                    BothShoulders(chain, l, r);
+                else
+                    ReachPasses(chain, 2, left >= 0 ? l : r, count: 3, passes: 4, share: .4f);
+
+                // Keep the head most of the way up as the shoulders go forward.
+                if (chain.Length == BackMoves)
+                {
+                    var back = Quaternion.Conjugate(chain[2].Turn);
+                    float angle = 2 * MathF.Acos(MathF.Min(1, MathF.Abs(back.W)));
+                    if (angle > .02f)
+                        Rotate(chain, 4, Quaternion.Slerp(Quaternion.Identity, back, MathF.Min(.75f, chain[4].Room / angle)));
+                }
+            }
+            if (left >= 0)
+                results[left] = l.Miss(frame, chain[2], goals[left].Target);
+            if (right >= 0)
+                results[right] = r.Miss(frame, chain[2], goals[right].Target);
+        }
+
+        foreach (var miss in results[..goals.Length])
+            if (!float.IsFinite(miss.At.LengthSquared()) || !float.IsFinite(miss.Remaining.LengthSquared()) ||
+                !float.IsFinite(miss.FacingError))
+                return 0;
+        // A later pass may have turned a parent after its child. Take out the parent's final turn for replay.
+        var parent = Quaternion.Identity;
+        for (int i = 0; i < chain.Length; i++)
+        {
+            moves[i] = new(bones[i], default, Quaternion.Normalize(chain[i].Turn * Quaternion.Conjugate(parent)));
+            parent = chain[i].Turn;
+        }
+        results[..goals.Length].CopyTo(misses);
+        return chain.Length;
+    }
+
+    private static bool ValidTurn(Quaternion q) => q == default || q.LengthSquared() is > 0 and < float.PositiveInfinity;
+
+    private struct Pivot(Vector3 at, float room)
+    {
+        public Vector3 At = at;
+        public Quaternion Turn = Quaternion.Identity;
+        public float Room = room;
+
+        public readonly Vector3 Point(Vector3 offset) => At + Vector3.Transform(offset, Turn);
+    }
+
+    private static void Rotate(Span<Pivot> chain, int joint, Quaternion turn)
+    {
+        var centre = chain[joint].At;
+        for (int i = joint; i < chain.Length; i++)
+        {
+            ref var pivot = ref chain[i];
+            pivot.At = centre + Vector3.Transform(pivot.At - centre, turn);
+            pivot.Turn = Quaternion.Normalize(turn * pivot.Turn);
+        }
+    }
+
+    private static ReachMiss HeadPoint(in ReachFrame frame, in ReachGoal goal, Span<Pivot> chain, ReadOnlySpan<BackJoint> joints)
+    {
+        int bone = frame.Rig.Back[4];
+        var rotation = Quaternion.Normalize(frame.Model[bone].Rotation);
+        var offset = Vector3.Transform(goal.Offset, rotation);
+        var forward = Vector3.Transform(Vector3.UnitZ, Quaternion.Normalize(rotation * Quaternion.Conjugate(frame.Rig.Rest[bone].Rotation)));
+        var point = new BackTarget(offset, frame.ToModel(goal.Target), 0);
+        if (joints[3].Limit == 0 && joints[4].Limit == 0)
+        {
+            // With the neck and head held in shape, reach from the base before spending the upper back's slack.
+            ReachPasses(chain, 4, point, count: 1, passes: 4, share: .5f);
+            ReachPasses(chain, 4, point, count: 3, passes: 3, share: .5f);
+        }
+        else
+            ReachPasses(chain, 4, point, count: 5, passes: 4, share: .4f);
+
+        var root = Quaternion.Normalize(frame.Root.Rotation);
+        var inverse = Quaternion.Conjugate(root);
+        var adjustment = Quaternion.Identity;
+        if (goal.Facing != default && joints[4].Extra > 0)
+        {
+            var looks = Vector3.Transform(forward, chain[4].Turn);
+            var onto = Vector3.Normalize(Vector3.Transform(goal.Facing, inverse) / frame.Root.Scale);
+            float angle = Angle(looks, onto);
+            if (angle > .02f)
+                adjustment = Quaternion.Slerp(Quaternion.Identity, Aim(looks, onto, Vector3.UnitY),
+                    MathF.Min(1, joints[4].Extra / angle));
+        }
+        // Either sign of the identity must leave a free head alone, including the number of reach passes.
+        if (goal.Turn is not { X: 0, Y: 0, Z: 0 })
+            adjustment = Quaternion.Normalize(inverse * goal.Turn * root * adjustment);
+        if (adjustment is not { X: 0, Y: 0, Z: 0 })
+        {
+            Rotate(chain, 4, adjustment);
+            for (int i = 0; i < 4; i++)
+                chain[i].Room += joints[i].Extra;
+            ReachPasses(chain, 4, point, count: 4, passes: 3, share: .5f);
+        }
+        var at = frame.ToWorld(chain[4].Point(offset));
+        float error = 0;
+        if (goal.Facing != default)
+        {
+            var final = Vector3.Transform(Vector3.Transform(forward, chain[4].Turn) * frame.Root.Scale, root);
+            var wanted = goal.Turn == default ? goal.Facing : Vector3.Transform(goal.Facing, Quaternion.Normalize(goal.Turn));
+            error = Angle(final, wanted);
+        }
+        return new(at, goal.Target - at, error);
+    }
+
+    private static float Angle(Vector3 a, Vector3 b) =>
+        MathF.Acos(Math.Clamp(Vector3.Dot(Vector3.Normalize(a), Vector3.Normalize(b)), -1, 1));
+
+    private static void ReachPasses(Span<Pivot> chain, int end, in BackTarget point, int count, int passes, float share)
+    {
+        for (int pass = 0; pass < passes; pass++)
+            for (int i = 0; i < count; i++)
+            {
+                ref var joint = ref chain[i];
+                if (joint.Room <= .0005f)
+                    continue;
+                var at = chain[end].Point(point.Offset);
+                var want = point.Target;
+                if (point.Radius > 0)
+                {
+                    float far = Vector3.Distance(at, want);
+                    if (far <= point.Radius)
+                        return;
+                    want += (at - want) * (point.Radius / far);
+                }
+                var from = at - joint.At;
+                var to = want - joint.At;
+                if (from.LengthSquared() < 1e-8f || to.LengthSquared() < 1e-8f)
+                    continue;
+                float dot = Vector3.Dot(Vector3.Normalize(from), Vector3.Normalize(to));
+                float angle = MathF.Acos(Math.Clamp(dot, -1, 1));
+                float step = MathF.Min(angle * (pass == passes - 1 ? 1 : share), joint.Room);
+                if (!(step > .0005f))
+                    continue;
+                joint.Room -= step;
+                // Leave very small changes alone, as in the live reach.
+                if (dot <= .99999f)
+                    Rotate(chain, i, Quaternion.Slerp(Quaternion.Identity, Aim(from, to, Vector3.UnitZ), step / angle));
+            }
+    }
+
+    private readonly record struct BackTarget(Vector3 Offset, Vector3 Target, float Radius)
+    {
+        public BackTarget(in ReachFrame frame, in ReachGoal goal, Vector3 chest, int bone)
+            : this(frame.Model[bone].Position - chest, frame.ToModel(goal.Target), goal.Radius) { }
+
+        public ReachMiss Miss(in ReachFrame frame, in Pivot chest, Vector3 target)
+        {
+            var at = chest.Point(Offset);
+            float far = Vector3.Distance(at, Target);
+            if (far <= Radius)
+                return new(target, default);
+            var end = frame.ToWorld(at + (Target - at) * (Radius / far));
+            return new(end, target - end);
+        }
+    }
+
+    // Each row gives the gain in that arm's reach per radian about each pivot. Solve the two rows
+    // together, dropping a constraint when helping the other hand already satisfies it.
+    private static void BothShoulders(Span<Pivot> chain, in BackTarget left, in BackTarget right)
+    {
+        Span<Vector3> l = stackalloc Vector3[3], r = stackalloc Vector3[3];
+        Span<Pivot> best = stackalloc Pivot[BackMoves];
+        float least = float.PositiveInfinity;
+        for (int pass = 0; pass <= 14; pass++)
+        {
+            var a = chain[2].Point(left.Offset);
+            var b = chain[2].Point(right.Offset);
+            var toLeft = left.Target - a;
+            var toRight = right.Target - b;
+            float x = toLeft.Length() - left.Radius, y = toRight.Length() - right.Radius;
+            float cost = MathF.Max(0, x) * MathF.Max(0, x) + MathF.Max(0, y) * MathF.Max(0, y);
+            if (pass == 0 || cost < least)
+            {
+                chain.CopyTo(best);
+                least = cost;
+            }
+            if (pass == 14 || x < .0005f && y < .0005f)
+                break;
+
+            var dl = Unit(toLeft, default);
+            var dr = Unit(toRight, default);
+            float ll = 1e-6f, lr = 0, rr = 1e-6f;
+            for (int i = 0; i < 3; i++)
+            {
+                l[i] = chain[i].Room > 0 ? Vector3.Cross(a - chain[i].At, dl) : default;
+                r[i] = chain[i].Room > 0 ? Vector3.Cross(b - chain[i].At, dr) : default;
+                ll += l[i].LengthSquared();
+                lr += Vector3.Dot(l[i], r[i]);
+                rr += r[i].LengthSquared();
+            }
+            float u, v;
+            if (x > 0 && lr * x >= y * ll)
+                (u, v) = (x / ll, 0);
+            else if (y > 0 && lr * y >= x * rr)
+                (u, v) = (0, y / rr);
+            else
+            {
+                float determinant = ll * rr - lr * lr + 1e-9f;
+                (u, v) = ((x * rr - y * lr) / determinant, (y * ll - x * lr) / determinant);
+            }
+
+            bool moved = false;
+            for (int i = 0; i < 3; i++)
+            {
+                var axis = l[i] * u + r[i] * v;
+                float step = MathF.Min(chain[i].Room, MathF.Min(axis.Length(), .25f));
+                if (!(step > 1e-5f))
+                    continue;
+                Rotate(chain, i, Quaternion.CreateFromAxisAngle(Vector3.Normalize(axis), step));
+                chain[i].Room -= step;
+                moved = true;
+            }
+            if (!moved)
+                break;
+        }
+        best[..chain.Length].CopyTo(chain);
+    }
+
+    /// <summary>
+    /// Forward pitch in radians to bring the shoulder within radius, up to maximum. Pivots run from the bottom
+    /// up, each turning by its share of the pitch. All positions, the axis and radius are in the same space.
+    /// </summary>
+    public static float PitchForReach(ReadOnlySpan<Vector3> pivots, ReadOnlySpan<float> shares, Vector3 axis,
+        Vector3 shoulder, Vector3 target, float radius, float maximum)
+    {
+        if (pivots.IsEmpty || pivots.Length != shares.Length || !(axis.LengthSquared() is > 0 and < float.PositiveInfinity) ||
+            !(radius is >= 0 and < float.PositiveInfinity && maximum is > 0 and <= MathF.PI) ||
+            !float.IsFinite(Vector3.DistanceSquared(shoulder, target)) || Vector3.Distance(shoulder, target) <= radius)
+            return 0;
+        for (int i = 0; i < shares.Length; i++)
+            if (!(shares[i] is >= 0 and <= 1) || !float.IsFinite(pivots[i].LengthSquared()))
+                return 0;
+        axis = Vector3.Normalize(axis);
+        float low = 0, high = maximum;
+        for (int pass = 0; pass <= 10; pass++)
+        {
+            float angle = pass == 0 ? maximum : (low + high) * .5f;
+            var at = shoulder;
+            // Going up the parents in reverse keeps every pivot in its starting place.
+            for (int i = pivots.Length - 1; i >= 0; i--)
+                at = pivots[i] + Vector3.Transform(at - pivots[i], Quaternion.CreateFromAxisAngle(axis, angle * shares[i]));
+            if (Vector3.Distance(at, target) > radius)
+            {
+                if (pass == 0)
+                    return maximum;
+                low = angle;
+            }
+            else
+                high = angle;
+        }
+        return high;
+    }
+}

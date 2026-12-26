@@ -12,6 +12,7 @@ of it, use `ArmSolver` ([arm.md](arm.md)), which may refuse.
 | `PoseRig`, `RigBone` | The skeleton: bone names, parents, rest pose. | both |
 | `ReachRig`, `ReachFrame`, `ReachPoint` | A live body's joints, pose and world transform for reaching. | new |
 | `BodyReach`, `FootTarget`, `KneelTarget` | Position the hips, squat, rise on tiptoe or kneel on both knees. | new |
+| `ReachGoal`, `BackJoint`, `ReachMiss` | Bend the back toward a point on the head or bring targets within reach of the hands. | new |
 | `MotionTransform`, `MotionMath` | A bone's transform; local and model space, interpolation, the wrist helper's roll. | both |
 | `PinChains` | Which bones bend for a dragged or held bone, and up to where. | both |
 | `PinSolver` | A hand or foot to an aim with its two-bone limb; any other bone with its strand; a tongue that slides out. | both |
@@ -110,6 +111,46 @@ Give each solve the original pose and vary the amount on the way up or down. The
   to 1 (kneeling, the default). The knees stay at support height while the feet turn back. Raise `HipY` to rise
   on the knees. The shorter reach sets the highest position and `Remaining.Y` gives any shortfall.
   Incompatible supports leave the moves untouched.
+
+### Back, neck and head
+
+```csharp
+Span<ReachMove> moves = stackalloc ReachMove[BodyReach.BackMoves];
+Span<ReachMiss> misses = stackalloc ReachMiss[2];
+int count = BodyReach.BendBack(frame, [
+    new(ReachPoint.LeftHand, leftTarget, Radius: leftReach),
+    new(ReachPoint.RightHand, rightTarget, Radius: rightReach),
+], moves, misses);
+```
+
+Give `BendBack` the pose with the hips where they should stay. It writes one turn per joint, bottom up,
+leaving hips and feet alone. Apply `moves[..count]` as above. Zero means an invalid request, a missing chain
+or too little space. Both buffers then stay untouched.
+
+- Use at most one goal each for `HeadPoint`, `LeftHand` and `RightHand`. All targets are world points.
+  The misses come back in the same order. `At` is the point reached and `Remaining` the vector from there
+  to the target, both in world metres.
+- For a head point give `Offset` in the head bone's local axes, already sized. `Facing` is the world direction
+  to look in, or zero to leave it free. The face looks along model +Z at rest. After the reach the head turns
+  toward that direction, then applies the optional world rotation `Turn`. The back and neck reach again
+  with that head turn in place. `FacingError` measures the angle left in radians after all turns.
+- For each hand give its available `Radius` in model metres from the upper arm joint. The two shoulders
+  move together, each with its own distance to cover. A hand's `At` is the nearest point to the target within
+  that radius. The arm solver still places the hand. A head goal reserves the back. Any hand goals then
+  measure the reach left in that pose.
+- By default each back joint has 32° for a head goal, the neck 40° and the head 36°. Facing allows 35° more
+  at the head and 10° more at each joint below. For hands alone the three back joints have 30° each.
+  If the head is present it turns three quarters of the way back up, up to 55°.
+- To prescribe the shape and room to bend, supply five `BackJoint` values from `j_sebo_a` through `j_kao`.
+  For hands alone you can give just the three back joints to leave the neck and head to the caller.
+  `Bias` turns each branch about its moved pivot in model axes before reaching. `Limit` gives the radians
+  of bend left from there. Zero holds that joint. `Extra` gives the head's facing allowance or the additional
+  room for the second reach below it. With both neck and head held, the base reaches first and the upper
+  back helps with what remains. The caller supplies any motion over time.
+
+For forward pitch alone, `BodyReach.PitchForReach` takes the starting pivots from the bottom up, their shares
+of the bend, the pitch axis, shoulder, target, reach radius and maximum pitch in radians. Use one space
+throughout. It returns zero within reach and up to the maximum otherwise.
 
 ## Threads
 
@@ -400,6 +441,7 @@ body and on a real Miqo'te rig.
 `-- bodytests` checks live poses on the recorded rig and on uneven legs, including missing joints and scaled roots.
 It replays the moves through full extension, deep squats, a toe rise and a transfer onto both knees, and checks
 the hips and knees against 24 side views.
+It checks three recorded head reaches, turns about a prescribed pose, separate arm lengths and bounded pitch.
 
 `-- steadytests` runs what a swing has to be worth and when the one kept is left: a body whose depth is told by how far the knee has swung.
 
