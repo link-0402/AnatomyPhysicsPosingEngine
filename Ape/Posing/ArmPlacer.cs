@@ -16,8 +16,8 @@ public sealed class ArmPlaceState
     public void Reset() => History = default;
 }
 
-// Each trial starts from the same frame. Only the arm that is shown carries its history forward.
-internal record struct ArmPlaceHistory
+/// <summary>Start each trial from the same frame. Keep the history of the arm shown, or use default to start anew.</summary>
+public record struct ArmPlaceHistory
 {
     /// <summary>The way from the shoulder to the wrist and the elbow's way off it before the user's swing, in the chest's frame.</summary>
     internal (Vector3 Way, Vector3 Elbow)? Elbow { get; set; }

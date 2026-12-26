@@ -182,6 +182,34 @@ Use `moved.Shoulder` when choosing the elbow's direction and pass `moved` to `So
 `pivot + Vector3.Transform(elbow - pivot, delta)`. Apply the same turn to the collar before writing the arm. Keep `delta` only for
 the pose shown. For a turn already chosen, use `Turn` alone.
 
+### Placing a palm or knuckle
+
+Measure from the wrist to the point on the hand as drawn, including scale. For a palm centre use a point six tenths of the way
+to the middle knuckle. Express that offset in the hand's axes before turning it toward the goal.
+
+```csharp
+ArmPlaceHistory history = default;   // once per arm
+
+var offset = Vector3.Transform(contact - wrist, Quaternion.Inverse(hand));
+var goal = new PalmGoal(point, wantedHand, offset, elbowWay, swing);
+var got = ArmPlacer.Trial(arm, hang, goal, history, seconds, out var next);
+if (got.Pose.Found)
+    history = next;                  // only for the pose shown
+```
+
+`point` and the unit turn `wantedHand` are in model space. Use `ArmPlacer.Wrist(goal)` if choosing the elbow's way from the
+requested wrist position. Start all trials in a frame with the same history.
+
+When the hand turns as asked, the first arm stands, even out of reach. Otherwise the solver tries moving the wrist by the
+whole change in the offset, halving a step that made things worse. It keeps the closest of at most four tries.
+`Actual` is the point reached, `Miss` its distance from the goal in metres and `TurnMiss` the remaining turn in degrees.
+`AskedDistance` stays the distance from the shoulder to the first wrist request. Use `Take` for starting a reach and
+`Pose.Strain` for keeping it.
+
+For a separate shoulder check, `ArmPlacer.ShoulderOver(rest, local, limit, room)` gives the largest excess in degrees
+across twist and both swings. Pass the upper arm's rest and final turns relative to the collar, the measured `JointLimit`
+and the extra degrees allowed on each side.
+
 ## Contact with bodies
 
 ```csharp

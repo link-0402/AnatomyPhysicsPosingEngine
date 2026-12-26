@@ -35,6 +35,9 @@ static class ElbowTests
         PlacedTrembling();
         PlacedPastHalfTurn();
         PlacedTrials();
+        PalmAsAsked();
+        PalmCorrected();
+        ShoulderRange();
         PlacedBreathing();
         PlacedBadly();
         SwungHelper();
@@ -759,6 +762,111 @@ static class ElbowTests
             control.Reset();
             Check($"reset forgets the whole arm {side}", control.History == default);
         }
+    }
+
+    static void PalmAsAsked()
+    {
+        foreach (var (name, body, side) in Poses())
+        {
+            var arm = Arm(body, side);
+            var (start, hang) = (ArmTurns.Of(arm, body.Pose), Hang(body, arm));
+            bool same = true;
+            foreach (var wrist in new[] { start.Wrist, hang.Shoulder + 2 * Vector3.UnitZ, hang.Shoulder })
+            {
+                var hand = ArmPlacer.Bend(arm, hang, wrist, start.Off, arm.Zero.HandRest).Arm.Hand;
+                var offset = new Vector3(.054f, -.012f, .006f);
+                PalmGoal goal = new(wrist + Vector3.Transform(offset, hand), hand, offset, start.Off, 0);
+                var asked = goal.Point - Vector3.Transform(offset, hand);
+                var control = new ArmPlaceState();
+                var plain = ArmPlacer.Solve(arm, hang, new(asked, hand, start.Off, 0), control, 0);
+                var got = ArmPlacer.Trial(arm, hang, goal, default, 0, out var next);
+                same &= ArmPlacer.Wrist(goal) == asked && got.Pose.Found && got.TurnMiss == 0 &&
+                    CrowdBench.Digest((got.Pose, next)) == CrowdBench.Digest((plain, control.History));
+                if (wrist != start.Wrist)
+                    same &= got.Miss > .01f && got.AskedDistance == Vector3.Distance(hang.Shoulder, asked);
+            }
+            Check($"a palm turned as asked keeps the first arm even at the ends of its reach, {name}", same);
+        }
+    }
+
+    static void PalmCorrected()
+    {
+        // A flat bend with the hand straight on the forearm, so we know how far past its limit we ask.
+        string[] names = ["j_sebo_c", "j_sako_l", "j_ude_a_l", "j_ude_b_l", "j_te_l"];
+        var rig = new PoseRig("flat", [.. names.Select((name, i) => new RigBone(name, (short)(i - 1), MotionTransform.Identity))]);
+        var arm = ArmBones.For(rig, "j_te_l")!;
+        ArmHang hang = new(Quaternion.Identity, Quaternion.Identity, default, .3f, .3f);
+        PalmGoal Goal(float distance, float bend, float offset)
+        {
+            var wrist = distance * Vector3.UnitX;
+            var fore = ArmPlacer.Bend(arm, hang, wrist, Vector3.UnitY, Quaternion.Identity).Arm.Fore;
+            var hand = Quaternion.Normalize(fore * Quaternion.CreateFromAxisAngle(Vector3.UnitZ, bend * Degree));
+            var along = offset * Vector3.UnitX;
+            return new(wrist + Vector3.Transform(along, hand), hand, along, Vector3.UnitY, 0);
+        }
+
+        foreach (float bend in new[] { 105, 130 })
+        {
+            var goal = Goal(.42f, bend, 0);
+            var got = ArmPlacer.Trial(arm, hang, goal, default, 0, out var next);
+            var control = new ArmPlaceState();
+            var plain = ArmPlacer.Solve(arm, hang, new(goal.Point, goal.Hand, goal.Elbow, 0), control, 0);
+            Check($"zero palm offset keeps the wrist solve and reports the turn past its limit at {bend} degrees",
+                got.Pose.Found && CrowdBench.Digest((got.Pose, next)) == CrowdBench.Digest((plain, control.History)) &&
+                MathF.Abs(got.TurnMiss - (bend - ArmPlacer.WristBend)) < .001f);
+        }
+
+        foreach (float offset in new[] { .06f, .1f })
+        {
+            var goal = Goal(.42f, 130, offset);
+            var got = ArmPlacer.Trial(arm, hang, goal, default, 0, out _);
+            var placed = got.Pose.Arm;
+            var actual = placed.Wrist + Vector3.Transform(goal.InHand, placed.Hand);
+            var angles = arm.Angles(placed) with { Aside = 0 };
+            Check($"a whole correction brings the {(offset == .06f ? "palm" : "knuckle")} to its spot with the wrist limited",
+                got.Pose.Found && got.Actual == actual && got.Miss == Vector3.Distance(actual, goal.Point) && got.Miss < .0001f &&
+                MathF.Abs(got.AskedDistance - .42f) < 1e-6f && MathF.Abs(placed.Wrist.Length() - .42f) > .01f &&
+                MathF.Abs(got.TurnMiss - Degrees(goal.Hand, placed.Hand)) < .001f && got.TurnMiss > 30 &&
+                got.Take == ArmLimits.Take(angles) && got.Pose.Strain == ArmLimits.Keep(angles), $"{got.Miss * 1000:F3} mm off");
+        }
+
+        // Out of reach, the full correction takes the wrist past a half turn. Half of it helps, the next whole step loses again.
+        var far = Goal(.65f, 170, .08f);
+        ArmAsked ask = new(ArmPlacer.Wrist(far), far.Hand, far.Elbow, 0);
+        const float seconds = 1 / 60f;
+        var history = new ArmPlaceHistory { Roll = 1 };
+        var first = ArmPlacer.Trial(arm, hang, ask, history, seconds, out _);
+        var full = far.Point - Vector3.Transform(far.InHand, first.Arm.Hand);
+        var half = ArmPlacer.Trial(arm, hang, ask with { Wrist = Vector3.Lerp(ask.Wrist, full, .5f) }, history, seconds, out var kept);
+        var best = ArmPlacer.Trial(arm, hang, far, history, seconds, out history);
+        Check("a worse palm correction is halved and only the better arm advances",
+            best.Pose == half && history == kept && best.Miss is > .04f and < .05f && best.Pose.Arm.Wrist.Length() < .6f &&
+            MathF.Abs(best.AskedDistance - .65f) < 1e-6f, $"{best.Miss * 1000:F2} mm off");
+        var missing = ArmPlacer.Trial(arm, hang with { Fore = 0 }, far, history, 0, out var after);
+        var bad = ArmPlacer.Trial(arm, hang, far with { InHand = new(float.NaN) }, history, 0, out var rejected);
+        Check("a failed palm trial keeps the history and any valid asked distance", history != default && !missing.Pose.Found &&
+            missing.AskedDistance == best.AskedDistance && !bad.Pose.Found && after == history && rejected == history);
+
+        long bytes = GC.GetAllocatedBytesForCurrentThread();
+        for (int i = 0; i < 100; i++) ArmPlacer.Trial(arm, hang, far, default, 0, out _);
+        bytes = GC.GetAllocatedBytesForCurrentThread() - bytes;
+        Check("correcting a palm allocates nothing", bytes == 0, $"{bytes} B");
+    }
+
+    static void ShoulderRange()
+    {
+        var rest = Quaternion.CreateFromYawPitchRoll(.4f, -.2f, .8f);
+        JointLimit limit = new(new(-50, 60), new(-70, 40), new(-30, 55));
+        float Over(Vector3 angles, float room) => ArmPlacer.ShoulderOver(rest, JointLimits.FromAngles(rest, angles), limit, room);
+        foreach (float room in new[] { 15, 5 })
+        {
+            Check($"the shoulder counts only the worst excess past {room} degrees of room",
+                Over(new(60 + room - .01f, -70 - room + .01f, 55 + room - .01f), room) == 0 &&
+                MathF.Abs(Over(new(60 + room + .01f, 0, 0), room) - .01f) < .001f &&
+                MathF.Abs(Over(new(-50 - room - 1, -70 - room - 3, 55 + room + 2), room) - 3) < .001f &&
+                MathF.Abs(Over(new(0, 0, -30 - room - 2), room) - 2) < .001f);
+        }
+        Check("a missing shoulder is never over its range", ArmPlacer.ShoulderOver(rest, default, limit, 0) == 0);
     }
 
     /// <summary>A still arm on a breathing body, its elbow swung by hand: it breathes too, and doesn't wave.</summary>
