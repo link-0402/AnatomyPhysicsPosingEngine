@@ -192,6 +192,7 @@ static partial class ArmTests
         float jump = 0, step = 0;
         int lost = 0, waiting = 0;
         bool same = true;
+        _ = Nobody.There; // The first way in this suite creates the shared empty body.
         long before = GC.GetAllocatedBytesForCurrentThread();
         for (int i = -4; i <= 180; i++)
         {
