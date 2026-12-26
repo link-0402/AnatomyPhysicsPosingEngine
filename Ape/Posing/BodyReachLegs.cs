@@ -6,11 +6,22 @@ namespace Ape.Posing;
 public readonly record struct ReachMove(int Bone, Vector3 Translation, Quaternion Rotation);
 
 /// <summary>Where the knees bent off the legs' lines in model space, before the user's swing. Keep only the pose shown.</summary>
-public readonly record struct ReachState(Vector3 LeftPole, Vector3 RightPole);
+public readonly record struct ReachState(Vector3 LeftPole, Vector3 RightPole)
+{
+    /// <summary>The posture kept by Solve, or null after a prescribed pose.</summary>
+    public ReachPosture? Posture { get; internal init; }
+    internal ReachSpots Spots { get; init; }
+}
 
 /// <summary>The body's achieved position, the way still to go and the larger support error, in world metres.</summary>
 public readonly record struct ReachResult(int MoveCount, Vector3 Hips, Vector3 Remaining, float SupportError, ReachState Next)
 {
+    /// <summary>The cost of the posture chosen by Solve. Zero for a prescribed pose.</summary>
+    public float Cost { get; internal init; }
+
+    /// <summary>Forward bend already applied about the hips when kneeling, in radians.</summary>
+    public float Hinge { get; internal init; }
+
     /// <summary>False for an unusable pose, incompatible pins or too little output room. No moves were written.</summary>
     public bool Found => MoveCount != 0;
 }

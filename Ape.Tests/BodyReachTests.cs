@@ -113,6 +113,7 @@ static class BodyReachTests
         Back(Check);
         BackOnRig(Check, idle, rig, lost, one);
         Pitch(Check);
+        Choices(Check);
     }
 
     static bool Near(Vector3 a, Vector3 b) => Vector3.Distance(a, b) < 1e-5f;
@@ -676,6 +677,183 @@ static class BodyReachTests
         check("no pitch for an easy reach and a bounded pitch for a far one",
             BodyReach.PitchForReach(pivots, shares, Vector3.UnitX, shoulder, target, .7f, maximum) == 0 &&
             BodyReach.PitchForReach(pivots, shares, Vector3.UnitX, shoulder, target, .1f, maximum) == maximum, "");
+    }
+
+    static void Choices(Action<string, bool, string> check)
+    {
+        // Recorded side views, in order of decreasing target height. Negative drop means tiptoe.
+        Choices(check, .95f, 1, .085f, [
+            (0, null, 0, 4.541f), (0, null, 0, 6.589f), (0, null, 0, 0),
+            (.060f, null, 0, .904f), (.060f, null, 0, 2.033f), (0, null, 0, 0),
+            (0, -.091f, .120f, .835f), (0, -.209f, .120f, 1.168f), (0, null, 0, .086f),
+            (0, .510f, .120f, 1.885f), (0, .546f, .120f, 2.810f), (.200f, null, 0, 1.172f),
+            (0, .519f, .120f, 3.720f), (0, .584f, .120f, 3.967f), (0, .419f, .120f, 2.096f),
+            (0, .377f, .120f, 7.259f), (0, -.096f, .120f, 6.529f), (0, 1.187f, .120f, 3.576f),
+            (-.055f, null, 0, 5.863f), (-.055f, null, 0, 1.794f), (0, null, 0, 5.885f),
+            (0, 1.012f, .460f, 1.479f), (0, 1.187f, .700f, 1.251f), (0, 1.187f, .560f, 14.177f),
+            (0, 1.187f, .120f, 23.214f),
+        ]);
+        Choices(check, 1.04f, .9f, .09f, [
+            (0, null, 0, 3.743f), (0, null, 0, 5.458f), (0, null, 0, 0),
+            (.060f, null, 0, 1.179f), (.060f, null, 0, 2.338f), (0, null, 0, 0),
+            (0, -.132f, .120f, .822f), (0, -.209f, .120f, 1.016f), (0, null, 0, .193f),
+            (0, .396f, .120f, 2.002f), (0, .414f, .120f, 2.918f), (.280f, null, 0, 1.392f),
+            (0, .281f, .120f, 4.030f), (0, .291f, .120f, 4.265f), (0, .419f, .120f, 2.116f),
+            (0, .474f, .120f, 10.006f), (0, .237f, .120f, 9.549f), (0, 1.187f, .120f, 4.218f),
+            (-.055f, null, 0, 4.362f), (-.028f, null, 0, 1.062f), (0, null, 0, 8.075f),
+            (0, .942f, .460f, .975f), (0, 1.012f, .700f, 1.493f), (0, 1.187f, .560f, 11.681f),
+            (0, 1.187f, .410f, 22.652f),
+        ]);
+        Choices(check, .84f, 1.08f, .08f, [
+            (0, null, 0, 6.693f), (0, null, 0, 8.823f), (0, null, 0, 0),
+            (0, null, 0, .509f), (0, null, 0, 1.735f), (0, null, 0, 0),
+            (0, -.182f, .120f, .819f), (0, -.209f, .120f, .993f), (0, null, 0, .008f),
+            (0, .623f, .120f, 1.739f), (0, .680f, .120f, 2.698f), (.120f, null, 0, .866f),
+            (0, .894f, .120f, 3.155f), (0, .886f, .120f, 3.732f), (0, .419f, .120f, 2.032f),
+            (0, .349f, .120f, 5.043f), (0, .231f, .120f, 4.715f), (0, 1.187f, .120f, 3.195f),
+            (-.055f, null, 0, 8.703f), (-.055f, null, 0, 5.723f), (0, null, 0, 5.239f),
+            (0, 1.148f, .455f, .864f), (0, 1.187f, .700f, 2.474f), (0, 1.012f, .120f, 15.462f),
+            (0, 1.187f, .120f, 22.984f),
+        ]);
+    }
+
+    static void Choices(Action<string, bool, string> check, float height, float back, float width,
+        (float Drop, float? Sit, float Knees, float Cost)[] expected)
+    {
+        RigBone Joint(string name, short parent) => new(name, parent, MotionTransform.Identity);
+        var skeleton = new PoseRig("side view", [
+            .. ShortRig().Bones,
+            Joint("j_sebo_a", 0), Joint("j_sebo_b", 10), Joint("j_sebo_c", 11), Joint("j_kubi", 12), Joint("j_kao", 13),
+            Joint("j_ude_a_l", 12), Joint("j_ude_a_r", 12),
+        ]);
+        var rig = ReachRig.Prepare(skeleton);
+        var model = rig.Rest.ToArray();
+        void Put(int i, Vector3 at) => model[i] = MotionTransform.Identity with { Position = at };
+        Put(rig.Body, new(0, height, 0));
+        Put(rig.Hips, new(0, height, 0));
+        foreach (var (leg, x) in new[] { (rig.Left, width), (rig.Right, -width) })
+        {
+            Put(leg.Thigh, new(x, height - .07f, .005f));
+            Put(leg.Knee, new(x, .47f * height / .95f, .015f));
+            Put(leg.Ankle, new(x, .075f, -.02f));
+            Put(leg.Toe, new(x, .02f, .095f));
+        }
+        var p = model[rig.Body].Position;
+        Put(10, p + new Vector3(0, .04f, -.005f));
+        Put(11, p += new Vector3(0, .14f, -.01f) * back);
+        Put(12, p += new Vector3(0, .13f, -.015f) * back);
+        Put(13, p += new Vector3(0, .18f, -.005f) * back);
+        Put(14, p += new Vector3(0, .08f, .025f) * back);
+        // The side cases put the shoulder at the same endpoint as the head marker.
+        Vector3 offset = new(0, -.034f, .09f);
+        Put(15, p + offset);
+        Put(16, p + offset);
+        var bias = new BackJoint[5];
+        int j = 0;
+        foreach (var (turn, room) in new[] { (14, 25), (-16, 5), (19, 5), (-16, 0), (-46, 0) })
+            bias[j++] = new(room * MathF.PI / 180, Quaternion.CreateFromAxisAngle(Vector3.UnitX, turn * MathF.PI / 180));
+        int i = 0;
+        foreach (float y in new[] { 1.5f, 1.25f, 1, .7f, .4f, .1f })
+        {
+            One(.3f, y);
+            One(.35f, y, Vector3.UnitZ);
+            One(.45f, y, hand: true);
+        }
+        foreach (float y in new[] { 1.62f, 1.55f })
+            One(.12f, y, new(0, .3f, .95f), rise: .055f);
+        One(.3f, 1, locked: true);
+        foreach (var (z, y) in new[] { (.35f, .85f), (.6f, .8f), (.45f, .6f), (.3f, .3f) })
+            One(z, y, Vector3.UnitZ, shaped: true);
+        if (height == .95f)
+            Retention(check, skeleton, rig, model);
+
+        void One(float z, float y, Vector3 facing = default, bool hand = false, float rise = 0, bool locked = false, bool shaped = false)
+        {
+            var frame = new ReachFrame(rig, model, MotionTransform.Identity);
+            var goal = hand ? new ReachGoal(ReachPoint.LeftHand, new(0, y, z), Radius: .5f) :
+                new ReachGoal(ReachPoint.HeadPoint, new(0, y, z), offset, facing);
+            var bounds = locked ? new ReachBounds(0, Drop: 0, Sit: null) : shaped ?
+                new ReachBounds(0, Spread: .27f, KneeAhead: MathF.Min(z + .11f, .7f), PreferredSit: 58 * MathF.PI / 180, FromBelow: true) :
+                new ReachBounds(0, Rise: rise);
+            Span<ReachMove> moves = stackalloc ReachMove[BodyReach.MaxMoves];
+            Span<ReachMiss> misses = stackalloc ReachMiss[1];
+            var result = BodyReach.Solve(frame, [goal], bounds, moves, misses, joints: shaped ? bias : []);
+            var pose = Apply(skeleton, model, moves[..result.MoveCount]);
+            var chosen = result.Next.Posture.GetValueOrDefault();
+            var was = expected[i++];
+            var point = pose[14].Position + Vector3.Transform(offset, pose[14].Rotation);
+            bool matches = hand ? MathF.Abs(MathF.Max(0, Vector3.Distance(pose[15].Position, goal.Target) - .5f) -
+                misses[0].Remaining.Length()) < 1e-5f : Near(point, misses[0].At);
+            var carry = Quaternion.CreateFromAxisAngle(Vector3.UnitX, result.Hinge);
+            matches &= Near(pose[10].Position, pose[rig.Body].Position + Vector3.Transform(model[10].Position - model[rig.Body].Position, carry));
+            if (i == 13)
+                matches &= result.Hinge > .35f;
+            if (shaped)
+                matches &= result.Hinge == 0;
+            check($"choice at height {height}, case {i}", result.Found && matches &&
+                Near(result.Hips, pose[rig.Body].Position) && Near(goal.Target - misses[0].At, result.Remaining) &&
+                MathF.Abs(chosen.Drop - chosen.Rise - was.Drop) < .001f && chosen.Sit.HasValue == was.Sit.HasValue &&
+                MathF.Abs((chosen.Sit ?? 0) - (was.Sit ?? 0)) < .002f && MathF.Abs(chosen.KneeAhead - was.Knees) < .001f &&
+                (rise != 0 || MathF.Abs(result.Cost - was.Cost) < .003f),
+                $"was {was}, now {chosen}, cost {result.Cost:F4}, replay {matches}");
+        }
+    }
+
+    static void Retention(Action<string, bool, string> check, PoseRig skeleton, ReachRig rig, MotionTransform[] model)
+    {
+        var frame = new ReachFrame(rig, model, MotionTransform.Identity);
+        Span<ReachMove> moves = stackalloc ReachMove[BodyReach.MaxMoves];
+        Span<ReachMiss> misses = stackalloc ReachMiss[2];
+        var bounds = new ReachBounds(0, Sit: null);
+        ReachGoal Hip(float down) => new(ReachPoint.Hips, new(0, .95f - down, -.3f * down));
+        var start = BodyReach.Solve(frame, [Hip(.02f)], bounds, moves, misses);
+        var other = BodyReach.Solve(frame, [Hip(.04f)], bounds, moves, misses);
+        var state = start.Next;
+        bool still = start.Next.Posture?.Drop == 0 && other.Next.Posture?.Drop == .06f;
+        for (int i = 0; i < 20; i++)
+        {
+            var kept = BodyReach.Solve(frame, [Hip(i % 2 == 0 ? .04f : .02f)], bounds, moves, misses, state);
+            still &= kept.Next.Posture?.Drop == 0;
+            state = kept.Next;
+        }
+        var advanced = BodyReach.Solve(frame, [Hip(.09f)], bounds, moves, misses, state);
+        var expensive = BodyReach.Solve(frame, [Hip(.09f)], bounds with { Margin = 10 }, moves, misses, state);
+        check("oscillation holds a feasible stance until travel and price both justify leaving",
+            still && advanced.Next.Posture?.Drop > 0 && expensive.Next.Posture?.Drop == 0, "");
+        var blocked = BodyReach.Solve(frame, [Hip(.04f)], bounds with { Surface = new(-Vector3.UnitZ, .08f) },
+            moves, misses, other.Next);
+        var stopped = BodyReach.Solve(frame, [Hip(.06f)], bounds with { KneeStop = .11f }, moves, misses);
+        check("a plane rules out a kept knee and the knee stop can make standing cheaper",
+            blocked.Next.Posture?.Drop == 0 && stopped.Next.Posture?.Drop == 0, $"{blocked.Next.Posture}, {stopped.Next.Posture}");
+        var deep = BodyReach.Solve(frame, [Hip(.2f)], bounds with { KneeStop = .11f }, moves, misses);
+        var bent = Apply(skeleton, model, moves[..deep.MoveCount]);
+        float knee = MathF.Max(bent[rig.Left.Knee].Position.Z, bent[rig.Right.Knee].Position.Z);
+        check("a deep squat can still win with the full knee penalty", deep.Next.Posture?.Drop == .2f &&
+            MathF.Abs(deep.Cost - (.7f + 30 * (knee - .01f))) < 1e-4f, $"{deep.Cost}, knee {knee}");
+
+        var a = new ReachGoal(ReachPoint.LeftHand, new(.2f, .45f, .5f), Radius: .45f);
+        var b = new ReachGoal(ReachPoint.RightHand, new(-.2f, .75f, .35f), Radius: .55f);
+        var pair = BodyReach.Solve(frame, [a, b], new(0), moves, misses);
+        var pose = Apply(skeleton, model, moves[..pair.MoveCount]);
+        bool together = pair.Found;
+        foreach (var (goal, bone, index) in new[] { (a, rig.LeftShoulder, 0), (b, rig.RightShoulder, 1) })
+            together &= MathF.Abs(misses[index].Remaining.Length() -
+                MathF.Max(0, Vector3.Distance(goal.Target, pose[bone].Position) - goal.Radius)) < 1e-5f;
+        check("the chosen legs and back give both reported shoulder distances", together, "");
+        var saved = moves.ToArray();
+        var old = misses.ToArray();
+        check("no partial choice on invalid input, blocked knees or a short buffer",
+            !BodyReach.Solve(frame, [a], new(float.NaN), moves, misses).Found &&
+            !BodyReach.Solve(frame, [a], new(0, Surface: new(Vector3.UnitY, -2)), moves, misses).Found &&
+            !BodyReach.Solve(frame, [a], new(0), moves[..BodyReach.LegMoves], misses).Found &&
+            moves.SequenceEqual(saved) && misses.SequenceEqual(old), "");
+        long before = GC.GetAllocatedBytesForCurrentThread();
+        bool ok = true;
+        for (int i = 0; i < 50; i++)
+            ok &= BodyReach.Solve(frame, [a, b], new(0), moves, misses).Found &&
+                BodyReach.Solve(frame, [a, b], new(0), moves, misses, pair.Next).Found;
+        long bytes = GC.GetAllocatedBytesForCurrentThread() - before;
+        check("searching and retaining allocate nothing", ok && bytes == 0, $"{bytes} B");
     }
 
     static PoseRig ShortRig(string? missing = null, bool crossed = false)

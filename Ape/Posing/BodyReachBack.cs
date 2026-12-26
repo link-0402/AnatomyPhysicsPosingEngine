@@ -30,7 +30,11 @@ public static partial class BodyReach
     /// the usual limits. Returns the move count, or zero without writing either buffer on failure.
     /// </summary>
     public static int BendBack(in ReachFrame frame, ReadOnlySpan<ReachGoal> goals, Span<ReachMove> moves,
-        Span<ReachMiss> misses, scoped ReadOnlySpan<BackJoint> joints = default)
+        Span<ReachMiss> misses, scoped ReadOnlySpan<BackJoint> joints = default) =>
+        BendBack(frame, goals, moves, misses, joints, false, default);
+
+    private static int BendBack(in ReachFrame frame, ReadOnlySpan<ReachGoal> goals, Span<ReachMove> moves,
+        Span<ReachMiss> misses, scoped ReadOnlySpan<BackJoint> joints, bool kneeling, Quaternion hinge)
     {
         if (goals.Length is < 1 or > 3 || misses.Length < goals.Length)
             return 0;
@@ -66,6 +70,8 @@ public static partial class BodyReach
                 usual[3] = default;
                 usual[4] = new(55 * Degree);
             }
+            if (kneeling)
+                usual[0] = usual[0] with { Limit = head >= 0 ? 45 * Degree : usual[0].Limit, Bias = hinge };
             joints = frame.ValidFor(ReachPoint.HeadPoint) ? usual : usual[..3];
         }
         if (joints.Length is not (3 or BackMoves) || moves.Length < joints.Length ||

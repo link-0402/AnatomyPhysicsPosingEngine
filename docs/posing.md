@@ -13,6 +13,7 @@ of it, use `ArmSolver` ([arm.md](arm.md)), which may refuse.
 | `ReachRig`, `ReachFrame`, `ReachPoint` | A live body's joints, pose and world transform for reaching. | new |
 | `BodyReach`, `FootTarget`, `KneelTarget` | Position the hips, squat, rise on tiptoe or kneel on both knees. | new |
 | `ReachGoal`, `BackJoint`, `ReachMiss` | Bend the back toward a point on the head or bring targets within reach of the hands. | new |
+| `ReachBounds`, `ReachPosture`, `ReachState` | Choose and keep a stance for a live reach. | new |
 | `MotionTransform`, `MotionMath` | A bone's transform; local and model space, interpolation, the wrist helper's roll. | both |
 | `PinChains` | Which bones bend for a dragged or held bone, and up to where. | both |
 | `PinSolver` | A hand or foot to an aim with its two-bone limb; any other bone with its strand; a tongue that slides out. | both |
@@ -151,6 +152,38 @@ or too little space. Both buffers then stay untouched.
 For forward pitch alone, `BodyReach.PitchForReach` takes the starting pivots from the bottom up, their shares
 of the bend, the pitch axis, shoulder, target, reach radius and maximum pitch in radians. Use one space
 throughout. It returns zero within reach and up to the maximum otherwise.
+
+### Choosing a stance
+
+```csharp
+Span<ReachMove> moves = stackalloc ReachMove[BodyReach.MaxMoves];
+Span<ReachMiss> misses = stackalloc ReachMiss[1];
+var bounds = new ReachBounds(groundY, Rise: .055f);
+var result = BodyReach.Solve(frame, [new(ReachPoint.HeadPoint, target, offset)], bounds, moves, misses, previous);
+```
+
+Use the goals of `BendBack`, or a single `Hips` goal to compare hip positions. Give the original pose and any
+foot pins. A successful solve returns both legs and any back turns in one list. Apply only `moves[..result.MoveCount]`.
+The world misses follow the goals in order. `Remaining` on the result is for the head if present, otherwise
+the first goal. Failure leaves both output spans alone.
+
+- `new ReachBounds(groundY)` allows squatting up to 0.28 and kneeling up to 68°. Set `Drop` or `Rise` to zero
+  to disable that movement and `Sit` to null to forbid kneeling. Distances are at size one, angles in radians.
+  The ground height and optional `Surface` plane are in world space. Both knees must stay on the positive side
+  of the plane. Automatic tiptoe needs both toes and a head or hip goal.
+- `KneeStop` measures forward from the root. By default the stop is 0.02 short of the target, at most 0.60.
+  A standing knee closer than 0.10 to the stop adds cost. Kneeling normally puts the knees up to 0.12 ahead.
+  For spread knees, a larger `KneeAhead` lets them advance to fit the prescribed back shape, still respecting
+  an explicit stop. `PreferredSit` centres the sitting cost around an angle and `FromBelow` penalizes reaching
+  down from above a head target. `SitForHeight` converts a hip joint height to an angle for a given spread.
+- The cost includes the bend needed from the hips, the amount of leg movement and the predicted shortfall.
+  For two hands it charges the shared bend once and both shortfalls separately. The live back reaches from
+  the first back joint. On the knees, `Hinge` reports the forward bend already applied above the pelvis.
+  Supplying `BackJoint` values prescribes the starting shape and slack instead.
+- Keep `result.Next` only when accepting the pose. `Next.Posture` gives the chosen distances and angle.
+  The same stance is tried first while the targets stay within 0.06 of where it was chosen. Beyond that,
+  a different stance must improve the cost by `Margin` (default 0.05). A forbidden or blocked stance loses
+  immediately. Pass `default` for a new interaction or after a break in posing.
 
 ## Threads
 
@@ -442,6 +475,7 @@ body and on a real Miqo'te rig.
 It replays the moves through full extension, deep squats, a toe rise and a transfer onto both knees, and checks
 the hips and knees against 24 side views.
 It checks three recorded head reaches, turns about a prescribed pose, separate arm lengths and bounded pitch.
+It also replays 75 stance choices on three body shapes and checks the knee stop, a blocking plane and retention.
 
 `-- steadytests` runs what a swing has to be worth and when the one kept is left: a body whose depth is told by how far the knee has swung.
 
