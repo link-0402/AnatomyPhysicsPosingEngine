@@ -23,6 +23,8 @@ static class ElbowTests
         NearlyStraight();
         PastAlready();
         BadAims();
+        PlacedAsBefore();
+        PlacedScaled();
         PlacedLikeTheGame();
         PlacedWhereAsked();
         PlacedSwingStops();
@@ -357,6 +359,69 @@ static class ElbowTests
 
     static ArmHang Hang(PosingTests.Figure body, ArmBones arm) => new(body.Pose[arm.Chest].Rotation, body.Pose[arm.Collar].Rotation, body.Pose[arm.Upper].Position,
         Vector3.Distance(body.Pose[arm.Upper].Position, body.Pose[arm.Fore].Position), Vector3.Distance(body.Pose[arm.Fore].Position, body.Pose[arm.Hand].Position));
+
+    // Keep every bit of the arm, including its helpers, swing room and strain, before and after the hand goes past a half turn.
+    static void PlacedAsBefore()
+    {
+        foreach (var (name, body, side) in Poses())
+        {
+            var arm = Arm(body, side);
+            var (start, hang, state) = (ArmTurns.Of(arm, body.Pose), Hang(body, arm), new ArmPlaceState());
+            ArmAsked ask = new(start.Wrist, start.Hand, start.Off, 0);
+            var first = ArmPlacer.Solve(arm, hang, ask, state, 0);
+            List<PlacedArm> frames = [first, ArmPlacer.Bend(arm, hang, start.Wrist, start.Off, Quaternion.Inverse(start.Fore) * start.Hand)];
+            foreach (int way in new[] { -1, 1 })
+            {
+                state.Reset();
+                foreach (int roll in new[] { 190, 181, 179, 182, 163, 98, 0 })
+                {
+                    var hand = Quaternion.Normalize(first.Arm.Fore * arm.Zero.HandRest * Quaternion.CreateFromAxisAngle(Vector3.UnitX, way * roll * Degree));
+                    frames.Add(ArmPlacer.Solve(arm, hang, ask with { Hand = hand }, state, 1 / 60f));
+                }
+                foreach (float reach in new[] { .75f, 1.4f, 0, .6f })
+                {
+                    var wrist = Vector3.Lerp(hang.Shoulder, start.Wrist, reach);
+                    frames.Add(ArmPlacer.Solve(arm, hang, new(wrist, start.Hand, default, way * 120), state, 1 / 60f));
+                }
+            }
+            ulong expected = name switch
+            {
+                "idle_l" => 0x4725EB7830EDF679, "idle_r" => 0x8741592E8231B460,
+                "hanging_l" => 0xB34B63BA3064AF8C, "hanging_r" => 0x16A451D14CF1F429,
+                "emote_l" => 0x7BEC9BD14A1D5012, "emote_r" => 0x638A4805712B9052,
+                "bent_l" => 0xA8120EF5ED669CAB, "bent_r" => 0x53CFF221113A6133,
+                "rolled_l" => 0x46E27A568D4EA5AE, "rolled_r" => 0x170117069F7FD099,
+                _ => throw new ArgumentOutOfRangeException(nameof(name))
+            };
+            var bits = CrowdBench.Digest(frames.ToArray());
+            Check($"placed arm unchanged, {name}", bits == expected, $"{bits:X16}");
+        }
+    }
+
+    static void PlacedScaled()
+    {
+        var body = Turned(PosingTests.Read.Value.Idle, "_l", Quaternion.Identity, 80, Quaternion.Identity);
+        var arm = Arm(body, "_l");
+        var local = MotionMath.LocalSpace(body.Rig, body.Pose);
+        // In the game the parent's scale stretches the child's offset, also when the two bones have different scales.
+        var upper = body.Pose[arm.Upper] with { Scale = new(1.3f, .9f, 1) };
+        var elbow = upper.Position + Vector3.Transform(upper.Scale * local[arm.Fore].Position, upper.Rotation);
+        var fore = body.Pose[arm.Fore] with { Position = elbow, Scale = new(.8f, 1, 1) };
+        var wrist = elbow + Vector3.Transform(fore.Scale * local[arm.Hand].Position, fore.Rotation);
+        body.Pose[arm.Upper] = upper;
+        body.Pose[arm.Fore] = fore;
+        body.Pose[arm.Hand] = body.Pose[arm.Hand] with { Position = wrist };
+        var start = ArmTurns.Of(arm, body.Pose);
+        var hang = Hang(body, arm);
+        ArmAsked ask = new(wrist, start.Hand, start.Off, 0);
+        var got = ArmPlacer.Solve(arm, hang, ask, new(), 0);
+        Check("unequally scaled bones reach the drawn elbow and wrist", got.Found &&
+            Vector3.Distance(got.Arm.Elbow, elbow) < 1e-5f && Vector3.Distance(got.Arm.Wrist, wrist) < 1e-5f);
+
+        var rig = new PoseRig("no helpers", [.. body.Rig.Bones.Select(b => b.Name is "n_hkata_l" or "n_hhiji_l" or "n_hte_l" ? b with { Name = "_" + b.Name } : b)]);
+        Check("the same arm without helper bones", ArmBones.For(rig, "j_te_l") is { ShoulderHelper: -1, ElbowHelper: -1, WristHelper: -1 } bare &&
+            ArmPlacer.Solve(bare, hang, ask, new(), 0) == got);
+    }
 
     static void PlacedLikeTheGame()
     {

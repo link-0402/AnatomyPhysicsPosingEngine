@@ -15,6 +15,7 @@ static partial class ArmTests
 
     static void Grasp(Action<string, bool, string> check, Scene s)
     {
+        NeutralGrasps(check, s);
         // Your own, out of the front of the hips; somebody's, pointing back at you from 40 cm ahead.
         GraspOn(check, s, "own shaft", new(0, .86f, .1f), new(0, .9f, .28f));
         GraspOn(check, s, "a shaft ahead", new(0, .95f, .36f), new(0, .95f, .16f));
@@ -29,6 +30,59 @@ static partial class ArmTests
         FingerStrokes(check, s);
         if (!s.Rig.Left) GameHand(check);
         ShaftRegion(check, s);
+    }
+
+    // Digest sees only the first element of an inline array. Include all five fingers, held, told and made again.
+    static object[] GraspFrame(ArmGrasp grasp, in GraspTold told, in ArmPose made)
+    {
+        var pose = grasp.Pose;
+        static Vector2[] Bends(Grip grip) => grip[..].ToArray();
+        return [grasp.State, grasp.Along, grasp.Room, pose, Bends(pose.Grip), told, Bends(told.Grip), made, Bends(made.Grip)];
+    }
+
+    static void NeutralGrasps(Action<string, bool, string> check, Scene s)
+    {
+        const float dt = 1 / 60f, deepest = .027f;
+        var grasp = new ArmGrasp(s.Rig);
+        var tube = TubeOf(s, new(0, .86f, .1f), new(0, .9f, .28f), 0);
+        foreach (var (toTip, right, left) in new[] {
+            (true, 0xF0561233CCF413C9UL, 0xD4FAED5332E41704UL),
+            (false, 0x56712D358B2C86FDUL, 0x5E6DDB54C5EA80E0UL) })
+            Stroke($"tube, thumb to {(toTip ? "tip" : "root")}", .45f, .28f, s.Rig.Left ? left : right,
+                at => grasp.Tube(s.Frame, tube, at, toTip, s.Points, s.Own, default, dt),
+                told => ArmGrasp.Build(s.Rig, s.Frame, tube, grasp.Along, told));
+
+        var ask = s.On(Hips, new(0, -.3f, 1));
+        var opening = new GraspOpening(ask.Spot, -ask.Outward, .006f);
+        foreach (var (inserted, right, left) in new[] {
+            (0b10, 0xF102D51A4646FB1DUL, 0x12A5EED00F9447B7UL),
+            (0b11, 0xFFCF04687AB65F5CUL, 0x1174BFB508A676F8UL),
+            (0b111, 0x60E6106CE12E5331UL, 0x84351CA70B81D467UL) })
+            Stroke($"finger mask {inserted}", .016f, .011f, s.Rig.Left ? left : right,
+                at => grasp.Finger(s.Frame, opening, at, deepest, inserted, s.Points, s.Own, dt),
+                told => ArmGrasp.Build(s.Rig, s.Frame, opening, grasp.Along, deepest, told));
+
+        void Stroke(string name, float middle, float width, ulong expected, Func<float, ArmState> take, Func<GraspTold, ArmPose> build)
+        {
+            int calls = 0;
+            ArmState state;
+            do state = take(middle);
+            while (state == ArmState.Searching && ++calls < 3000);
+            var frames = new List<object> { calls };
+            long bytes = 0;
+            for (int i = 0; i <= 60 && state == ArmState.Held; i++)
+            {
+                long before = GC.GetAllocatedBytesForCurrentThread();
+                if (i > 0) state = take(middle + width * MathF.Sin(i * dt * MathF.Tau * 2));
+                var told = grasp.Tell();
+                var made = build(told);
+                bytes += GC.GetAllocatedBytesForCurrentThread() - before;
+                frames.Add(GraspFrame(grasp, told, made));
+            }
+            var bits = CrowdBench.Digest(frames.ToArray());
+            check($"{s} {name} unchanged through two strokes", state == ArmState.Held && bits == expected, $"{state}, {bits:X16}");
+            check($"{s} {name} held, told and rebuilt without allocating", bytes == 0, $"{bytes} B");
+        }
     }
 
     // The shaft is a region of its own only when asked for, with every bone below its first.
