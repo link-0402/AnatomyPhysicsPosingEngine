@@ -109,6 +109,8 @@ Give each solve the original pose and vary the amount on the way up or down. The
   actual floor's world `GroundY`, even when shoes have raised the root. Give distances at size one, including
   knee and ankle heights above that floor (defaults 0.055 and 0.045). The shins lie back with room for the toes.
 - `Sit` is the thigh angle back from upright in radians. A negative angle puts the hips ahead of the knees.
+  During a transfer to a negative angle the thighs first come upright, then the hips ease forward.
+  Reversing `Transfer` follows the same path back.
   `KneeAhead` sets the forward limit from the root. Leave it out to keep the depth of a straight squat at `Drop`.
   `Spread` sets how far to each side the knees go. At zero they part a little as the body sits back.
   The longer thigh can go farther out so both knees reach the floor.

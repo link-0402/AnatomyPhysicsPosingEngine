@@ -20,6 +20,8 @@ static class BodyReachMotion
             new("kept kneel", Goal.Kneel, .002f),
             new("glide from standing onto both knees", Goal.Glide),
             new("glide from a squat onto both knees", Goal.Glide, drop: .2f),
+            new("glide from standing past upright and back", Goal.Glide, sit: -12 * MathF.PI / 180),
+            new("glide from a squat just past upright and back", Goal.Glide, drop: .2f, sit: -.02f),
         };
         foreach (float step in new[] { 0, .003f })
         {
@@ -160,7 +162,8 @@ static class BodyReachMotion
 
     enum Goal { Legs, Kneel, Glide, Head, Hand, Both }
 
-    sealed class Sweep(string name, Goal goal, float step = 0, float height = 0, float depth = .5f, float drop = 0)
+    sealed class Sweep(string name, Goal goal, float step = 0, float height = 0, float depth = .5f, float drop = 0,
+        float sit = .72f)
     {
         readonly float allowance = goal == Goal.Legs ? 2 : goal == Goal.Glide ? 20 : 10;
         float worst;
@@ -181,7 +184,7 @@ static class BodyReachMotion
             for (int i = 0; i < poses.Length; i++)
             {
                 var frame = new ReachFrame(rig, poses[i], MotionTransform.Identity, unit);
-                float transfer = MathF.Min(1, i / 200f);
+                float transfer = MathF.Max(0, 1 - Math.Abs(200 - i) / 200f);
                 int count;
                 if (goal == Goal.Legs)
                 {
@@ -203,8 +206,9 @@ static class BodyReachMotion
                 }
                 else if (goal == Goal.Glide)
                 {
-                    goals[0] = new(ReachPoint.HeadPoint, new Vector3(0, .4f, .35f) * unit);
-                    var kneel = new ReachPosture(Drop: drop, Sit: .72f, KneeAhead: .12f);
+                    var target = sit < 0 ? new Vector3(0, .7f, .6f) : new Vector3(0, .4f, .35f);
+                    goals[0] = new(ReachPoint.HeadPoint, target * unit);
+                    var kneel = new ReachPosture(Drop: drop, Sit: sit, KneeAhead: .12f);
                     var result = BodyReach.SolvePosture(frame, goals[..1], new(0), kneel, moves, misses, state, transfer: transfer);
                     state = result.Next;
                     count = result.MoveCount;

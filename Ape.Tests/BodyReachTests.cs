@@ -1016,6 +1016,7 @@ static class BodyReachTests
         {
             Retention(check, skeleton, rig, model);
             Glide(check, skeleton, rig, model);
+            PastUpright(check, skeleton, rig, model);
         }
 
         void One(float z, float y, Vector3 facing = default, bool hand = false, float rise = 0, bool locked = false, bool shaped = false)
@@ -1128,6 +1129,55 @@ static class BodyReachTests
             solved &= BodyReach.SolvePosture(frame, [goal], bounds, kneel, moves, misses, transfer: i / 50f).Found;
         long bytes = GC.GetAllocatedBytesForCurrentThread() - before;
         check("a prescribed glide allocates nothing", solved && bytes == 0, $"{bytes} B");
+    }
+
+    static void PastUpright(Action<string, bool, string> check, PoseRig skeleton, ReachRig rig, MotionTransform[] model)
+    {
+        var frame = new ReachFrame(rig, model, MotionTransform.Identity);
+        Span<ReachMove> moves = stackalloc ReachMove[BodyReach.LegMoves];
+        var target = new KneelTarget(0, -12 * MathF.PI / 180, .12f);
+        var legs = new[] { rig.Left, rig.Right };
+        var last = model;
+        bool held = true;
+        float sideways = 0, worst = 0;
+        for (int i = 0; i <= 400; i++)
+        {
+            float t = (200 - Math.Abs(200 - i)) / 200f;
+            var result = BodyReach.Kneel(frame, target with { Transfer = t }, moves);
+            var pose = Apply(skeleton, model, moves[..result.MoveCount]);
+            held &= result.Found;
+            foreach (var leg in legs)
+            {
+                var knee = pose[leg.Knee].Position;
+                var hip = pose[leg.Thigh].Position;
+                if (t <= .5f)
+                    held &= Planted(leg, model, pose);
+                if (t >= .5f)
+                {
+                    held &= MathF.Abs(knee.Y - .055f) < 1e-5f;
+                    sideways = MathF.Max(sideways, MathF.Abs(knee.X - hip.X));
+                }
+                if (t == 1)
+                    held &= MathF.Abs(knee.Z - .12f) < 1e-5f &&
+                        MathF.Abs(MathF.Atan2(knee.Z - hip.Z, hip.Y - knee.Y) - target.Sit) < 1e-5f;
+            }
+            for (int j = 0; j < pose.Length; j++)
+                worst = MathF.Max(worst, Vector3.Distance(last[j].Position, pose[j].Position));
+            last = pose;
+        }
+        check("both thighs pass through upright without swinging sideways on the way down or up",
+            held && sideways < .001f && worst < .02f, $"held {held}, sideways {1000 * sideways:F2} mm, step {1000 * worst:F2} mm");
+
+        var mid = target with { Transfer = .75f, Sit = 0 };
+        var upright = BodyReach.Kneel(frame, mid, moves);
+        var a = Apply(skeleton, model, moves[..upright.MoveCount]);
+        var justPast = BodyReach.Kneel(frame, mid with { Sit = -.0001f }, moves);
+        var b = Apply(skeleton, model, moves[..justPast.MoveCount]);
+        float change = 0;
+        for (int j = 0; j < a.Length; j++)
+            change = MathF.Max(change, Vector3.Distance(a[j].Position, b[j].Position));
+        check("crossing zero sit during the transfer keeps the same footing",
+            upright.Found && justPast.Found && change < .001f, $"{change * 1000:F2} mm");
     }
 
     static void Retention(Action<string, bool, string> check, PoseRig skeleton, ReachRig rig, MotionTransform[] model)

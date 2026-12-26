@@ -114,8 +114,20 @@ public static partial class BodyReach
         if (target.Transfer == 0)
             return Squat(frame, target.Drop, straight, moves, previous);
 
+        float t = target.Transfer * 2 - 1;
+        float sit = target.Sit;
+        if (target.HipY == null && sit < 0 && t is > 0 and < 1)
+        {
+            // Going straight from forward to backward can swing a knee either way round the hip.
+            // Settle upright first. Let the time past upright shrink to zero with the angle.
+            const float settle = 45 * Degree;
+            float upright = settle / (settle - sit);
+            sit = t <= upright ? 0 : sit * MotionMath.SmoothStep((t - upright) / (1 - upright));
+            t = MathF.Min(1, t / upright);
+        }
+
         Span<ReachMove> start = stackalloc ReachMove[LegMoves];
-        if (target.Transfer < 1 || target.KneeAhead == null)
+        if (t < 1 || target.KneeAhead == null)
         {
             if (!Squat(frame, target.Drop, straight, start, previous).Found)
                 return default;
@@ -134,12 +146,12 @@ public static partial class BodyReach
         if (!(low <= high))
             return default;
 
-        float cosine = MathF.Cos(target.Sit);
+        float cosine = MathF.Cos(sit);
         float want = target.HipY is { } y ? (y - frame.ToWorld(body).Y) / floor.Scale :
             MathF.Min(l + a * cosine, r + b * cosine);
         float height = Math.Clamp(want, low, high);
         float ahead = MathF.Min(Flat(a, height - l), Flat(b, height - r));
-        if (target.HipY == null && target.Sit < 0)
+        if (target.HipY == null && sit < 0)
             ahead = -ahead;
         float depth = target.KneeAhead is { } z ? z * frame.Unit - ahead - MathF.Max(floor.Depth(left.Hip), floor.Depth(right.Hip)) :
             floor.Depth(start[0].Translation);
@@ -147,7 +159,6 @@ public static partial class BodyReach
         var lk = left.Kneeling(floor, height - l, ahead, spread, false);
         var rk = right.Kneeling(floor, height - r, ahead, spread, true);
 
-        float t = target.Transfer * 2 - 1;
         Turns first, second;
         Vector3 lc = default, rc = default;
         if (t < 1)
