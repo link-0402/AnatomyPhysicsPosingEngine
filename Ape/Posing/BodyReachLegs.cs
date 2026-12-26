@@ -200,11 +200,14 @@ public static partial class BodyReach
             var natural = ahead.LengthSquared() > 1e-10f ? Vector3.Normalize(ahead) : LimbSwing.Natural(axis,
                 frame.Model[hips].Rotation * Quaternion.Conjugate(frame.Rig.Rest[hips].Rotation), LimbKind.Leg, right);
             var own = Across(upper, Unit(original, axis));
-            // Within three degrees of straight the animation's bend can change sides on a rounding error.
-            var from = own.Length() < .0523f * thigh ? previous : own;
-            var start = Unit(Across(from, axis), natural);
+            // Fade in the animated pole from 1.5 to 4.5 degrees. A hard cut here jumps on an idle.
+            float trust = MotionMath.SmoothStep(Math.Clamp((own.Length() / thigh - .02618f) / (.07846f - .02618f), 0, 1));
             float share = MotionMath.SmoothStep(Math.Clamp(down / (.12f * frame.Unit), 0, 1));
-            return Unit(Vector3.Lerp(start, natural, share), natural);
+            var live = Unit(Across(own, axis), natural);
+            var wanted = live * (trust * (1 - share)) + natural * share;
+            // Start in the same direction a held pose would settle on.
+            var kept = Unit(Across(previous, axis), Unit(wanted, natural));
+            return Unit(wanted + kept * ((1 - trust) * (1 - share)), natural);
         }
     }
 

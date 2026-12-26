@@ -82,6 +82,9 @@ if (args.Contains("posingtests")) {
 
 if (args.Contains("bodytests")) {
     BodyReachTests.Run(Check);
+    if (args.Length >= 3 && args[0] == "bodytests")
+        foreach (var idle in args.Skip(2))
+            BodyReachMotion.Run(args[1], idle, Check);
     Console.WriteLine(failed == 0 ? "all passed" : $"{failed} failed");
     return failed;
 }

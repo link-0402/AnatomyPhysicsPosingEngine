@@ -57,6 +57,7 @@ of it, use `ArmSolver` ([arm.md](arm.md)), which may refuse.
 Prepare a `ReachRig` once per skeleton with `ReachRig.Prepare(rig)`. Keep the local rest scales. In the game's pose
 each parent stretches its child's offset along its own axes before turning it. The two legs can have different lengths.
 Either knee can have a calf link (`j_asi_c`) between it and the ankle.
+Turn the body toward the target before solving. Forward is model +Z. Both knees share one floor height in world space.
 
 Each frame, `new ReachFrame(reachRig, model, root, unit)` borrows the current model transforms read-only. Their
 positions already include bone scale. Only `root` takes them to world metres, scaling along the model axes before
@@ -89,7 +90,8 @@ var result = BodyReach.Squat(frame, drop, straight, moves, previous);
   then rotate it by `Rotation` about the joint's new position. Both changes use model axes.
   `Hips` gives the achieved position, `Remaining` the requested position minus that, and `SupportError`
   the larger support miss, all in world metres. Start `previous` at `default` and keep `result.Next` only
-  for the pose shown, so a nearly straight knee can keep its direction.
+  for the pose shown. As the thigh comes off the hip-to-ankle line, the animated knee direction takes over
+  from the remembered one between 1.5° and 4.5°.
 - If the feet cannot both be held, a leg has no length, the pose is invalid or the buffer is too short,
   `Found` is false and the buffer stays untouched.
 
@@ -142,6 +144,7 @@ or too little space. Both buffers then stay untouched.
 - By default each back joint has 32° for a head goal, the neck 40° and the head 36°. Facing allows 35° more
   at the head and 10° more at each joint below. For hands alone the three back joints have 30° each.
   If the head is present it turns three quarters of the way back up, up to 55°.
+  With two hands the solver damps opposing corrections and gradually uses less of a joint near its limit.
 - To prescribe the shape and room to bend, supply five `BackJoint` values from `j_sebo_a` through `j_kao`.
   For hands alone you can give just the three back joints to leave the neck and head to the caller.
   `Bias` turns each branch about its moved pivot in model axes before reaching. `Limit` gives the radians
@@ -173,6 +176,7 @@ the first goal. Failure leaves both output spans alone.
   of the plane. Automatic tiptoe needs both toes and a head or hip goal.
 - `KneeStop` measures forward from the root. By default the stop is 0.02 short of the target, at most 0.60.
   A standing knee closer than 0.10 to the stop adds cost. Kneeling normally puts the knees up to 0.12 ahead.
+  A kept kneel allows 0.03 of sway at the inferred stop. An explicit stop still applies in full.
   For spread knees, a larger `KneeAhead` lets them advance to fit the prescribed back shape, still respecting
   an explicit stop. `PreferredSit` centres the sitting cost around an angle and `FromBelow` penalizes reaching
   down from above a head target. `SitForHeight` converts a hip joint height to an angle for a given spread.
@@ -476,6 +480,12 @@ It replays the moves through full extension, deep squats, a toe rise and a trans
 the hips and knees against 24 side views.
 It checks three recorded head reaches, turns about a prescribed pose, separate arm lengths and bounded pitch.
 It also replays 75 stance choices on three body shapes and checks the knee stop, a blocking plane and retention.
+
+`-- bodytests <reader folder> <idle recording> [more idle recordings]` runs each idle's local turns and body
+shift on all 18 vanilla skeletons. For each joint from the hips down to the toes and up to the shoulders and
+head it compares consecutive positions against the same joint's step in the idle. The extra step allowed is
+2 mm for shallow squats, tiny drops from zero and tiptoe, and 10 mm for a held kneel and for a head or one
+or two hands reaching from a fixed stance. Targets stand still or move 3 mm per frame. The kneel uses 2 mm of sway.
 
 `-- steadytests` runs what a swing has to be worth and when the one kept is left: a body whose depth is told by how far the knee has swung.
 

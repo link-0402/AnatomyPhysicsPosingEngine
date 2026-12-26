@@ -112,6 +112,7 @@ static class BodyReachTests
         Staggered(Check, idle.Rig, rig, model);
         Back(Check);
         BackOnRig(Check, idle, rig, lost, one);
+        HandSteps(Check, idle, rig);
         Pitch(Check);
         Choices(Check);
     }
@@ -467,6 +468,26 @@ static class BodyReachTests
         }
         check("near straight the knee keeps its side through extension", steady, "");
 
+        // A breath either side of three degrees should not swap the idle's pole for the foot's.
+        state = default;
+        var lastKnee = Vector3.Zero;
+        float jump = 0;
+        for (int i = 0; i < 80; i++)
+        {
+            float bend = (3 + .03f * MathF.Sin(i * .2f)) * MathF.PI / 180;
+            model[left.Knee] = model[left.Knee] with { Position = new(.1f + .2f * MathF.Tan(bend), .8f, 0) };
+            var answer = BodyReach.Squat(frame, .03f, false, moves, state);
+            moved = Apply(skeleton, model, moves[..answer.MoveCount]);
+            var knee = moved[left.Knee].Position;
+            if (i > 0)
+                jump = MathF.Max(jump, Vector3.Distance(lastKnee, knee));
+            lastKnee = knee;
+            state = answer.Next;
+            steady &= answer.Found && Planted(left, model, moved);
+        }
+        check("a constant squat stays still through three degrees", steady && jump < .002f, $"{jump * 1000:F2} mm");
+        model[left.Knee] = model[left.Knee] with { Position = new(.1f, .8f, 0) };
+
         var handles = frame with {
             Left = new FootTarget(model[left.Ankle].Position, Quaternion.Identity, Vector3.UnitZ, .4f),
             Right = new FootTarget(model[right.Ankle].Position, Quaternion.Identity, Vector3.UnitZ, .4f),
@@ -661,6 +682,55 @@ static class BodyReachTests
         check("reaching with the back allocates nothing", ok && bytes == 0, $"{bytes} B");
     }
 
+    static void HandSteps(Action<string, bool, string> check, PosingTests.Figure idle, ReachRig rig)
+    {
+        var frame = new ReachFrame(rig, idle.Pose, MotionTransform.Identity);
+        Span<ReachMove> moves = stackalloc ReachMove[BodyReach.BackMoves];
+        Span<ReachMiss> misses = stackalloc ReachMiss[2];
+        foreach (float step in new[] { .003f, .0003f })
+        {
+            var random = new Random(214);
+            Vector3 Spot() => new(random.NextSingle() - .5f, .2f + 1.4f * random.NextSingle(), .05f + .8f * random.NextSingle());
+            float worst = 0;
+            string where = "";
+            int half = (int)MathF.Round(.003f / step);
+            int worse = 0;
+            for (int i = 0; i < 2000; i++)
+            {
+                var a = Spot();
+                var b = Spot();
+                var last = Vector3.Zero;
+                for (int t = -half; t <= half; t++)
+                {
+                    var left = new ReachGoal(ReachPoint.LeftHand, a + Vector3.UnitX * (step * t), Radius: .52f);
+                    var right = new ReachGoal(ReachPoint.RightHand, b + Vector3.UnitY * (step * t), Radius: .48f);
+                    int count = BodyReach.BendBack(frame, [left, right], moves, misses);
+                    float l = MathF.Max(0, Vector3.Distance(left.Target, frame.Model[rig.LeftShoulder].Position) - left.Radius);
+                    float r = MathF.Max(0, Vector3.Distance(right.Target, frame.Model[rig.RightShoulder].Position) - right.Radius);
+                    if (misses[0].Remaining.LengthSquared() + misses[1].Remaining.LengthSquared() > l * l + r * r + 1e-6f)
+                        worse++;
+                    var head = frame.Model[rig.Back[0]].Position;
+                    var turn = Quaternion.Identity;
+                    for (int j = 0; j < count - 1; j++)
+                    {
+                        turn = moves[j].Rotation * turn;
+                        var offset = frame.Model[moves[j + 1].Bone].Position - frame.Model[moves[j].Bone].Position;
+                        head += Vector3.Transform(offset, turn);
+                    }
+                    float jump = Vector3.Distance(last, head);
+                    if (count != 5 || t > -half && !(jump <= worst))
+                    {
+                        worst = count == 5 && float.IsFinite(jump) ? jump : float.PositiveInfinity;
+                        where = $"{a}, {b}";
+                    }
+                    last = head;
+                }
+            }
+            check($"both shoulders follow separate {1000 * step} mm steps", worst < 4 * step + .002f && worse == 0,
+                $"{worst * 1000:F2} mm at {where}, {worse} worse than unbent");
+        }
+    }
+
     static void Pitch(Action<string, bool, string> check)
     {
         ReadOnlySpan<Vector3> pivots = [default, .12f * Vector3.UnitY, .25f * Vector3.UnitY];
@@ -830,6 +900,15 @@ static class BodyReachTests
         float knee = MathF.Max(bent[rig.Left.Knee].Position.Z, bent[rig.Right.Knee].Position.Z);
         check("a deep squat can still win with the full knee penalty", deep.Next.Posture?.Drop == .2f &&
             MathF.Abs(deep.Cost - (.7f + 30 * (knee - .01f))) < 1e-4f, $"{deep.Cost}, knee {knee}");
+
+        var low = new ReachGoal(ReachPoint.HeadPoint, new(0, .52f, .1f), new(0, -.034f, .09f));
+        var kneel = BodyReach.Solve(frame, [low], new(0), moves, misses);
+        var nearer = low with { Target = low.Target - .002f * Vector3.UnitZ };
+        var held = BodyReach.Solve(frame, [nearer], new(0), moves, misses, kneel.Next);
+        var limited = BodyReach.Solve(frame, [nearer], new(0, KneeStop: .075f), moves, misses, kneel.Next);
+        check("a kept kneel allows sway at the inferred stop and obeys an explicit one",
+            kneel.Next.Posture?.Sit != null && held.Next.Posture == kneel.Next.Posture &&
+            limited.Found && limited.Next.Posture?.KneeAhead <= .075f, $"{kneel.Next.Posture} to {held.Next.Posture}");
 
         var a = new ReachGoal(ReachPoint.LeftHand, new(.2f, .45f, .5f), Radius: .45f);
         var b = new ReachGoal(ReachPoint.RightHand, new(-.2f, .75f, .35f), Radius: .55f);

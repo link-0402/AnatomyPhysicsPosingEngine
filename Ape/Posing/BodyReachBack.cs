@@ -266,34 +266,35 @@ public static partial class BodyReach
     private static void BothShoulders(Span<Pivot> chain, in BackTarget left, in BackTarget right)
     {
         Span<Vector3> l = stackalloc Vector3[3], r = stackalloc Vector3[3];
-        Span<Pivot> best = stackalloc Pivot[BackMoves];
-        float least = float.PositiveInfinity;
-        for (int pass = 0; pass <= 14; pass++)
+        const float most = .25f;
+        // Scale the damping with the body. Nearly opposing rows can otherwise ask for a large
+        // turn either way on a change of a fraction of a millimetre.
+        float damping = .12f * (Vector3.DistanceSquared(chain[2].Point(left.Offset), chain[0].At) +
+            Vector3.DistanceSquared(chain[2].Point(right.Offset), chain[0].At)) + 1e-6f;
+        for (int pass = 0; pass < 14; pass++)
         {
             var a = chain[2].Point(left.Offset);
             var b = chain[2].Point(right.Offset);
             var toLeft = left.Target - a;
             var toRight = right.Target - b;
             float x = toLeft.Length() - left.Radius, y = toRight.Length() - right.Radius;
-            float cost = MathF.Max(0, x) * MathF.Max(0, x) + MathF.Max(0, y) * MathF.Max(0, y);
-            if (pass == 0 || cost < least)
-            {
-                chain.CopyTo(best);
-                least = cost;
-            }
-            if (pass == 14 || x < .0005f && y < .0005f)
+            if (x < .00005f && y < .00005f)
                 break;
 
             var dl = Unit(toLeft, default);
             var dr = Unit(toRight, default);
-            float ll = 1e-6f, lr = 0, rr = 1e-6f;
+            float ll = damping, lr = 0, rr = damping;
             for (int i = 0; i < 3; i++)
             {
-                l[i] = chain[i].Room > 0 ? Vector3.Cross(a - chain[i].At, dl) : default;
-                r[i] = chain[i].Room > 0 ? Vector3.Cross(b - chain[i].At, dr) : default;
-                ll += l[i].LengthSquared();
-                lr += Vector3.Dot(l[i], r[i]);
-                rr += r[i].LengthSquared();
+                // Take a joint out gradually as it runs out of room.
+                float weight = MathF.Min(1, chain[i].Room / most);
+                l[i] = Vector3.Cross(a - chain[i].At, dl);
+                r[i] = Vector3.Cross(b - chain[i].At, dr);
+                ll += weight * l[i].LengthSquared();
+                lr += weight * Vector3.Dot(l[i], r[i]);
+                rr += weight * r[i].LengthSquared();
+                l[i] *= weight;
+                r[i] *= weight;
             }
             float u, v;
             if (x > 0 && lr * x >= y * ll)
@@ -310,7 +311,7 @@ public static partial class BodyReach
             for (int i = 0; i < 3; i++)
             {
                 var axis = l[i] * u + r[i] * v;
-                float step = MathF.Min(chain[i].Room, MathF.Min(axis.Length(), .25f));
+                float step = MathF.Min(chain[i].Room, MathF.Min(axis.Length(), most));
                 if (!(step > 1e-5f))
                     continue;
                 Rotate(chain, i, Quaternion.CreateFromAxisAngle(Vector3.Normalize(axis), step));
@@ -320,7 +321,6 @@ public static partial class BodyReach
             if (!moved)
                 break;
         }
-        best[..chain.Length].CopyTo(chain);
     }
 
     /// <summary>

@@ -185,10 +185,11 @@ public static partial class BodyReach
             return winner;
         }
 
+        // A stop inferred from a moving goal may sway a little. The caller's limits still hold through ahead.
         private bool Allowed(ReachPosture pose) =>
             pose.Drop <= bounds.Drop && pose.Rise <= bounds.Rise && (pose.Rise == 0 || !Hands && frame.Rig.CanTiptoe) &&
             (pose.Sit == null || pose.Sit <= bounds.Sit && pose.Spread == bounds.Spread && pose.KneeAhead <= ahead &&
-                (pose.Spread > 0 || pose.KneeAhead <= MathF.Max(0, stop)));
+                (pose.Spread > 0 || pose.KneeAhead <= MathF.Max(0, stop) + .03f));
 
         private void Sitting(float sit, float margin)
         {
