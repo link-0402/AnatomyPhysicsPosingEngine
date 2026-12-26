@@ -30,6 +30,7 @@ static class ElbowTests
         PlacedAnywhere();
         PlacedLimitToLimit();
         PlacedTrembling();
+        PlacedPastHalfTurn();
         PlacedBreathing();
         PlacedBadly();
         SwungHelper();
@@ -556,6 +557,45 @@ static class ElbowTests
             }
         }
         Check("a hand trembling at the end of its roll only trembles", worst < 1.1f, $"{worst:F2} degrees a frame at most for 1 asked");
+    }
+
+    /// <summary>A roll begun past a half turn comes back to the side it can be had on, and one swaying about the half turn stays on its side.</summary>
+    static void PlacedPastHalfTurn()
+    {
+        var body = PosingTests.Read.Value.Idle;
+        float off = 0;
+        int over = 0;
+        foreach (var side in new[] { "_l", "_r" })
+        {
+            var arm = Arm(body, side);
+            var (start, hang) = (ArmTurns.Of(arm, body.Pose), Hang(body, arm));
+            var fore = ArmPlacer.Solve(arm, hang, new(start.Wrist, start.Hand, start.Off, 0), new(), 0).Arm.Fore;
+            Quaternion Hand(float roll) => Quaternion.Normalize(fore * arm.Zero.HandRest * Quaternion.CreateFromAxisAngle(Vector3.UnitX, roll * Degree) * Quaternion.CreateFromAxisAngle(Vector3.UnitZ, .3f));
+            Quaternion Got(float roll, ArmPlaceState state, float seconds) => ArmPlacer.Solve(arm, hang, new(start.Wrist, Hand(roll), start.Off, 0), state, seconds).Arm.Hand;
+            foreach (var way in new[] { -1, 1 })
+                foreach (var fps in new[] { 13, 60 })
+                {
+                    foreach (var first in new[] { 163, 180, 190, 200 })
+                    {
+                        var state = new ArmPlaceState();
+                        for (int i = 0; i < fps; i++)
+                            Got(way * first, state, 1f / fps);
+                        for (int i = 0; i < 2 * fps; i++)
+                            Got(way * 163, state, 1f / fps);
+                        off = MathF.Max(off, Degrees(Got(way * 163, state, 1f / fps), Hand(way * 163)));
+                    }
+                    var swaying = new ArmPlaceState();
+                    var last = Got(way * 172, swaying, 1f / fps);
+                    for (int i = 1; i < 40 * fps; i++)
+                    {
+                        var got = Got(way * (180 - 8 * MathF.Cos(i * 2f / fps)), swaying, 1f / fps);
+                        if (Degrees(got, last) > 4) over++;
+                        last = got;
+                    }
+                }
+        }
+        Check("a hand begun past a half turn ends as asked", off < .1f, $"{off:F2} degrees off at most");
+        Check("a hand swaying about a half turn stays on its side", over == 0, $"{over} frames going over");
     }
 
     /// <summary>A still arm on a breathing body, its elbow swung by hand: it breathes too, and doesn't wave.</summary>

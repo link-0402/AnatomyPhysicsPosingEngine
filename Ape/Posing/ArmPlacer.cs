@@ -51,7 +51,7 @@ public static class ArmPlacer
     /// <summary>How much faster than asked a hand turns where it has to turn over, and the most the upper arm's roll changes for its helper, degrees a second.</summary>
     public const float TurnPace = 720;
 
-    // A roll this near a half turn keeps the side it was on.
+    // A roll shown this near a half turn keeps its side, as long as the other side can't have the one asked for either.
     private const float RoundBack = 150;
     private const float MostRoll = (HandRoll + ForeRoll) * ArmRig.Degree;
     // How far the shoulder's helper follows the upper arm round before it takes the shorter way.
@@ -91,7 +91,7 @@ public static class ArmPlacer
         var hinged = bent.Fore;
         var turned = Quaternion.Normalize(Quaternion.Inverse(hinged) * bent.Hand);
         var free = ArmPose.Wrist(arm.Zero.HandRest, hinged, bent.Hand);
-        if (state.Wrist is { } before && MathF.Abs(free.X) > RoundBack * ArmRig.Degree && MathF.Abs(before.Shown.X) > RoundBack * ArmRig.Degree && free.X * before.Shown.X < 0)
+        if (state.Wrist is { } before && MathF.Abs(free.X) > MostRoll && MathF.Abs(before.Shown.X) > RoundBack * ArmRig.Degree && free.X * before.Shown.X < 0)
             free.X += MathF.Tau * MathF.Sign(before.Shown.X);
         var wrist = new Vector3(Math.Clamp(free.X, -MostRoll, MostRoll), free.Y, free.Z);
         var bend = MathF.Sqrt(wrist.Y * wrist.Y + wrist.Z * wrist.Z);
