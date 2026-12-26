@@ -342,6 +342,8 @@ On a recorded body the arm comes out where it was, to a thousandth of a millimet
 
 ## The way there
 
+For a driver that handles the way there, changes of hold and the return, see [Showing an arm of your own](posing.md#showing-an-arm-of-your-own).
+
 ```csharp
 var way = new ArmWay(rig);                     // one per hand
 
@@ -385,17 +387,20 @@ into an opening.
 
 ```csharp
 var grasp = new ArmGrasp(rig) { Regrip = true };   // one per hand
-var tube = new GraspTube();                        // filled every frame
-tube.Set(parts.Tube, model, modelToWorld);         // or tube.Add(middle, radius) ring by ring, root to tip
+var tube = new GraspTube();
 
-grasp.Tube(frame, tube, share, thumbToTip, clearance, own, shaftParts, seconds);   // share: 0 the root, 1 the tip
-var shown = grasp.Show(frame, model, modelToWorld, seconds);
-if (shown.Reaches) shown.Write(rig, frame, model, modelToWorld);
+// Each frame
+var frame = rig.Read(model, modelToWorld);
+if (parts.Shaft is { } shaft) tube.Set(shaft, shaftModel, shaftToWorld);
+else tube.Clear();
+grasp.Tube(frame, tube, share, thumbToTip, clearance, own, shaftParts, seconds);   // 0 at the root, 1 at the tip
+var progress = grasp.Show(frame, model, modelToWorld, seconds, clearance);
 ```
 
+You can also fill the tube by hand with `Clear()` then `Add(middle, radius)` ring by ring from root to tip.
 For an opening use `grasp.Finger(frame, opening, depth, deepest, inserted, clearance, own, seconds)` in place
-of `Tube`. Call `Show` in every state. It keeps the last arm through a loss and uses `ArmFlow` to take up a new
-hold. See [Showing a grasp](posing.md#showing-a-grasp) for what to write during a search or after refusal.
+of `Tube`. Call `Show` in every state. It writes the model through `ArmDriver`. After `Release()` keep calling
+`Show` until `ArmProgress.Home`. See [Showing a grasp](posing.md#showing-a-grasp) for the full loop.
 
 - The hand follows from a few numbers exactly. Round a tube the palm lies on it across the fingers' roots, pressed in
   1 mm, and each finger closes until it first touches the tube, measured on the tube itself, walked in 6 degree
@@ -433,7 +438,7 @@ be better by a margin. An ordinary held frame asks about 35 questions round a tu
 
 With `Regrip` enabled, when `Room` falls below −30 mm the hand searches again while still held. The search
 gets the usual query budget in addition to following the stroke. It checks the winner again before changing
-grips. The solved `Pose` can change at once, so write the arm from `Show` through the change.
+grips. The solved `Pose` can change at once. `Show` eases the arm over even while the state stays `Held`.
 
 `grasp.Tell()` gives the choices, the fingers and how the hand lies on what it holds. `ArmGrasp.Build(rig, frame, tube, share, told)`
 (or with the opening and depth) makes the same hand on a rig of bones alone, to a thousandth of a millimetre, at whatever

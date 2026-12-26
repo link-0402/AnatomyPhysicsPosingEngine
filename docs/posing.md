@@ -305,46 +305,88 @@ palm miss, then hand turn left, then clearance and strain. Changing sides takes 
 can't win at the expense of the turn. Near a half turn a small sway can move the correction from one end
 of the wrist's roll to the other. The margin on palm miss includes the distance between those two spots.
 
+## Showing an arm of your own
+
+For a live `ArmPose`, keep one `ArmDriver` per arm. For a hand round a tube or fingers in an opening,
+[`ArmGrasp` has its own driver](#showing-a-grasp). These types live in `Ape`. Both recipes write straight into the model.
+
+Start each frame with the current animation in `model`, one `Matrix4x4` per bone in the `ArmRig`'s order.
+Read the frame before writing the arm. Here the target comes from an [`ArmTold`](arm.md#an-arm-told-to-another-machine).
+You can also pass a held `ArmSolver.Pose` straight to `Write`.
+
+```csharp
+// Once per arm
+var driver = new ArmDriver(rig);
+
+// Each frame, including the way back
+var frame = rig.Read(model, modelToWorld);
+ArmPose target = holding ? rig.Build(frame, told, out _) : default;
+var progress = driver.Write(frame, target, model, modelToWorld, seconds,
+    clearance, own, changed: switched, pushed: acceleration);
+```
+
+- Pass the bodies the arm can meet as an `IBodyClearance` in the common space of `modelToWorld`.
+  `own` lists the parts of this arm to leave out. Without a clearance the way still goes round the trunk by the front.
+  For a hand going round a tube, pass `tube: tube` and include the tube's parts in the exclusions.
+- Set `changed` once when switching to another arm. Leave it false while the same hold moves. Where
+  [`ArmFlow.Straight`](arm.md#the-last-step) allows it the hand goes straight over. Otherwise it slows to a
+  stand and takes an [`ArmWay`](arm.md#the-way-there) from the last arm drawn. Keep giving it the new target.
+- For a fast stroke give `pushed` the acceleration you asked for in m/s². For a straight stroke use
+  `MathF.Abs(speed - lastSpeed) / seconds` with signed speeds in m/s. Start from zero speed. Leave out
+  the body's own motion and the jump between holds. Without this allowance the flow can hold back each reversal.
+- To let go, pass `default` for the target until `ArmProgress.Home`. A hand still on its way slows before
+  turning back. On valid frames the return ends within 1.7 s even when the animation keeps moving.
+
+`Write` and `Show` return the same `ArmProgress`.
+
+| Progress | What the caller does |
+| --- | --- |
+| `Moving` | Use the model as returned. Keep calling each frame. While looking for a way the driver keeps the last arm drawn, or leaves the animation alone on a first reach. |
+| `There` | The arm has reached the hold. Keep supplying it each frame so the hand follows it. |
+| `Home` | The animation is untouched. After release you can stop calling. |
+
+`ArmWay.Write` blends the fingers and helper bones with the animation. `driver.Shown` is the arm before that
+blend. Writing it again would undo the blend. Skip any separate way or flow for an arm the driver writes.
+If the frame is unreadable, keep calling with the full model. The driver keeps the last arm for up to
+.25 s, then tries to read the animation for the way home. If that too fails it stops writing.
+
 ## Showing a grasp
 
-For a hand round a tube or fingers in an opening use [`ArmGrasp`](arm.md#round-a-shaft-into-an-opening) in
-`Ape`. Keep one per hand. Call `Tube`, `TubeToward` or `Finger` once a frame, then `Show` in every state.
-Give it the same animated model matrices and root transform that `rig.Read` used, before writing the arm.
+Keep one [`ArmGrasp`](arm.md#round-a-shaft-into-an-opening) per hand. While you want the hold, ask once
+per frame and call `Show` whatever the answer. Give both calls the same frame and bodies.
 
 ```csharp
 // Once per hand
 var grasp = new ArmGrasp(rig) { Regrip = true };
 
-// Each frame
+// Each frame, with the tube filled from this frame's bones
 var frame = rig.Read(model, modelToWorld);
-var state = grasp.Tube(frame, tube, share, thumbToTip, clearance, own, tubeParts, seconds);
-var shown = grasp.Show(frame, model, modelToWorld, seconds);
-if (shown.Reaches)
-    shown.Write(rig, frame, model, modelToWorld);
+if (wantHold)
+    grasp.Tube(frame, tube, share, thumbToTip, clearance, own, tubeParts, seconds);
+else if (lettingGo)
+    grasp.Release();
+var progress = grasp.Show(frame, model, modelToWorld, seconds, clearance);
 ```
 
-| State | What to write |
+Set `lettingGo` once when `wantHold` changes to false. Keep calling `Show` with the live animation and bodies
+until `ArmProgress.Home`. Keep filling the same tube on the way back too.
+`tubeParts` lists the parts the tube stands for in the body queries. Leave it empty
+if the tube is separate. The way checks both the palm against the tube and the arm and fingers against
+the bodies. The hand can leave the tube during a change and a clear way isn't always possible.
+
+Use `TubeToward` for a preferred side or `Finger` for an opening in place of `Tube`. The grasp works out
+`pushed` from the movement along the tube or the change in depth. `Show` does the only write.
+
+| `grasp.State` | What happens when you call `Show` |
 | --- | --- |
-| `None` | Keep writing the return to the animation. This includes a frame with an empty tube. |
-| `Searching` | On a first search leave the animation alone. After `Lost`, keep writing the last arm shown. After a change of thumb or fingers, continue the return. |
-| `Held` | Write the pose from `Show`. A first hold starts from the current animation. A retake, even partway through a return, sets out from the last arm shown. |
-| `Lost` | Write the last arm shown, held still in body space. Keep asking each frame. |
-| `Refused` | Write the return, then leave the animation alone through retries. The first hold after the return starts from that frame's animation. |
+| `None` | Release or an empty tube sends the arm home. An unreadable frame gets the short wait described above. |
+| `Searching` | A first search leaves the animation alone. After `Lost` the hand stays where drawn. After changing thumb or fingers the return continues. |
+| `Held` | A first reach starts from the current animation. A retake or replacement goes over from the arm last drawn. The grip can be `Held` while the arm is still `Moving`. |
+| `Lost` | The last arm drawn stays still, fingers and helpers included. Keep asking so the grasp can recover or search again. |
+| `Refused` | The arm goes home while the grasp retries. Once home, the next hold starts from that frame's animation. |
 
-To let go, call `Release()` once and stop asking for a grasp. Keep calling `Show` each frame with the live
-animation and write every result that reaches. On a valid frame, `!shown.Reaches` says the arm is back.
-Leave the animation alone from that frame on. Keep the grasp until then.
-
-`Show` owns the whole trip. It uses [`ArmFlow`](arm.md#the-last-step) and takes an `ArmWay` when the direct
-route is too far, too hard on the joints or crosses the tube. During the change the hand can be off the
-tube or pass into it. `Pose` remains the last solved arm, available through a loss. Only call `Tell()` while
-held. It describes the solved grasp so each screen can ease the change itself.
-
-If you already drive an `ArmWay` of your own, choose one driver for the whole hold. Either let `Show`
-handle it from the first reach through the return, or skip `Show` and give your way the solved `Pose`.
-In the latter case keep the last arm you wrote through loss and search. Start retakes and replacements
-from there, even when the state stays `Held`, and drive the way back yourself on refusal or release.
-Putting the result of `Show` through a second way or flow eases the same change twice.
+`grasp.Pose` stays available through a loss. Only call `grasp.Tell()` while held. It describes the solved
+grasp so each screen can ease the change itself.
 
 With `Regrip` enabled, more than 30 mm of arm depth beyond the allowed press starts another search.
 The old grip keeps following the stroke and the state stays `Held`. A replacement must work at the place
@@ -352,6 +394,23 @@ still held and both ends of the recent stroke, with at least 3 mm to spare under
 the stroke range. If the joints run out of reach, the hand tries the previous grip before reporting `Lost`.
 `Show` eases over either way. If none works, the arm keeps its grip and can try again after a second.
 By default a held arm only adjusts its choices locally.
+
+## Finding the way on another thread
+
+By default `Write` and `Show` spread the search over frames, with about 250 body queries per call.
+This is separate from the grasp's search for a hold. To supply the way yourself, pass `queries: 0` to
+`Write` or `Show` and use the same driver throughout (`grasp.Driver` for a grasp).
+
+1. Keep a copy of the animation from **before** the write. Afterwards get `var request = driver.Request(out var start, out var end)`.
+   Zero means there's nothing to find. Start one search per new request number.
+2. Give the worker its own `ArmWay` made with the same rig. Pass the copy, root transform, both poses and a
+   frozen view of the bodies, exclusions and tube. If `start.Reaches`, write `start` into the copy and read
+   the frame again. Otherwise use the animation as it is.
+3. Call `way.Find` with that frame, the copy and `end` until it returns true. For a grasp or a driver given
+   a tube, use `way.FindGrasp` with the same exclusions, including the tube's parts, and the tube or `null`
+   for an opening. Even on the way home the search runs from the animation to `end`.
+4. On the drawing thread call `driver.Take(request, ref way)`. On success `way` is now a spare ready for
+   another search. A late answer can be refused. Call `way.Release()` before reusing a refused way.
 
 ## Contact with bodies
 
@@ -525,6 +584,9 @@ Each guard's `PosedSurface` shares the surface it was given: a second limb costs
 body and on a real Miqo'te rig.
 
 `-- elbowtests` covers the placed arm, palm and collar, capsule clearance, swing repairs and choice of grip.
+
+`-- drivertests` covers reaching, changing arms, turning back and handing over a way.
+`-- graspshowtests` checks the bones written on reaches, retakes, strokes and returns. It also runs in `-- grasptests`.
 
 `-- steadytests` runs what a swing has to be worth and when the one kept is left: a body whose depth is told by how far the knee has swung.
 
