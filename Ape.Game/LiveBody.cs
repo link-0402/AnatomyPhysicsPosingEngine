@@ -15,7 +15,7 @@ public sealed class LiveBody(CharacterCapture capture) {
 
     sealed record Result(CharacterBody? Body, SurfaceMesh? Surface, string? Failure, double Read, double Took);
 
-    nint followed;
+    nint followed, drawn;
     uint person;
     long checkAt;
     // The signature last read, or being read, and the one Body was read for.
@@ -23,7 +23,7 @@ public sealed class LiveBody(CharacterCapture capture) {
     // When to read once more though the signature is the same.
     Retry retry = new();
     // Penumbra said what the files of the last copy stand for, or isn't there to ask.
-    bool answered;
+    bool answered, outdated;
     Task<Result>? reading;
 
     public CharacterBody? Body { get; private set; }
@@ -41,12 +41,18 @@ public sealed class LiveBody(CharacterCapture capture) {
     /// </summary>
     public bool Update(nint character) {
         uint who = CharacterCapture.Person(character);
-        if (character != followed || who != person) {
+        nint draw = CharacterCapture.DrawObject(character);
+        if (character != followed || who != person || who == 0xE0000000 && draw != drawn) {
             // A read still running finishes unseen.
             (followed, person, checkAt, reading) = (character, who, Environment.TickCount64 + SettleMs, null);
             (signature, installed, retry) = (0, 0, new());
             (Body, Surface, Failure, Times) = (null, null, null, default);
         }
+        else if (draw != drawn && reading != null) {
+            // A replacement can wear the same files. The old worker's answer still belongs to the old draw.
+            outdated = true;
+        }
+        drawn = draw;
         if (character == 0) return false;
         if (reading is { IsCompleted: true }) Finish(reading.Result);
         if (reading == null && Environment.TickCount64 >= checkAt) Check();
@@ -66,6 +72,7 @@ public sealed class LiveBody(CharacterCapture capture) {
     public void ReadAgain() {
         capture.Forget();
         (checkAt, installed) = (0, 0);
+        outdated = reading != null;
         retry.Anew();
     }
 
@@ -82,13 +89,14 @@ public sealed class LiveBody(CharacterCapture capture) {
         if (changed) retry = new();
         else retry.Started();
         signature = found;
+        outdated = false;
         reading = Task.Run(() => Read(input));
     }
 
     void Finish(Result result) {
         reading = null;
         // The character changed meanwhile, as when a redraw loads its models one by one: this is no body of its.
-        if (capture.Signature(followed) != signature) {
+        if (outdated || capture.Signature(followed) != signature) {
             (signature, checkAt) = (0, 0);
             return;
         }

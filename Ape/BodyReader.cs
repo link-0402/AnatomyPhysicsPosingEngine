@@ -51,31 +51,36 @@ public sealed class BodyReader(Func<string, byte[]?> gameFile) {
     /// <summary>Opens a model before masks and shapes. Throws if the file is missing, unreadable or keeps changing.</summary>
     public DecodedModel OpenModel(string file) => (DecodedModel)Load(file, false, null);
 
-    public CharacterBody Read(CharacterInput input) => Read(input, null);
+    public CharacterBody Read(CharacterInput input) => Prepare(OutfitInput.From(input), null, false).Body;
 
     /// <summary>
     /// The body's measures without the body, on the calling thread, one person at a time. Decoded models have their own
     /// arrays so concurrent callers can use them. Only the race file is kept. The buffers stay for the next one until Release.
     /// </summary>
-    public BodyMeasures Measure(CharacterInput input) {
-        lock (measuring) {
-            using var _ = scratch.Open();
-            var body = Read(input, scratch);
-            return new(body, BodyShape.Measure(body, scratch), BodyParts.Measure(body, scratch));
-        }
-    }
+    public BodyMeasures Measure(CharacterInput input) => Measure(OutfitInput.From(input), Make.Measures, false).Measures!;
 
     /// <summary>
     /// As Measure, and the body's surface to hit with it, or that alone. When only the surface goes wrong the measures are there all the
     /// same. The surface makes more garbage than the measures, 10 MB for the game's own clothes and about 50 for a mod's: only for who
     /// needs it.
     /// </summary>
-    internal HitReading MeasureHits(CharacterInput input, bool alone) {
+    internal HitReading MeasureHits(CharacterInput input, bool alone) =>
+        Measure(OutfitInput.From(input), alone ? Make.Hits : Make.Both, false);
+
+    /// <summary>
+    /// Copy the resolved input once on a worker for an outfit nobody needs to keep. The crowd can ask for hits
+    /// later from this same copy. If the skin is wanted too, give it OutfitAnswer.Ready with the shared outfit.
+    /// </summary>
+    public OutfitAnswer PrepareMeasures(ulong signature, OutfitInput input) => new(signature, this, input.Copy());
+
+    internal HitReading Measure(OutfitInput input, Make what, bool drawn) {
         lock (measuring) {
             using var _ = scratch.Open();
-            var body = Read(input, scratch);
-            var measures = alone ? null : new BodyMeasures(body, BodyShape.Measure(body, scratch), BodyParts.Measure(body, scratch));
-            return Outfit.Hits(body, measures);
+            var outfit = Prepare(input, scratch, drawn);
+            if (outfit.Revision != 0) return outfit.Read(what);
+            var body = outfit.Body;
+            var measures = what == Make.Hits ? null : new BodyMeasures(body, BodyShape.Measure(body, scratch), BodyParts.Measure(body, scratch));
+            return outfit.Read(what, measures);
         }
     }
 
@@ -95,9 +100,7 @@ public sealed class BodyReader(Func<string, byte[]?> gameFile) {
         return outfit;
     }
 
-    CharacterBody Read(CharacterInput input, Scratch? scratch) => Prepare(OutfitInput.From(input), scratch, false).Body;
-
-    Outfit Prepare(OutfitInput input, Scratch? scratch, bool keep) {
+    Outfit Prepare(OutfitInput input, Scratch? scratch, bool drawn) {
         var slots = input.Slots;
         var models = new DecodedModel?[slots.Length];
         var errors = new string?[slots.Length];
@@ -120,7 +123,7 @@ public sealed class BodyReader(Func<string, byte[]?> gameFile) {
             if (model.Hidden) continue;
             int first = firstSlot[model.File];
             (models[i], errors[i]) = (models[first], errors[first]);
-            if (races != null || models[i] is not { } loaded || !keep && loaded.Version == DecodedModel.V5) continue;
+            if (races != null || models[i] is not { } loaded || !drawn && loaded.Version == DecodedModel.V5) continue;
             var made = BodyLabels.Model(model.GamePath ?? model.File);
             ushort race = made?.Race ?? fallback;
             if (race == 0 || race == input.Race || made is { Kind: 'b', Set: 3 }) continue;
@@ -131,7 +134,7 @@ public sealed class BodyReader(Func<string, byte[]?> gameFile) {
             }
         }
 
-        if (!keep) return Build(0, input, models, errors, races, raceError, scratch);
+        if (!drawn) return Build(0, input, models, errors, races, raceError, scratch, false);
 
         // A live outfit holds its decoded files. Their identity includes disk stamps and explicit invalidation.
         lock (outfits) {
@@ -139,22 +142,25 @@ public sealed class BodyReader(Func<string, byte[]?> gameFile) {
                 if (!outfits[i].TryGetTarget(out var known)) outfits.RemoveAt(i);
                 else if (known.Matches(input, models, races)) return known;
             }
-            var outfit = Build(++revision, input, models, errors, races, raceError, null);
+            // A skin may have been opened while a measurement waited its turn. Only bind in scratch if it wasn't.
+            if (scratch != null) return Build(0, input, models, errors, races, raceError, scratch, true);
+            var outfit = Build(++revision, input, models, errors, races, raceError, null, true);
             if (raceError == null && !errors.Any(e => e != null)) outfits.Add(new(outfit));
             return outfit;
         }
     }
 
     static Outfit Build(long revision, OutfitInput input, DecodedModel?[] models, string?[] errors,
-        RaceDeformer? races, string? raceError, Scratch? scratch) {
-        bool skin = revision != 0;
-        var (bones, byName, rest) = Merge(input.Partials, skin);
+        RaceDeformer? races, string? raceError, Scratch? scratch, bool worn) {
+        var indices = worn ? new List<(int, int)>() : null;
+        var (bones, byName, rest) = Merge(input.Partials, revision != 0, indices);
         if (bones.Length is 0 or > ushort.MaxValue) throw new ArgumentException("A character needs a skeleton.", nameof(input));
         var problems = new List<string>();
         bool whole = true;
         var missing = new SortedSet<string>(StringComparer.Ordinal);
         var unknown = new SortedSet<int>();
-        return new(revision, input, models, races, bones, rest, Bind, Project);
+        var map = indices == null ? null : new OutfitMap(input.Partials, [.. indices]);
+        return new(revision, input, models, races, bones, rest, map, Bind, Project);
 
         BoundSlot[] Bind() {
             var slots = new BoundSlot[input.Slots.Length];
@@ -178,7 +184,7 @@ public sealed class BodyReader(Func<string, byte[]?> gameFile) {
                 var key = (model, mask, race);
                 DrawnModel? drawn = null;
                 if (!shared.TryGetValue(key, out var same)) {
-                    try { drawn = new(model, mask, scratch, outfit: skin); }
+                    try { drawn = new(model, mask, scratch, outfit: worn); }
                     catch (Exception e) when (e is NotSupportedException or InvalidDataException) {
                         problems.Add($"{name}: {e.Message}");
                         whole = false;
@@ -365,7 +371,8 @@ public sealed class BodyReader(Func<string, byte[]?> gameFile) {
 
     // The body projection uses each partial's own reference matrix. Skin chains follow their nearest
     // body ancestor instead, composing scale and rotation separately as the game does.
-    static (Bone[] Bones, Dictionary<string, int> ByName, BoneTransform[] Anchored) Merge(CapturedPartial[] partials, bool skin) {
+    static (Bone[] Bones, Dictionary<string, int> ByName, BoneTransform[] Anchored) Merge(
+        CapturedPartial[] partials, bool skin, List<(int, int)>? indices) {
         var bones = new List<Bone>();
         var byName = new Dictionary<string, int>(StringComparer.Ordinal);
         var rest = new List<BoneTransform>();
@@ -389,6 +396,7 @@ public sealed class BodyReader(Func<string, byte[]?> gameFile) {
                     }
                 }
                 if (!byName.TryAdd(name, bones.Count)) continue;
+                indices?.Add((ordinal, b));
                 bones.Add(new(name, parent >= 0 ? byName[skeleton.Bones[parent]] : -1, at[b]));
                 if (skin) rest.Add(chain[b]);
             }

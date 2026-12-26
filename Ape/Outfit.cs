@@ -36,6 +36,9 @@ public sealed record OutfitInput(ushort Race, CapturedPartial[] Partials, ModelS
 /// <summary>A hidden or missing file has no model or meshes. The slot itself keeps its place.</summary>
 public readonly record struct BoundSlot(int Slot, ModelInput Input, ushort MadeFor, DecodedModel? Model, ReadOnlyMemory<BoundMesh> Meshes);
 
+/// <summary>Just the skeleton and where to find each bone. The crowd keeps this after measuring.</summary>
+sealed record OutfitMap(CapturedPartial[] Partials, (int Partial, int Bone)[] Indices);
+
 /// <summary>
 /// What one skeleton wears. Keep this while using its skin. Body and Measures are made once, on first use on a worker.
 /// The measures can outlive the outfit without keeping it or its files.
@@ -46,6 +49,7 @@ public sealed class Outfit {
     readonly Lazy<BodyMeasures> measures;
 
     internal OutfitInput Input { get; }
+    internal OutfitMap? Map { get; }
     readonly DecodedModel?[] models;
     readonly RaceDeformer? races;
 
@@ -64,18 +68,23 @@ public sealed class Outfit {
     public BodyMeasures Measures => measures.Value;
 
     internal Outfit(long revision, OutfitInput input, DecodedModel?[] models, RaceDeformer? races,
-        Bone[] bones, BoneTransform[] rest, Func<BoundSlot[]> bind, Func<BoundSlot[], CharacterBody> project) {
+        Bone[] bones, BoneTransform[] rest, OutfitMap? map, Func<BoundSlot[]> bind, Func<BoundSlot[], CharacterBody> project) {
         (Revision, Input, this.models, this.races, Bones, Rest) = (revision, input, models, races, bones, rest);
+        Map = map;
         slots = new(bind);
         body = new(() => project(slots.Value));
         measures = new(() => Body.Measures());
     }
 
-    // Surfaces expire on their own, even while the skin is still needed.
-    internal HitReading MeasureHits(bool alone) => Hits(Body, alone ? null : Measures);
+    internal HitReading Read(Make what) => Read(what, what == Make.Hits ? null : Measures);
 
-    internal static HitReading Hits(CharacterBody body, BodyMeasures? measures) {
-        try { return new(measures, HitSurface.From(body), body.Bones, body.Whole, null); }
-        catch (Exception e) { return new(measures, null, body.Bones, body.Whole, e.Message); }
+    internal HitReading Read(Make what, BodyMeasures? measured) {
+        var body = Body;
+        if (what == Make.Measures) return new(measured, null, body.Bones, body.Whole, null, Map);
+        try { return new(measured, HitSurface.From(body), body.Bones, body.Whole, null, Map); }
+        catch (Exception e) { return new(measured, null, body.Bones, body.Whole, e.Message, Map); }
     }
+
+    // Surfaces expire on their own, even while the skin is still needed.
+    internal HitReading MeasureHits(bool alone) => Read(alone ? Make.Hits : Make.Both);
 }

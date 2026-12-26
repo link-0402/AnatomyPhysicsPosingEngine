@@ -20,13 +20,7 @@ public sealed class LivePose {
         prepared = outfit.Bones;
         signature = draw.Signature;
         Bones = new Matrix4x4[prepared.Length];
-        Map = new (int, int)[prepared.Length];
-        // Binding emits the first occurrence of each name, in partial order.
-        int next = 0;
-        foreach (var (ordinal, skeleton) in outfit.Input.Partials)
-            for (int b = 0; b < skeleton.Bones.Length && next < prepared.Length; b++)
-                if (skeleton.Bones[b] == prepared.Span[next].Name) Map[next++] = (ordinal, b);
-        if (next != prepared.Length) throw new ArgumentException("The skeleton is incomplete.", nameof(outfit));
+        Map = outfit.Map!.Indices;
     }
 
     static bool Fits(OutfitInput input, DrawSnapshot draw) {

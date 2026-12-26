@@ -141,9 +141,18 @@ public sealed unsafe class CharacterCapture {
     public bool Pose(nint character, Outfit outfit, LivePose into, int[]? only = null) {
         var drawn = DrawnBase(character);
         if (drawn == null || !into.Matches(outfit, Scan(drawn, character, false).Signature)) return false;
-        var skeleton = drawn->Skeleton;
+        return Pose(drawn->Skeleton, outfit.Map!, into, only);
+    }
+
+    internal static bool Pose(nint character, OutfitMap map, LivePose into, int[] only) {
+        var drawn = DrawnBase(character);
+        return drawn != null && Pose(drawn->Skeleton, map, into, only);
+    }
+
+    static bool Pose(Skeleton* skeleton, OutfitMap map, LivePose into, int[]? only) {
+        if (map.Indices != into.Map) return false;
         int count = Partials(skeleton);
-        foreach (var (ordinal, expected) in outfit.Input.Partials) {
+        foreach (var (ordinal, expected) in map.Partials) {
             if ((uint)ordinal >= count) return false;
             var havok = Readable(skeleton->PartialSkeletons[ordinal].GetHavokPose(0));
             if (havok == null || havok->Bones.Length != expected.Bones.Length) return false;

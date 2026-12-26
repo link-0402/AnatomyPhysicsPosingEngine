@@ -7,7 +7,11 @@ using System.Text;
 // Measures without their body, the reading that is light enough for a crowd, and whom LiveCrowd looks at and reads. CrowdBench runs it on real people.
 static class CrowdTests
 {
-    sealed class Someone : CrowdPerson;
+    sealed class Someone : CrowdPerson
+    {
+        public readonly Ape.Game.LivePose Pose = new();
+        internal override void PreparePose(BodyMeasures measures, OutfitMap map) => Pose.Fit(measures.Bones, map.Indices);
+    }
 
     /// <summary>A game with people at addresses: who they are, what draws them and what they wear. Counts what it is asked.</summary>
     sealed class Room : ICrowdGame
@@ -400,9 +404,182 @@ static class CrowdTests
         Check("crowd: a full processor doesn't hold up who starts a reading", starts[4] < 1, $"{starts[4]:F3} ms, worst {starts[^1]:F1}");
         foreach (var m in measurers) m.Dispose();
         Surfaces(check);
+        Outfits(check);
     }
 
     static int most;
+
+    sealed class Wardrobe : IOutfitSource
+    {
+        public readonly Dictionary<nint, OutfitVersion> Versions = [];
+        public readonly Dictionary<nint, OutfitAnswer> Answers = [];
+        public int Requests;
+        public bool AskedForHits;
+        public OutfitVersion Current(nint character) => Versions.GetValueOrDefault(character);
+        public OutfitAnswer Acquire(nint character, bool hits)
+        {
+            Requests++;
+            AskedForHits = hits;
+            return Answers.GetValueOrDefault(character);
+        }
+
+        public void Set(nint character, OutfitAnswer answer)
+        {
+            Versions[character] = answer.Version;
+            Answers[character] = answer;
+        }
+    }
+
+    static void Outfits(Action<string, bool, string> check)
+    {
+        void Check(string name, bool ok) => check("crowd outfits: " + name, ok, "");
+        var (bare, files) = ShapeTests.Bare();
+        var input = OutfitInput.From(bare);
+        var room = new Room();
+        var source = new Wardrobe();
+        for (int i = 1; i <= 5; i++) room.Guests[i] = new((uint)i, 100 + i, 99);
+        int frame = Environment.CurrentManagedThreadId;
+        bool onFrame = false;
+        using var started = new ManualResetEventSlim();
+        using var resume = new ManualResetEventSlim(true);
+        var reader = new BodyReader(path =>
+        {
+            onFrame |= Environment.CurrentManagedThreadId == frame;
+            started.Set();
+            if (!resume.Wait(10_000)) throw new TimeoutException();
+            return files.GetValueOrDefault(path);
+        });
+        var outfit = Task.Run(() => reader.Open(input)).Result;
+        int opened = reader.FilesRead;
+        using var released = new ManualResetEventSlim();
+        using var crowd = new Crowd<Someone>(room, reader.Measure, () => { reader.Release(); released.Set(); }, 10, reader.MeasureHits, source);
+        long now = 100_000;
+        void Update(params ReadOnlySpan<nint> who) => crowd.Update(who, now += 16);
+        void Finish(params ReadOnlySpan<nint> who)
+        {
+            if (!SpinWait.SpinUntil(() => crowd.Finished, 10_000)) throw new TimeoutException();
+            Update(who);
+        }
+        source.Versions[1] = new(1, 0);
+        source.Answers[1] = OutfitAnswer.Pending;
+        source.Set(2, OutfitAnswer.Ready(2, outfit));
+        Update(1, 2);
+        now += 150;
+        Update(1, 2);
+        Finish(1, 2);
+        Check("pending doesn't hold up the next person", crowd.Find(1) is { Failure: null, Measures: null } &&
+            crowd.Find(2)!.Measures == outfit.Measures && !source.AskedForHits);
+        int asks = source.Requests;
+        long bytes = GC.GetAllocatedBytesForCurrentThread();
+        for (int i = 0; i < 30; i++) Update(1, 2);
+        bool quiet = GC.GetAllocatedBytesForCurrentThread() == bytes;
+        Check("pending polls make no garbage and cost no retry", quiet && source.Requests > asks);
+        source.Set(1, OutfitAnswer.Ready(1, outfit));
+        crowd.WantHits(1, now);
+        Update(1, 2);
+        Finish(1, 2);
+        Check("ready gets both from the same binding without a ten second wait", source.AskedForHits &&
+            crowd.Find(1) is { Measures: { } first, Hits: not null } && first == outfit.Measures);
+        var a = crowd.Find(1)!.Pose;
+        var b = crowd.Find(2)!.Pose;
+        Check("two draws share the binding's map and have their own matrices",
+            a.Map == outfit.Map!.Indices && b.Map == a.Map && a.Bones.Length == a.Map.Length && a.Bones != b.Bones);
+        crowd.WantHits(2, now);
+        Update(1, 2);
+        Finish(1, 2);
+        var hit = crowd.Find(2)!.Hits;
+        Check("late hits reuse the outfit without another capture, file read or measure", hit != null &&
+            crowd.Find(2)!.Measures == outfit.Measures && room.Copies.Count == 0 && room.Looks == 0 && reader.FilesRead == opened);
+        now += 10_001;
+        Update(1, 2);
+        Check("the hit expires before the outfit", crowd.Find(2)!.Hits == null && crowd.Find(2)!.Measures == outfit.Measures);
+
+        source.Set(3, OutfitAnswer.Failed(new(3, 0), "unavailable"));
+        Update(3);
+        now += 150;
+        Update(3);
+        asks = source.Requests;
+        now += 9000;
+        Update(3);
+        Check("failure gives a reason and waits to retry", source.Requests == asks && crowd.Find(3) is { Failure: "unavailable" });
+        var light = input.Copy();
+        source.Set(3, reader.PrepareMeasures(3, light));
+        light.Partials[0].Skeleton.Bones[0] = "changed";
+        now += 1100;
+        Update(3);
+        Finish(3);
+        Check("a copied request finds an active skin even if the caller changed the input", crowd.Find(3) is { Failure: null } third &&
+            third.Measures == outfit.Measures && third.Pose.Map == outfit.Map.Indices);
+
+        // Change the revision without changing what the draw is called, between completion and collection.
+        source.Set(4, OutfitAnswer.Ready(4, outfit));
+        Update(4);
+        now += 150;
+        Update(4);
+        int known = crowd.Known;
+        reader.Invalidate(input.Slots[0].Model.File);
+        var replacement = Task.Run(() => reader.Open(input)).Result;
+        source.Versions[4] = new(4, replacement.Revision);
+        Finish(4);
+        Check("a finished job and a late answer for the previous revision are both refused",
+            replacement != outfit && crowd.Find(4)!.Measures == null && !crowd.Reading && crowd.Known == known);
+        source.Set(4, OutfitAnswer.Ready(4, replacement));
+        now += 150;
+        Update(4);
+        Finish(4);
+        Check("the new revision can publish", crowd.Find(4)!.Measures == replacement.Measures);
+
+        source.Set(5, reader.PrepareMeasures(5, input with { Partials = [] }));
+        Update(5);
+        now += 150;
+        Update(5);
+        Finish(5);
+        Check("a worker failure leaves no body", crowd.Find(5) is { Measures: null, Failure: not null });
+        crowd.ReadAgain(5);
+        reader.Forget();
+        started.Reset();
+        resume.Reset();
+        source.Set(5, reader.PrepareMeasures(5, input));
+        Update(5);
+        now += 150;
+        Update(5);
+        bool running = started.Wait(5000);
+        known = crowd.Known;
+        room.Guests[5] = new(5, 205, 99);
+        source.Versions[5] = new(6, 0);
+        Update(5);
+        resume.Set();
+        Finish(5);
+        Check("a draw that changed during a reading leaves no result", running && !onFrame &&
+            crowd.Find(5)!.Measures == null && crowd.Known == known);
+        source.Set(5, reader.PrepareMeasures(6, input));
+        now += 150;
+        Update(5);
+        Finish(5);
+        var measured = crowd.Find(5)!;
+        var kept = measured.Measures;
+        Check("measuring alone keeps the pose map but no files, body or binding", kept != null && measured.Pose.Map != null &&
+            reader.Kept == 0 && !Held(measured).Any(o => o is Outfit or CharacterBody or BoundMesh or Scratch or IKept or BodyReader));
+        crowd.WantHits(5, now);
+        Update(5);
+        Finish(5);
+        Check("late hits from the same copy keep the measures", measured.Measures == kept && measured.Hits != null && room.Copies.Count == 0);
+
+        crowd.ReadAgain(5);
+        reader.Forget();
+        started.Reset();
+        resume.Reset();
+        released.Reset();
+        Update(5);
+        now += 150;
+        Update(5);
+        running = started.Wait(5000);
+        crowd.Dispose();
+        crowd.Dispose();
+        resume.Set();
+        Check("letting go during work drops its answer and releases the buffers", running && released.Wait(10_000) &&
+            !crowd.Reading && crowd.Find(5) == null && crowd.Known == 0);
+    }
 
     /// <summary>The surfaces to hit: only for whom they are asked, beside the measures or after them, and never of another body than the measures.</summary>
     static void Surfaces(Action<string, bool, string> check)

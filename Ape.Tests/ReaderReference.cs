@@ -73,6 +73,8 @@ static class ReaderReference
         CheckHits("outfit hits", first, true);
         Compare("outfit measures", Measures(outfit.Measures), measured);
         Compare("outfit body", Body(outfit.Body), read);
+        var prepared = light.PrepareMeasures(1, OutfitInput.From(input));
+        CheckHits("prepared measures and hits", prepared.Read(Make.Both), false);
         if (reader.FilesRead != files || first.Bones != outfit.Body.Bones || outfit.Measures.Bones != first.Bones ||
             outfit.Measures.Shape != outfit.Body.Shape() || outfit.Measures.Parts != outfit.Body.Parts())
             changes.Add("the outfit was read or measured again");

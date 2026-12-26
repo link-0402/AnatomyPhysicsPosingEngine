@@ -85,6 +85,7 @@ it. In a hook on the bone update Customize+ hasn't run yet: put its change on yo
 what is drawn over it from the UI draw needs the bones of the UI draw before, with the camera of now.
 
 A `LiveBody` keeps 1 to 14 MB. For more than a few people there is `LiveCrowd`, below.
+Changing draws or calling `ReadAgain` while a read is running discards that worker's answer, even for the same file names.
 
 `CharacterCapture` has the parts for doing it otherwise: `Copy`, `Signature` and `Pose`. A copy takes a third of a
 millisecond, and a few when there are files Penumbra has to be asked about.
@@ -116,7 +117,7 @@ the draw and the live skeleton before writing. A failed update leaves the last m
 ## Many people
 
 `LiveCrowd` keeps the measures of everybody around (`Shape` and `Parts`, below) without their bodies. It is made for 48
-people, all dressed differently and all in use.
+people, all dressed differently and all in use. By itself it takes its own copies from the game.
 
 ```csharp
 var crowd = new LiveCrowd(capture);                           // one per plugin, Dispose it with the plugin
@@ -168,6 +169,31 @@ everyone. It allocated 10.7 MiB per person on average, up from about 6 MiB befor
 After releasing the buffers, all the measures and poses together with the reader took 7.3 MiB, including 1.93 MiB of
 race files. Reading the bones needed and 827 spots took 0.12 ms a frame at the median, with no allocations in 2,000
 frames. A copy from the game and Penumbra's answers come on top.
+
+### Sharing a plugin's outfits
+
+Use `new LiveCrowd(capture, source)` when the plugin already follows outfits. Implement `IOutfitSource` with
+two immediate calls on the frame thread. The crowd uses the same worker, priority and expiry as above.
+It never copies models or asks for paths in this mode.
+
+- `Current(address)` looks up an `OutfitVersion`. Give each occupant and draw a nonzero signature even
+  before anyone has asked for it. Change it on a redraw, replacement or change of resolved paths or files.
+  Return zero while undrawn. The revision is zero before binding and for measures alone. Once bound, use
+  `outfit.Revision`. Keep the version available after letting the geometry go.
+- `Acquire(address, hits)` requests a measurement, with a surface if `hits` is true. Return
+  `OutfitAnswer.Pending` while preparing. The next person can go first and this one can be asked again
+  next frame. `OutfitAnswer.Failed(version, reason)` uses the ordinary retry delay.
+- For a skin in use, return `OutfitAnswer.Ready(signature, outfit)`. The job keeps its own reference.
+  Measures, late hits and an inspector using `outfit.Body` share that binding and projection.
+- For measures alone, make the answer once on a worker with `capture.Reader.PrepareMeasures(signature, input)`.
+  This copies the resolved slots and skeletons. Keep that answer for a later request. The reading thread uses
+  an existing binding if one is alive, otherwise it binds in temporary buffers. After measuring, only the
+  measures and pose map stay in the crowd. Later hits can bind again from the same copy.
+
+Publish the answer's `Version` with it. The crowd checks the version on acquisition and again before giving
+out a result. A new draw starts without the old measures. `ReadAgain` discards a pending result. The source
+owns file invalidation. Disposing the crowd drops queued and completed jobs. A running job finishes unseen
+and lets go of its buffers.
 
 ## A model before it is worn
 
@@ -373,6 +399,7 @@ meshes, body and both ways of measuring it must match the results from before th
 For these outfits and three made-up cases it also checks the exact hit surface and the first touch on 120 paths
 from the front. It makes the surface from the body, together with the measures and on its own after measuring.
 It asks a shared outfit for hits first, then checks the measures and body against the same references.
+The copied input for a measurement alone must give those same measures and hits too.
 
 `reader <folder>` reads real characters kept outside the
 repository, as they hold game meshes: all 18 races in smallclothes, in men's gloves
@@ -386,7 +413,9 @@ aside), a cheek's front lies near the body's middle, left and right differ by ov
 off the mesh or faces in. A grown body needs a neck, and nipples have to be there on the bare chests and nowhere else. A second folder has 11 more: body mods of other sizes, men, a coat, a skirt.
 A third has one body in six of the game's tops.
 
-`crowdtests` measures made-up bodies the light way and runs `LiveCrowd`'s rules on a made-up game, those for surfaces included. `crowd <folder>...` compares both
+`crowdtests` measures made-up bodies the light way and runs `LiveCrowd`'s rules on a made-up game. It checks
+pending requests, failure and retry, late surfaces, redraw during a job, revision changes and disposal.
+`crowd <folder>...` compares both
 ways on the real ones to the bit and measures a crowd. `crowddigest <folder>...` prints a number for everything read, to compare
 two versions of the library.
 
