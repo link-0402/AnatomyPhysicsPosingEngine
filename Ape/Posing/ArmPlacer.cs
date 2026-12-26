@@ -25,6 +25,8 @@ public record struct ArmPlaceHistory
     // The extra turn toward the fitted collar, after any turn the caller gave it.
     internal Quaternion Fit { get; set; }
     internal Vector3 FitPivot { get; set; }
+    // Only an automatic repair should stay when the arm is just touching.
+    internal bool Clearing { get; set; }
     internal int? Blocked { get; set; }
     // The wrist requested and the joints actually shown, for pacing a repair.
     internal Vector3 Aim { get; set; }
@@ -90,6 +92,7 @@ public static partial class ArmPlacer
             return default;
         state.Fit = default;
         state.FitPivot = default;
+        state.Clearing = false;
         state.Blocked = null;
         seconds = seconds > 0 ? MathF.Min(seconds, .1f) : 0;
         var pace = SwingPace * seconds;

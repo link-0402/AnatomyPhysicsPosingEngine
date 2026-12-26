@@ -251,8 +251,14 @@ var got = ArmPlacer.Place(arm, hang, goal, history, seconds, out var next,
 ```
 
 Give `Place` the hang after any collar follow, the same links as for `Penetration` and the same optional
-`otherPending`, `held` and `allowance`. A nonzero swing belongs to the user. Otherwise, when the ordinary arm
-crosses a body, it tries to keep the last repair. It then tries both ways from the unswung arm, up to 90 degrees,
+`otherPending`, `held` and `allowance`. A nonzero swing belongs to the user.
+
+Up to 10 mm of extra depth counts as touching. This is measured after the allowed press and the overlap in the
+drawn pose. `Depth` still reports that extra depth. `Place` eases a new correction in from 10 to 13 mm.
+Once the arm is clear it keeps a useful correction through a sway, letting it unwind when the ordinary arm
+would be at most 5 mm in. `Prefer` accepts a way up to 10 mm in and gives the current way another 1 mm.
+
+When the ordinary arm crosses a body, `Place` tries to keep the last repair. It then tries both ways from the unswung arm, up to 90 degrees,
 checking every five degrees and narrowing the first clear stretch. The price includes both how far the elbow
 goes round and how far it travels from last frame. If neither way pays, the optional `collar` lets the shoulder
 follow the game's fit by up to the given number of extra degrees. If nothing clears, the arm returns to the
