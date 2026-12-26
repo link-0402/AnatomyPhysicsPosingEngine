@@ -22,6 +22,38 @@ one file. A reader keeps up to 32 MiB of decoded files, including up to 2 MiB of
 first. A file still held by a caller can be reused even then. `Measure` keeps only race files. It reuses buffers for disk
 reads, the drawn triangles, mapping bones and measuring. Decoded models have their own arrays so other callers can use them.
 
+## One outfit for several uses
+
+On a worker, give `reader.Open` an `OutfitInput` with the race, the partial skeletons and the slots in order,
+and optionally the race file. Each `CapturedPartial` carries the partial's number in the draw object. Start with
+the body at 0 and keep gaps. A `ModelSlot` holds the slot number and the usual `ModelInput`. Give it `MadeFor`
+when the path doesn't say which race the model was made for.
+
+```csharp
+var outfit = reader.Open(new(801, partials, slots, raceFile));
+foreach (var slot in outfit.Slots.Span)
+    foreach (var mesh in slot.Meshes.Span) {
+        if (mesh.Drawn.Hidden) continue;
+        var vertices = mesh.Vertices.Span;
+        // For vertex v, mesh.Drawn.OriginalVertices.Span[v] indexes mesh.Source.Positions.
+    }
+var measures = outfit.Measures;
+var body = outfit.Body;
+```
+
+A hidden slot keeps its number and has no meshes. Two slots can use the same file with different masks.
+The low-poly body `b0003` stays available as a decoded model and has no bound meshes.
+Each bound vertex has a rest position and normal in the wearer's race. Take `Count` entries of `mesh.Influences`
+from `FirstInfluence`. Bones the skeleton lacks leave their weight to the others, in file order. Each influence's
+`Slot` still indexes the original vertex's weights. A rigid mesh has no influences here and follows the root in
+the body. `outfit.Rest` gives the skin transforms in `outfit.Bones` order, with extra chains attached to the nearest
+body bone. For measuring and posing, `Bone.Reference` keeps each partial's own reference matrix.
+
+Keep the outfit while using its skin. Equal requests on the same reader share the binding and its revision as
+long as it is alive and its files haven't changed. Missing files are tried again on the next request.
+Body and measures share one projection made on first use.
+Keeping just the measures lets the binding go. For measures alone, `reader.Measure` uses temporary buffers throughout.
+
 ## In the game
 
 `Ape.Game` fills these records from a drawn character and gives its live pose. It is the only project here that
@@ -147,8 +179,8 @@ view's vertices in file order. `FirstPart` gives the first shown part using each
 Read its mask from `mesh.Parts.Span[part].Attributes`. A short file can leave vertices without triangles, an
 incomplete triangle or a corner of -1 for a missing vertex.
 
-The body reader still takes V6 only. It keeps whole triangles, puts rigid meshes on the root and reports a
-damaged visible mesh in `Problems` while keeping the other meshes.
+`Open` accepts V5 and V6. `Read` and `Measure` on `CharacterInput` still take V6 only. The body keeps whole
+triangles, puts rigid meshes on the root and reports a damaged visible mesh in `Problems` while keeping the others.
 
 ## What the caller gives
 
@@ -315,6 +347,7 @@ and replacing a file while it is being read. `crowdtests` covers eviction and wh
 meshes, body and both ways of measuring it must match the results from before the reader was split to the bit.
 For these outfits and three made-up cases it also checks the exact hit surface and the first touch on 120 paths
 from the front. It makes the surface from the body, together with the measures and on its own after measuring.
+It asks a shared outfit for hits first, then checks the measures and body against the same references.
 
 `reader <folder>` reads real characters kept outside the
 repository, as they hold game meshes: all 18 races in smallclothes, in men's gloves

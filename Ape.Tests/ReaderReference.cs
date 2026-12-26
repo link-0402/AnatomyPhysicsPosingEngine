@@ -30,10 +30,16 @@ static class ReaderReference
         ulong drawn, ulong read, ulong measured, ulong hits, string? folder = null)
     {
         var models = input.Models.Select(m => Drawn(DrawnModel.Read(bytes(m.File), m.Attributes, m.Shapes))).ToArray();
-        var body = new BodyReader(bytes).Read(input);
-        // A mod's file name includes wherever the fixtures were unpacked.
-        var meshes = body.Meshes.Select(m => folder != null && Path.IsPathRooted(m.File)
-            ? m with { File = Path.GetRelativePath(folder, m.File).Replace('\\', '/') } : m).ToArray();
+        var reader = new BodyReader(bytes);
+        var body = reader.Read(input);
+        ulong Body(CharacterBody b)
+        {
+            // A mod's file name includes wherever the fixtures were unpacked.
+            var meshes = b.Meshes.Select(m => folder != null && Path.IsPathRooted(m.File)
+                ? m with { File = Path.GetRelativePath(folder, m.File).Replace('\\', '/') } : m).ToArray();
+            return CrowdBench.Digest(new object[] { b.Race, b.Whole, b.Problems, b.Bones, meshes,
+                b.Rest, b.Normals, b.SkinBones, b.SkinWeights, b.Areas, b.Sides, b.Corners });
+        }
 
         var changes = new List<string>();
         void Compare(string part, ulong actual, ulong before)
@@ -41,15 +47,12 @@ static class ReaderReference
             if (actual != before) changes.Add($"{part} was {before:X16}, now {actual:X16}");
         }
         Compare("models", CrowdBench.Digest(models), drawn);
-        Compare("body", CrowdBench.Digest(new object[] { body.Race, body.Whole, body.Problems, body.Bones, meshes,
-            body.Rest, body.Normals, body.SkinBones, body.SkinWeights, body.Areas, body.Sides, body.Corners }), read);
+        Compare("body", Body(body), read);
         Compare("measures", Measures(body.Measures()), measured);
         Compare("hits", Hits(HitSurface.From(body), body.Bones), hits);
 
-        void CheckHits(BodyReader reader, bool alone)
+        void CheckHits(string part, HitReading result, bool alone)
         {
-            string part = alone ? "late hits" : "hits with measures";
-            var result = reader.MeasureHits(input, alone);
             if (result.Failure != null) changes.Add($"{part} failed: {result.Failure}");
             if (result.Whole != body.Whole || !result.Bones.SequenceEqual(body.Bones)) changes.Add($"{part} read a different body");
             if (alone != (result.Measures == null)) changes.Add($"{part} returned {(alone ? "extra" : "no")} measures");
@@ -60,8 +63,19 @@ static class ReaderReference
         // A fresh reader cannot reuse the files kept by Read.
         var light = new BodyReader(bytes);
         Compare("light measures", Measures(light.Measure(input)), measured);
-        CheckHits(light, alone: true);
-        CheckHits(new BodyReader(bytes), alone: false);
+        CheckHits("late hits", light.MeasureHits(input, true), true);
+        CheckHits("hits with measures", new BodyReader(bytes).MeasureHits(input, false), false);
+
+        // Start with just hits this time. The later requests must use that projection.
+        var outfit = reader.Open(OutfitInput.From(input));
+        int files = reader.FilesRead;
+        var first = outfit.MeasureHits(true);
+        CheckHits("outfit hits", first, true);
+        Compare("outfit measures", Measures(outfit.Measures), measured);
+        Compare("outfit body", Body(outfit.Body), read);
+        if (reader.FilesRead != files || first.Bones != outfit.Body.Bones || outfit.Measures.Bones != first.Bones ||
+            outfit.Measures.Shape != outfit.Body.Shape() || outfit.Measures.Parts != outfit.Body.Parts())
+            changes.Add("the outfit was read or measured again");
         check($"reader: {name} to the bit", changes.Count == 0, string.Join(" / ", changes));
     }
 

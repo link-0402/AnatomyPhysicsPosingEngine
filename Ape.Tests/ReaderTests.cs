@@ -55,8 +55,8 @@ static class ReaderTests
         var drawn = model.Draw(new(3, 0), null);
         var measured = model.Draw(new(3, 0), new Scratch());
         Check("a measuring has its own projection even while a full read is using the model",
-            drawn.Meshes[0].Triangles.Array != measured.Meshes[0].Triangles.Array &&
-            drawn.Meshes[0].Triangles.SequenceEqual(measured.Meshes[0].Triangles));
+            !drawn.Meshes[0].View.Triangles.Equals(measured.Meshes[0].View.Triangles) &&
+            drawn.Meshes[0].View.Triangles.Span.SequenceEqual(measured.Meshes[0].View.Triangles.Span));
         Check("opaque keys are distinct and V5 can be opened beside a body", reader.OpenModel("1").Version == DecodedModel.V5 &&
             reader.OpenModel("0") == model && calls == 2 && new BodyReader(_ => old).OpenModel("0").Version == DecodedModel.V5);
 
@@ -146,6 +146,104 @@ static class ReaderTests
             !missed.Whole && missed.Problems.Single().Contains("changed") && attempts == 3 && changingOften.Read(one).Whole && attempts == 4);
     }
 
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+    static (BodyMeasures, WeakReference, WeakReference) KeepMeasures(BodyReader reader, OutfitInput input)
+    {
+        var outfit = reader.Open(input);
+        return (outfit.Measures, new(outfit), new(outfit.Slots.Span[0].Meshes.Span[0]));
+    }
+
+    static void Binding(Action<string, bool, string> check, byte[] masked, byte[] old)
+    {
+        void Check(string name, bool ok) => check("outfit: " + name, ok, "");
+        const string top = "c0801e0001_top.mdl";
+        var shirt = new ModelInput("0", top, 3);
+        var input = new OutfitInput(801, [new(0, Body), new(3, Face)], [
+            new(4, shirt), new(7, shirt with { Attributes = 1, Shapes = 1 }), new(8, shirt),
+            new(9, new("hidden", top, Hidden: true)), new(10, new("1", top, 2))]);
+        int calls = 0;
+        var reader = new BodyReader(key => { Interlocked.Increment(ref calls); return key == "0" ? masked : old; });
+        var opened = new Outfit[6];
+        Parallel.For(0, opened.Length, i => opened[i] = reader.Open(input.Copy()));
+        var outfit = opened[0];
+        var slots = outfit.Slots.Span;
+        Check("simultaneous jobs share one binding, with a gap in the partials", opened.All(o => o == outfit) &&
+            outfit.Input.Partials[1].Ordinal == 3 && calls == 2 && reader.FilesRead == 2);
+        var first = slots[0].Meshes.Span[0];
+        var second = slots[1].Meshes.Span[0];
+        Check("one file in order, different shapes and a hidden slot", slots is [{ Slot: 4 }, { Slot: 7 }, { Slot: 8 },
+            { Slot: 9, Model: null, Meshes.IsEmpty: true }, { Slot: 10 }] && slots[0].Model == slots[1].Model &&
+            slots[2].Meshes.Span[0] == first && second.Source == first.Source && slots[1].Meshes.Span[1].Drawn.Hidden &&
+            first.Drawn.OriginalVertices.Span.SequenceEqual([0, 1, 2, 3]) && second.Drawn.OriginalVertices.Span.SequenceEqual([0, 1, 4]) &&
+            second.Vertices.Span[2].Rest == first.Source.Positions.Span[4]);
+        var oldCloth = slots[4].Meshes.Span[1];
+        Check("V5 keeps its material, parts and original vertices", oldCloth.Source.Material == "布" &&
+            oldCloth.Source.Parts.Span[oldCloth.Drawn.FirstPart.Span[0]].Attributes == 2 &&
+            slots[4].Model!.Attributes.Span[1] == "裾" && oldCloth.Drawn.OriginalVertices.Span.SequenceEqual([0, 2, 3]));
+        var blend = first.Vertices.Span[1];
+        var holds = first.Influences.Span.Slice(blend.FirstInfluence, blend.Count);
+        Check("the missing eighth bone leaves seven in order", holds.Length == 7 &&
+            holds[0] == new BoundInfluence(1, 0, 65f / 245) && holds[6] == new BoundInfluence(6, 6, 15f / 245) &&
+            first.Vertices.Span[2].FirstInfluence == blend.FirstInfluence + 7);
+        Check("rigid has no weights but the body gives it the root", slots[0].Meshes.Span[1].Influences.IsEmpty &&
+            outfit.Body.SkinWeights[outfit.Body.Meshes[1].FirstVertex * CharacterBody.Slots] == 255);
+        var late = outfit.MeasureHits(true);
+        var together = outfit.MeasureHits(false);
+        Check("late hits and measures use the same body", late.Measures == null && late.Surface != null &&
+            late.Bones == outfit.Body.Bones && together.Measures == outfit.Measures && outfit.Measures.Shape == outfit.Body.Shape() &&
+            outfit.Measures.Parts == outfit.Body.Parts() && calls == 2);
+
+        var changed = input.Copy();
+        changed.Partials[1] = new(2, Face);
+        var reordered = input with { Slots = [.. input.Slots.Reverse()] };
+        var switched = input.Copy();
+        switched.Slots[1] = new(7, shirt);
+        Check("ordinals, order and masks enter the revision", reader.Open(changed) != outfit && reader.Open(reordered) != outfit &&
+            reader.Open(switched) != outfit && reader.Open(input) == outfit);
+        reader.Invalidate("0");
+        var newer = reader.Open(input);
+        Check("a replaced file leaves the old binding intact", newer.Revision != outfit.Revision &&
+            newer.Slots.Span[0].Model != slots[0].Model && newer.Slots.Span[4].Model == slots[4].Model &&
+            first == outfit.Slots.Span[0].Meshes.Span[0] && calls == 3);
+
+        var separate = new BodyReader(_ => masked);
+        var one = input with { Slots = [input.Slots[0]] };
+        var (measures, previous, mesh) = KeepMeasures(separate, one);
+        GC.Collect();
+        Check("keeping measures lets the binding go and the file can be used again",
+            !previous.IsAlive && !mesh.IsAlive && separate.Open(one).Measures != measures && separate.FilesRead == 1);
+
+        // A turned child of a scaled bone must not shear. Its extra chain repeats the parent in another place.
+        var turn = Quaternion.CreateFromAxisAngle(Vector3.UnitZ, MathF.PI / 2);
+        var main = new SkeletonInput(["root", "joint"], [-1, 0], [
+            new(new(1, 2, 3), Quaternion.Identity, new(2, 3, 4)), new(Vector3.UnitY, turn, Vector3.One)]);
+        var extra = new SkeletonInput(["joint", "end"], [-1, 0], [Up(9), Still with { At = Vector3.UnitX }]);
+        var rig = new OutfitInput(801, [new(0, main), new(2, extra)], [new(1, new("piece", null), 101)]);
+        var file = Model([], new Mesh("cloth", [Vector3.One, Vector3.UnitX, Vector3.UnitY, Vector3.Zero],
+            [Vector3.One, Vector3.One, Vector3.One, Vector3.One],
+            [[("root", 255)], [("end", 255)], [("gone", 50), ("joint", 205)], [("gone", 255)]],
+            [new([0, 1, 2, 0, 1, 3])]));
+        var races = Races((101, -1, []), (201, 0, [("root", Matrix4x4.CreateScale(2, 1, 1)), ("end", Matrix4x4.CreateScale(3))]),
+            (801, 1, [("root", Matrix4x4.CreateTranslation(0, 1, 0))]));
+        var other = new BodyReader(key => key == "piece" ? file : races);
+        var worn = other.Open(rig);
+        extra.Reference[1] = Up(8);
+        var bound = worn.Slots.Span[0].Meshes.Span[0];
+        Check("the primary joint anchors the extra chain before scale and turn", worn.Bones.Length == 3 &&
+            worn.Bones.Span[2].Parent == 1 && Vector3.Distance(worn.Rest.Span[2].At, new(1, 7, 3)) < 1e-5f &&
+            worn.Rest.Span[2].Scale == new Vector3(2, 3, 4) && worn.Bones.Span[2].Reference.Translation == new Vector3(1, 9, 0));
+        Check("the race steps move the point and normal, leaving an ancestor-only bone still",
+            bound.Vertices.Span[0].Rest == new Vector3(2, 2, 1) && bound.Vertices.Span[1].Rest == Vector3.UnitX &&
+            Vector3.Distance(bound.Vertices.Span[0].Normal, Vector3.Normalize(new(2, 1, 1))) < 1e-5f);
+        Check("a missing first influence keeps the second, a missing last bone drops the triangle",
+            bound.Influences.Span[2] == new BoundInfluence(1, 1, 1) && bound.Vertices.Span[3].Count == 0 &&
+            worn.Body.Corners.SequenceEqual([0, 1, 2]) && worn.Body.Problems.Any(p => p.Contains("gone")));
+        var different = other.Open(rig);
+        other.Invalidate(RaceDeformer.GamePath);
+        Check("a changed reference or race file needs another outfit", different != worn && different.Rest.Span[2] != worn.Rest.Span[2] &&
+            other.Open(rig) != different && worn.Input.Partials[1].Skeleton.Reference[1].At == Vector3.UnitX);
+    }
+
     public static void Run(Action<string, bool, string> check)
     {
         void Check(string name, bool ok, string detail = "") => check(name, ok, detail);
@@ -199,6 +297,7 @@ static class ReaderTests
         string[] labels = ["atr_a", "裾"];
         byte[] old = Model(true, labels, rigid, cloth);
         Sharing(check, masked, old);
+        Binding(check, masked, old);
         string refused = "";
         try { DrawnModel.Read(old, 1, 0); } catch (NotSupportedException e) { refused = e.Message; }
         var oldBody = new BodyReader(_ => old).Read(new(801, [Body], [new("0", top)]));

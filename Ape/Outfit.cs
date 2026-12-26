@@ -1,0 +1,79 @@
+namespace Ape;
+
+/// <summary>A skeleton with its number in the draw object. A missing partial leaves a gap.</summary>
+public readonly record struct CapturedPartial(int Ordinal, SkeletonInput Skeleton);
+
+/// <summary>One worn model. MadeFor gives the race for a renamed file when its path doesn't say.</summary>
+public readonly record struct ModelSlot(int Slot, ModelInput Model, ushort MadeFor = 0);
+
+/// <summary>The body's partial first, then the others in drawing order. Repeated files keep their own slots.</summary>
+public sealed record OutfitInput(ushort Race, CapturedPartial[] Partials, ModelSlot[] Slots, string? RaceFile = null) {
+    internal static OutfitInput From(CharacterInput input) => new(input.Race,
+        [.. input.Skeletons.Select((s, i) => new CapturedPartial(i, s))],
+        [.. input.Models.Select((m, i) => new ModelSlot(i, m))], input.RaceFile);
+
+    internal OutfitInput Copy() => this with {
+        Slots = [.. Slots],
+        Partials = Array.ConvertAll(Partials, p => new CapturedPartial(p.Ordinal,
+            new([.. p.Skeleton.Bones], [.. p.Skeleton.Parents], [.. p.Skeleton.Reference])))
+    };
+
+    internal bool Same(OutfitInput other) {
+        if (Race != other.Race || RaceFile != other.RaceFile || Partials.Length != other.Partials.Length ||
+            !Slots.AsSpan().SequenceEqual(other.Slots)) return false;
+        for (int i = 0; i < Partials.Length; i++) {
+            var (ordinal, a) = Partials[i];
+            var (number, b) = other.Partials[i];
+            if (ordinal != number || !a.Bones.AsSpan().SequenceEqual(b.Bones) || !a.Parents.AsSpan().SequenceEqual(b.Parents) ||
+                !a.Reference.AsSpan().SequenceEqual(b.Reference)) return false;
+        }
+        return true;
+    }
+}
+
+/// <summary>A hidden or missing file has no model or meshes. The slot itself keeps its place.</summary>
+public readonly record struct BoundSlot(int Slot, ModelInput Input, ushort MadeFor, DecodedModel? Model, ReadOnlyMemory<BoundMesh> Meshes);
+
+/// <summary>
+/// What one skeleton wears. Keep this while using its skin. Body and Measures are made once, on first use on a worker.
+/// The measures can outlive the outfit without keeping it or its files.
+/// </summary>
+public sealed class Outfit {
+    readonly Lazy<BoundSlot[]> slots;
+    readonly Lazy<CharacterBody> body;
+    readonly Lazy<BodyMeasures> measures;
+
+    internal OutfitInput Input { get; }
+    readonly DecodedModel?[] models;
+    readonly RaceDeformer? races;
+
+    internal bool Matches(OutfitInput input, DecodedModel?[] files, RaceDeformer? raceFile) =>
+        races == raceFile && models.AsSpan().SequenceEqual(files) && Input.Same(input);
+
+    /// <summary>Unique within the reader, even after replacing a file under the same name.</summary>
+    public long Revision { get; }
+    public ushort Race => Input.Race;
+    public ReadOnlyMemory<BoundSlot> Slots => slots.Value;
+    /// <summary>In body order, the first occurrence of each name, with the references used to measure it.</summary>
+    public ReadOnlyMemory<Bone> Bones { get; }
+    /// <summary>Skin rest in the same order. Extra chains hang from the body's bones, with scale applied before rotation.</summary>
+    public ReadOnlyMemory<BoneTransform> Rest { get; }
+    public CharacterBody Body => body.Value;
+    public BodyMeasures Measures => measures.Value;
+
+    internal Outfit(long revision, OutfitInput input, DecodedModel?[] models, RaceDeformer? races,
+        Bone[] bones, BoneTransform[] rest, Func<BoundSlot[]> bind, Func<BoundSlot[], CharacterBody> project) {
+        (Revision, Input, this.models, this.races, Bones, Rest) = (revision, input, models, races, bones, rest);
+        slots = new(bind);
+        body = new(() => project(slots.Value));
+        measures = new(() => Body.Measures());
+    }
+
+    // Surfaces expire on their own, even while the skin is still needed.
+    internal HitReading MeasureHits(bool alone) => Hits(Body, alone ? null : Measures);
+
+    internal static HitReading Hits(CharacterBody body, BodyMeasures? measures) {
+        try { return new(measures, HitSurface.From(body), body.Bones, body.Whole, null); }
+        catch (Exception e) { return new(measures, null, body.Bones, body.Whole, e.Message); }
+    }
+}

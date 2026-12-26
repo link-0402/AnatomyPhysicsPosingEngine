@@ -35,6 +35,8 @@ public sealed class BodyReader(Func<string, byte[]?> gameFile) {
     }
 
     readonly Dictionary<FileKey, Entry> files = [];
+    readonly List<WeakReference<Outfit>> outfits = [];
+    long revision;
     int sweepAt = 64;
     long clock;
     readonly Lock measuring = new();
@@ -73,8 +75,7 @@ public sealed class BodyReader(Func<string, byte[]?> gameFile) {
             using var _ = scratch.Open();
             var body = Read(input, scratch);
             var measures = alone ? null : new BodyMeasures(body, BodyShape.Measure(body, scratch), BodyParts.Measure(body, scratch));
-            try { return new(measures, HitSurface.From(body), body.Bones, body.Whole, null); }
-            catch (Exception e) { return new(measures, null, body.Bones, body.Whole, e.Message); }
+            return Outfit.Hits(body, measures);
         }
     }
 
@@ -83,99 +84,181 @@ public sealed class BodyReader(Func<string, byte[]?> gameFile) {
         lock (measuring) scratch = new();
     }
 
-    CharacterBody Read(CharacterInput input, Scratch? scratch) {
-        var problems = new List<string>();
-        var (bones, byName) = Merge(input.Skeletons);
-        if (bones.Length is 0 or > ushort.MaxValue) throw new ArgumentException("A character needs a skeleton.", nameof(input));
-        var labels = Labels(bones);
+    /// <summary>
+    /// Binds the drawn slots on the calling worker. Equal inputs share a live outfit until one of its files changes.
+    /// Keep the result for all the jobs that need this skin.
+    /// </summary>
+    public Outfit Open(OutfitInput input) {
+        var outfit = Prepare(input.Copy(), null, true);
+        // Only finding the shared job needs a lock. Other outfits can bind at the same time.
+        _ = outfit.Slots;
+        return outfit;
+    }
 
-        var shown = input.Models.Where(m => !m.Hidden).ToArray();
-        var loads = new (DrawnModel? Model, string? Problem)[shown.Length];
-        void Open(int i) {
-            var part = shown[i];
-            try {
-                var model = (DecodedModel)Load(part.File, false, scratch);
-                loads[i] = (model.Draw(new(part.Attributes, part.Shapes), scratch), null);
-            } catch (Exception e) {
-                // Whatever is wrong with one file, or with the caller's way to it, the rest of the body stands.
-                loads[i] = (null, e.Message);
+    CharacterBody Read(CharacterInput input, Scratch? scratch) => Prepare(OutfitInput.From(input), scratch, false).Body;
+
+    Outfit Prepare(OutfitInput input, Scratch? scratch, bool keep) {
+        var slots = input.Slots;
+        var models = new DecodedModel?[slots.Length];
+        var errors = new string?[slots.Length];
+        var firstSlot = new Dictionary<string, int>(StringComparer.Ordinal);
+        for (int i = 0; i < slots.Length; i++)
+            if (!slots[i].Model.Hidden) firstSlot.TryAdd(slots[i].Model.File, i);
+
+        void OpenFile(int i) {
+            try { models[i] = (DecodedModel)Load(slots[i].Model.File, false, scratch); }
+            catch (Exception e) { errors[i] = e.Message; }
+        }
+        // A measuring beside the game with many people in it stays on its one thread.
+        if (scratch == null) Parallel.ForEach(firstSlot.Values, OpenFile);
+        else foreach (int i in firstSlot.Values) OpenFile(i);
+
+        RaceDeformer? races = null;
+        string? raceError = null;
+        for (int i = 0; i < slots.Length; i++) {
+            var (_, model, fallback) = slots[i];
+            if (model.Hidden) continue;
+            int first = firstSlot[model.File];
+            (models[i], errors[i]) = (models[first], errors[first]);
+            if (races != null || models[i] is not { } loaded || !keep && loaded.Version == DecodedModel.V5) continue;
+            var made = BodyLabels.Model(model.GamePath ?? model.File);
+            ushort race = made?.Race ?? fallback;
+            if (race == 0 || race == input.Race || made is { Kind: 'b', Set: 3 }) continue;
+            try { races = (RaceDeformer)Load(input.RaceFile ?? RaceDeformer.GamePath, true, null); }
+            catch (Exception e) {
+                raceError = e.Message;
+                races = RaceDeformer.None;
             }
         }
-        Each(shown.Length, Open);
 
-        // Lay the meshes out one after the other, then fill them side by side.
-        var meshes = new List<BodyMesh>();
-        var plans = new List<Plan>();
-        int vertices = 0, corners = 0, lost = 0;
+        if (!keep) return Build(0, input, models, errors, races, raceError, scratch);
+
+        // A live outfit holds its decoded files. Their identity includes disk stamps and explicit invalidation.
+        lock (outfits) {
+            for (int i = outfits.Count - 1; i >= 0; i--) {
+                if (!outfits[i].TryGetTarget(out var known)) outfits.RemoveAt(i);
+                else if (known.Matches(input, models, races)) return known;
+            }
+            var outfit = Build(++revision, input, models, errors, races, raceError, null);
+            if (raceError == null && !errors.Any(e => e != null)) outfits.Add(new(outfit));
+            return outfit;
+        }
+    }
+
+    static Outfit Build(long revision, OutfitInput input, DecodedModel?[] models, string?[] errors,
+        RaceDeformer? races, string? raceError, Scratch? scratch) {
+        bool skin = revision != 0;
+        var (bones, byName, rest) = Merge(input.Partials, skin);
+        if (bones.Length is 0 or > ushort.MaxValue) throw new ArgumentException("A character needs a skeleton.", nameof(input));
+        var problems = new List<string>();
         bool whole = true;
-        RaceDeformer? races = null;
-        var steps = new Dictionary<int, IReadOnlyDictionary<string, Matrix4x4>?>();
         var missing = new SortedSet<string>(StringComparer.Ordinal);
         var unknown = new SortedSet<int>();
-        for (int i = 0; i < shown.Length; i++) {
-            var (file, path) = (shown[i].File, shown[i].GamePath);
-            string name = Path.GetFileName(path ?? file);
-            if (loads[i].Model is not { } model) {
-                problems.Add($"{name}: {loads[i].Problem}");
-                whole = false;
-                continue;
-            }
-            if (model.Problem != null) {
-                problems.Add($"{name}: {model.Problem}");
-                whole = false;
-            }
-            var made = BodyLabels.Model(path ?? file);
-            // The low-poly body the game loads beside the others and never draws.
-            if (made is { Kind: 'b', Set: 3 }) continue;
-            IReadOnlyDictionary<string, Matrix4x4>? reshape = null;
-            if (made == null) problems.Add($"{name}: its name doesn't say which race it is made for, so it isn't reshaped.");
-            else if (made.Value.Race != input.Race) {
-                if (races == null) {
-                    try { races = (RaceDeformer)Load(input.RaceFile ?? RaceDeformer.GamePath, true, null); }
-                    catch (Exception e) {
-                        problems.Add($"The race file: {e.Message}");
+        return new(revision, input, models, races, bones, rest, Bind, Project);
+
+        BoundSlot[] Bind() {
+            var slots = new BoundSlot[input.Slots.Length];
+            var steps = new Dictionary<int, IReadOnlyDictionary<string, Matrix4x4>?>();
+            var shared = new Dictionary<(DecodedModel, ModelMask, ushort), (BoundMesh[] Meshes, string? Problem)>();
+            for (int i = 0; i < slots.Length; i++) {
+                var (slot, part, fallback) = input.Slots[i];
+                var path = part.GamePath ?? part.File;
+                var made = BodyLabels.Model(path);
+                ushort race = made?.Race ?? fallback;
+                slots[i] = new(slot, part, race, models[i], default);
+                if (part.Hidden) continue;
+                string name = Path.GetFileName(path);
+                if (models[i] is not { } model) {
+                    problems.Add($"{name}: {errors[i]}");
+                    whole = false;
+                    continue;
+                }
+
+                var mask = new ModelMask(part.Attributes, part.Shapes);
+                var key = (model, mask, race);
+                DrawnModel? drawn = null;
+                if (!shared.TryGetValue(key, out var same)) {
+                    try { drawn = new(model, mask, scratch, outfit: skin); }
+                    catch (Exception e) when (e is NotSupportedException or InvalidDataException) {
+                        problems.Add($"{name}: {e.Message}");
                         whole = false;
-                        races = RaceDeformer.None;
+                        continue;
                     }
                 }
-                if (races != RaceDeformer.None)
-                    foreach (int race in new[] { input.Race, made.Value.Race })
-                        if (!races.Knows(race)) unknown.Add(race);
-                try { if (!steps.TryGetValue(made.Value.Race, out reshape)) steps[made.Value.Race] = reshape = races.Onto(input.Race, made.Value.Race); }
-                catch (InvalidDataException e) { problems.Add($"{name}: {e.Message}"); }
-            }
+                if ((drawn?.Problem ?? same.Problem) is { } problem) {
+                    problems.Add($"{name}: {problem}");
+                    whole = false;
+                }
+                // The game loads this beside the other pieces but never draws it.
+                if (made is { Kind: 'b', Set: 3 }) continue;
+                IReadOnlyDictionary<string, Matrix4x4>? reshape = null;
+                if (race == 0) problems.Add($"{name}: its name doesn't say which race it is made for, so it isn't reshaped.");
+                else if (race != input.Race && races != null) {
+                    if (raceError != null) {
+                        problems.Add($"The race file: {raceError}");
+                        raceError = null;
+                        whole = false;
+                    }
+                    if (races != RaceDeformer.None)
+                        foreach (int code in new[] { input.Race, race })
+                            if (!races.Knows(code)) unknown.Add(code);
+                    try { if (!steps.TryGetValue(race, out reshape)) steps[race] = reshape = races.Onto(input.Race, race); }
+                    catch (InvalidDataException e) { problems.Add($"{name}: {e.Message}"); }
+                }
 
-            var index = new int[model.Bones.Length];
-            var shape = new Matrix4x4[index.Length];
-            for (int b = 0; b < index.Length; b++) {
-                index[b] = byName.GetValueOrDefault(model.Bones[b], -1);
-                shape[b] = reshape != null && reshape.TryGetValue(model.Bones[b], out var m) ? m : Matrix4x4.Identity;
+                if (drawn == null) {
+                    slots[i] = slots[i] with { Meshes = same.Meshes };
+                    continue;
+                }
+                var index = new int[model.Bones.Length];
+                var shape = reshape == null ? null : new Matrix4x4[index.Length];
+                for (int b = 0; b < index.Length; b++) {
+                    index[b] = byName.GetValueOrDefault(model.Bones[b], -1);
+                    if (shape != null) shape[b] = reshape!.GetValueOrDefault(model.Bones[b], Matrix4x4.Identity);
+                }
+                foreach (var mesh in drawn.Meshes)
+                    if (!mesh.View.Triangles.IsEmpty)
+                        foreach (int b in mesh.Bones)
+                            if (b >= 0 && index[b] < 0) missing.Add(model.Bones[b]);
+
+                var bound = new BoundMesh[drawn.Meshes.Length];
+                void BindMesh(int m) => bound[m] = new(drawn.Meshes[m], index, shape, scratch);
+                if (scratch == null) Parallel.For(0, bound.Length, BindMesh);
+                else for (int m = 0; m < bound.Length; m++) BindMesh(m);
+                slots[i] = slots[i] with { Meshes = bound };
+                shared.Add(key, (bound, drawn.Problem));
             }
-            foreach (var mesh in model.Meshes) {
-                foreach (int b in mesh.Bones)
-                    if (b >= 0 && index[b] < 0) missing.Add(model.Bones[b]);
-                var (triangles, used, count) = Drawn(mesh, index, scratch);
-                lost += (mesh.Triangles.Count - triangles.Count) / 3;
-                if (count == 0) continue;
-                meshes.Add(new(file, path, mesh.Material, BodyLabels.Of(mesh.Material, made?.Kind ?? ' '), vertices, count, corners, triangles.Count));
-                plans.Add(new(mesh, triangles, used, index, reshape == null ? null : shape));
-                vertices += count;
-                corners += triangles.Count;
-            }
+            return slots;
         }
-        if (missing.Count > 0) problems.Add($"The skeleton lacks bones the models follow: {string.Join(", ", missing)}.");
-        if (lost > 0) problems.Add($"{lost} triangles follow no bone or lie over {Far} m away and are left out.");
-        if (unknown.Count > 0) problems.Add($"The race file lacks race {string.Join(", ", unknown)}, so models aren't reshaped for it.");
 
-        var body = new CharacterBody(bones, byName, [.. meshes], vertices, corners, [.. problems], scratch) { Whole = whole, Race = input.Race };
-        Each(plans.Count, i => Fill(body, body.Meshes[i], plans[i], labels));
-        GC.KeepAlive(loads);
-        return body;
+        CharacterBody Project(BoundSlot[] slots) {
+            var meshes = new List<BodyMesh>();
+            var plans = new List<Plan>();
+            int vertices = 0, corners = 0, lost = 0;
+            foreach (var slot in slots) {
+                var (file, path) = (slot.Input.File, slot.Input.GamePath);
+                char kind = BodyLabels.Model(path ?? file)?.Kind ?? ' ';
+                foreach (var mesh in slot.Meshes.Span) {
+                    var (triangles, used, count) = Drawn(mesh, scratch);
+                    lost += (mesh.Drawn.Triangles.Length - triangles.Length) / 3;
+                    if (count == 0) continue;
+                    string material = mesh.Source.Material;
+                    meshes.Add(new(file, path, material, BodyLabels.Of(material, kind), vertices, count, corners, triangles.Length));
+                    plans.Add(new(mesh, triangles, used));
+                    vertices += count;
+                    corners += triangles.Length;
+                }
+            }
+            if (missing.Count > 0) problems.Add($"The skeleton lacks bones the models follow: {string.Join(", ", missing)}.");
+            if (lost > 0) problems.Add($"{lost} triangles follow no bone or lie over {Far} m away and are left out.");
+            if (unknown.Count > 0) problems.Add($"The race file lacks race {string.Join(", ", unknown)}, so models aren't reshaped for it.");
 
-        // A reading beside the game with many people in it stays on its one thread.
-        void Each(int count, Action<int> act) {
-            if (scratch == null) Parallel.For(0, count, act);
-            else for (int i = 0; i < count; i++) act(i);
+            var body = new CharacterBody(bones, byName, [.. meshes], vertices, corners, [.. problems], scratch) { Whole = whole, Race = input.Race };
+            var labels = Labels(bones);
+            void FillMesh(int i) => Fill(body, body.Meshes[i], plans[i], labels);
+            if (scratch == null) Parallel.For(0, plans.Count, FillMesh);
+            else for (int i = 0; i < plans.Count; i++) FillMesh(i);
+            return body;
         }
     }
 
@@ -192,79 +275,69 @@ public sealed class BodyReader(Func<string, byte[]?> gameFile) {
         lock (files) files.Clear();
     }
 
-    /// <summary>Used is per vertex of the mesh its place among the drawn ones, from 1, or 0.</summary>
-    sealed record Plan(DrawnMesh Mesh, ArraySegment<int> Triangles, ArraySegment<int> Used, int[] Bones, Matrix4x4[]? Reshape);
+    /// <summary>Used maps a view vertex to its place in the body mesh, from 1. Zero or less stays out.</summary>
+    sealed record Plan(BoundMesh Mesh, ReadOnlyMemory<int> Triangles, ArraySegment<int> Used);
 
-    // The triangles whose corners all have a bone to follow and a sound place, and the vertices they use. Nothing
-    // says where any other vertex would be. A mesh no bone moves is drawn whole.
-    static (ArraySegment<int> Triangles, ArraySegment<int> Used, int Count) Drawn(DrawnMesh mesh, int[] bones, Scratch? scratch) {
-        var follows = Take<bool>(mesh.Positions.Count);
-        for (int v = 0; v < follows.Count; v++) {
-            follows[v] = mesh.Slots == 0;
-            for (int k = v * mesh.Slots; k < (v + 1) * mesh.Slots; k++)
-                follows[v] |= mesh.Bones[k] >= 0 && bones[mesh.Bones[k]] >= 0;
-            follows[v] &= mesh.Positions[v].Length() < Far;
+    // Reject a whole triangle when one corner can't follow. The distance check is in the file's race.
+    static (ReadOnlyMemory<int> Triangles, ArraySegment<int> Used, int Count) Drawn(BoundMesh mesh, Scratch? scratch) {
+        var triangles = mesh.Drawn.Triangles.Span;
+        var vertices = mesh.Vertices.Span;
+        var used = scratch?.Piece<int>(vertices.Length) ?? new int[vertices.Length];
+        for (int i = 0; i < vertices.Length; i++) {
+            int v = mesh.Drawn.OriginalVertices.Span[i];
+            if (mesh.Source.Slots != 0 && vertices[i].Count == 0 || !(mesh.Source.Positions.Span[v].Length() < Far)) used[i] = -1;
         }
-        // Nearly always that is all of them.
-        bool whole = true;
-        foreach (int v in mesh.Triangles.AsSpan()) whole &= follows[v];
-        var triangles = whole ? mesh.Triangles : Take<int>(mesh.Triangles.Count);
-        var used = Take<int>(follows.Count);
         int count = 0, kept = 0;
-        for (int t = 0; t < mesh.Triangles.Count; t += 3) {
-            var corners = mesh.Triangles.AsSpan(t, 3);
-            if (!follows[corners[0]] || !follows[corners[1]] || !follows[corners[2]]) continue;
+        ArraySegment<int> good = default;
+        for (int t = 0; t < triangles.Length; t += 3) {
+            var corners = triangles.Slice(t, 3);
+            if (used[corners[0]] < 0 || used[corners[1]] < 0 || used[corners[2]] < 0) {
+                if (good.Array == null) {
+                    good = scratch?.Piece<int>(triangles.Length) ?? new int[triangles.Length];
+                    triangles[..t].CopyTo(good.AsSpan());
+                }
+                continue;
+            }
             foreach (int v in corners) {
                 if (used[v] == 0) used[v] = ++count;
-                if (!whole) triangles[kept] = v;
+                if (good.Array != null) good[kept] = v;
                 kept++;
             }
         }
-        return (triangles[..kept], used, count);
-
-        ArraySegment<T> Take<T>(int length) => scratch != null ? scratch.Piece<T>(length) : new T[length];
+        return (good.Array == null ? mesh.Drawn.Triangles : good.AsMemory(0, kept), used, count);
     }
 
     static void Fill(CharacterBody body, BodyMesh place, Plan plan, (BodyArea Area, BodySide Side)[] labels) {
         const int slots = CharacterBody.Slots;
         var mesh = plan.Mesh;
-        for (int c = 0; c < plan.Triangles.Count; c++)
-            body.Corners[place.FirstCorner + c] = place.FirstVertex + plan.Used[plan.Triangles[c]] - 1;
+        var triangles = plan.Triangles.Span;
+        for (int c = 0; c < triangles.Length; c++)
+            body.Corners[place.FirstCorner + c] = place.FirstVertex + plan.Used[triangles[c]] - 1;
         int areas = Enum.GetValues<BodyArea>().Length;
         Span<int> shares = stackalloc int[areas], sides = stackalloc int[areas * 3];
         for (int v = 0; v < plan.Used.Count; v++) {
-            if (plan.Used[v] == 0) continue;
+            if (plan.Used[v] <= 0) continue;
             int to = place.FirstVertex + plan.Used[v] - 1;
             var bones = body.SkinBones.AsSpan(to * slots, slots);
             var weights = body.SkinWeights.AsSpan(to * slots, slots);
-            var from = mesh.Weights.AsSpan(v * mesh.Slots, mesh.Slots);
-            var names = mesh.Bones.AsSpan(v * mesh.Slots, mesh.Slots);
-            // Bones the skeleton lacks leave their share to the others.
-            int total = 0, count = 0, main = 0;
-            for (int k = 0; k < mesh.Slots; k++)
-                if (names[k] >= 0 && plan.Bones[names[k]] >= 0) total += from[k];
-            Matrix4x4 shape = default;
-            int given = 0;
-            for (int k = 0; k < mesh.Slots && total > 0; k++) {
-                if (from[k] == 0 || names[k] < 0 || plan.Bones[names[k]] < 0) continue;
-                bones[count] = (ushort)plan.Bones[names[k]];
-                weights[count] = (byte)((from[k] * 255 + total / 2) / total);
-                given += weights[count];
-                if (weights[count] > weights[main]) main = count;
-                if (plan.Reshape != null) shape += plan.Reshape[names[k]] * ((float)from[k] / total);
-                count++;
+            ref readonly var vertex = ref mesh.Vertices.Span[v];
+            int count = vertex.Count;
+            var holds = mesh.Influences.Span.Slice(vertex.FirstInfluence, count);
+            // Round from the file's integers. Rounding the normalised floats can change a tie by one.
+            int width = mesh.Source.Slots;
+            var from = mesh.Source.Weights.Span.Slice(mesh.Drawn.OriginalVertices.Span[v] * width, width);
+            int total = 0, main = 0, given = 0;
+            foreach (var hold in holds) total += from[hold.Slot];
+            for (int k = 0; k < count; k++) {
+                bones[k] = holds[k].Bone;
+                weights[k] = (byte)((from[holds[k].Slot] * 255 + total / 2) / total);
+                given += weights[k];
+                if (weights[k] > weights[main]) main = k;
             }
             // A mesh no bone moves goes with the character, on the root.
-            if (count == 0) shape = Matrix4x4.Identity;
             weights[main] = (byte)(weights[main] + 255 - given);
-
-            body.Rest[to] = mesh.Positions[v];
-            body.Normals[to] = mesh.Normals[v];
-            if (plan.Reshape != null) {
-                body.Rest[to] = Vector3.Transform(mesh.Positions[v], shape);
-                var normal = Vector3.TransformNormal(mesh.Normals[v], shape);
-                body.Normals[to] = normal.LengthSquared() > 1e-12f ? Vector3.Normalize(normal) : default;
-            }
+            body.Rest[to] = vertex.Rest;
+            body.Normals[to] = vertex.Normal;
 
             // The area most of its weight is on, all of the area's bones together. Breasts, butt and groin sit on
             // the trunk's bones and never have much over half themselves, so from a quarter it is theirs.
@@ -290,22 +363,38 @@ public sealed class BodyReader(Func<string, byte[]?> gameFile) {
         return best;
     }
 
-    // All the skeletons' bones in one list. The skeletons repeat the bones they hang from (a face's head bone):
-    // the first to name one, the body, gives it.
-    static (Bone[] Bones, Dictionary<string, int> ByName) Merge(SkeletonInput[] skeletons) {
+    // The body projection uses each partial's own reference matrix. Skin chains follow their nearest
+    // body ancestor instead, composing scale and rotation separately as the game does.
+    static (Bone[] Bones, Dictionary<string, int> ByName, BoneTransform[] Anchored) Merge(CapturedPartial[] partials, bool skin) {
         var bones = new List<Bone>();
         var byName = new Dictionary<string, int>(StringComparer.Ordinal);
-        foreach (var skeleton in skeletons) {
+        var rest = new List<BoneTransform>();
+        int main = 0;
+        foreach (var (ordinal, skeleton) in partials) {
             var at = new Matrix4x4[skeleton.Bones.Length];
+            var chain = skin ? new BoneTransform[at.Length] : [];
             for (int b = 0; b < at.Length; b++) {
                 int parent = skeleton.Parents[b];
-                if (parent >= b) throw new ArgumentException("A bone comes before its parent.", nameof(skeletons));
-                at[b] = parent >= 0 ? skeleton.Reference[b].Matrix * at[parent] : skeleton.Reference[b].Matrix;
-                if (byName.TryAdd(skeleton.Bones[b], bones.Count))
-                    bones.Add(new(skeleton.Bones[b], parent >= 0 ? byName[skeleton.Bones[parent]] : -1, at[b]));
+                if (parent >= b) throw new ArgumentException("A bone comes before its parent.", nameof(partials));
+                var local = skeleton.Reference[b];
+                string name = skeleton.Bones[b];
+                at[b] = parent >= 0 ? local.Matrix * at[parent] : local.Matrix;
+                if (skin) {
+                    if (byName.TryGetValue(name, out int anchor) && anchor < main) chain[b] = rest[anchor];
+                    else if (parent < 0) chain[b] = local with { Turn = Quaternion.Normalize(local.Turn) };
+                    else {
+                        var above = chain[parent];
+                        chain[b] = new(above.At + Vector3.Transform(local.At * above.Scale, above.Turn),
+                            Quaternion.Normalize(above.Turn * local.Turn), above.Scale * local.Scale);
+                    }
+                }
+                if (!byName.TryAdd(name, bones.Count)) continue;
+                bones.Add(new(name, parent >= 0 ? byName[skeleton.Bones[parent]] : -1, at[b]));
+                if (skin) rest.Add(chain[b]);
             }
+            if (ordinal == 0) main = bones.Count;
         }
-        return ([.. bones], byName);
+        return ([.. bones], byName, [.. rest]);
     }
 
     static (BodyArea Area, BodySide Side)[] Labels(Bone[] bones) {

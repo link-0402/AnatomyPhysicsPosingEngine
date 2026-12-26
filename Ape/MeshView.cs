@@ -84,14 +84,21 @@ public sealed class MeshView {
     /// <summary>Per vertex, the first shown part using it, or -1 without a part.</summary>
     public ReadOnlyMemory<int> FirstPart { get; }
 
-    internal MeshView(DecodedMesh mesh, ModelMask? mask) {
+    // A cut part can end in one or two corners. They count for points but can't start a triangle in the next part.
+    internal ReadOnlyMemory<int> Triangles { get; }
+    internal string? Problem { get; }
+
+    internal MeshView(DecodedMesh mesh, ModelMask? mask, Scratch? scratch = null) {
         int count = mesh.Positions.Length;
-        var corners = new int[mask == null ? mesh.CornerCount : mesh.PartCorners];
-        var first = new int[count];
-        Array.Fill(first, -1);
-        var map = new int[count];
+        var corners = Take(mask == null ? mesh.CornerCount : mesh.PartCorners);
+        var first = Take(count);
+        first.AsSpan().Fill(-1);
+        var map = Take(count);
         int used = 0, end = 0;
-        foreach (var (part, run) in mesh.Shown(mask, null)) {
+        List<int>? skipped = null;
+        foreach (var (part, run) in mesh.Shown(mask, scratch)) {
+            Problem ??= mesh.Problem;
+            int start = end;
             foreach (int vertex in run.AsSpan()) {
                 corners[end++] = vertex < count ? vertex : -1;
                 if (vertex >= count || map[vertex] != 0) continue;
@@ -99,12 +106,18 @@ public sealed class MeshView {
                 first[vertex] = part;
                 used++;
             }
+            for (int i = start; i < end; i += 3) {
+                int n = Math.Min(3, end - i);
+                if (n == 3 && (corners[i] | corners[i + 1] | corners[i + 2]) >= 0) continue;
+                if (n == 3) Problem ??= "A triangle names a vertex the mesh lacks.";
+                for (int j = 0; j < n; j++) (skipped ??= []).Add(i + j);
+            }
         }
         Hidden = mask != null && end == 0;
         // A cut file can still give the caller positions even without its index buffer.
         if (Hidden && (mesh.CornerCount != 0 || mesh.DeclaredEmpty)) return;
         bool all = mask == null || mesh.CornerCount == 0;
-        var originals = new int[all ? count : used];
+        var originals = Take(all ? count : used);
         int next = 0;
         for (int v = 0; v < count; v++) {
             if (!all && map[v] == 0) continue;
@@ -114,8 +127,18 @@ public sealed class MeshView {
         }
         for (int i = 0; i < end; i++)
             if (corners[i] >= 0) corners[i] = map[corners[i]];
-        OriginalVertices = originals;
+        OriginalVertices = originals.AsMemory();
         Corners = corners.AsMemory(0, end);
         FirstPart = first.AsMemory(0, next);
+        Triangles = Corners;
+        if (skipped != null) {
+            var good = Take(end - skipped.Count);
+            for (int i = 0, skip = 0; i < end; i++)
+                if (skip < skipped.Count && skipped[skip] == i) skip++;
+                else good[i - skip] = corners[i];
+            Triangles = good.AsMemory();
+        }
+
+        ArraySegment<int> Take(int length) => scratch?.Piece<int>(length) ?? new int[length];
     }
 }
