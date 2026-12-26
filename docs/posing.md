@@ -11,6 +11,7 @@ of it, use `ArmSolver` ([arm.md](arm.md)), which may refuse.
 | --- | --- | --- |
 | `PoseRig`, `RigBone` | The skeleton: bone names, parents, rest pose. | both |
 | `ReachRig`, `ReachFrame`, `ReachPoint` | A live body's joints, pose and world transform for reaching. | new |
+| `BodyReach`, `FootTarget` | Position the hips or squat with both feet planted. | new |
 | `MotionTransform`, `MotionMath` | A bone's transform; local and model space, interpolation, the wrist helper's roll. | both |
 | `PinChains` | Which bones bend for a dragged or held bone, and up to where. | both |
 | `PinSolver` | A hand or foot to an aim with its two-bone limb; any other bone with its strand; a tongue that slides out. | both |
@@ -64,6 +65,31 @@ in model space and defaults to 1.
 requires both legs, a matching pose and invertible transforms. A missing toe turns off `CanTiptoe` alone.
 `ValidFor(ReachPoint.HeadPoint)` also needs the back, neck and head. For `LeftHand` or `RightHand` it needs
 the back to the chest and that side's shoulder.
+
+### Hips and planted feet
+
+```csharp
+Span<ReachMove> moves = stackalloc ReachMove[BodyReach.LegMoves];
+var frame = new ReachFrame(reachRig, model, root, unit);
+var result = BodyReach.Squat(frame, drop, straight, moves, previous);
+```
+
+- `Squat` lowers the body from the given pose by `drop * unit` model metres and moves it back by 30% of that.
+  With `straight`, the hips go straight down until the shins would tip forward past 50°, then go back as needed.
+- `BodyReach.PlaceHips(frame, target, moves, previous)` takes a world target for `n_hara`, which carries both the
+  pelvis and the back. The pose may already include a turn or a shift. Each leg sets a minimum and maximum
+  distance from its ankle. The hips go to the closest place in model space that satisfies both legs.
+- Both feet keep their position and orientation by default. To put one elsewhere, set `Left` or `Right` on
+  the frame to a `FootTarget` with a world ankle position and an absolute world rotation. The knee bends
+  toward the toes as the body goes down. A world direction in `Pole` overrides that. `Swing` adds a turn
+  about the thigh-to-ankle line in radians, mirrored on the right. The calf link keeps its animated bend.
+- Apply `moves[..result.MoveCount]` in order. For each bone translate the whole branch by `Translation`,
+  then rotate it by `Rotation` about the joint's new position. Both changes use model axes.
+  `Hips` gives the achieved position, `Remaining` the requested position minus that, and `SupportError`
+  the larger ankle miss, all in world metres. Start `previous` at `default` and keep `result.Next` only
+  for the pose shown, so a nearly straight knee can keep its direction.
+- If the feet cannot both be held, a leg has no length, the pose is invalid or the buffer is too short,
+  `Found` is false and the buffer stays untouched.
 
 ## Threads
 
@@ -352,6 +378,7 @@ Each guard's `PosedSurface` shares the surface it was given: a second limb costs
 body and on a real Miqo'te rig.
 
 `-- bodytests` checks live poses on the recorded rig and on uneven legs, including missing joints and scaled roots.
+It replays the moves through full extension and deep squats and checks the hips and knees against 12 side views.
 
 `-- steadytests` runs what a swing has to be worth and when the one kept is left: a body whose depth is told by how far the knee has swung.
 

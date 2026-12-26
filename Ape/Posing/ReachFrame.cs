@@ -6,6 +6,12 @@ namespace Ape.Posing;
 public enum ReachPoint { Hips, HeadPoint, LeftHand, RightHand }
 
 /// <summary>
+/// Where to hold the ankle and how to turn the foot, both in world space. Pole is a world direction for the knee
+/// (zero lets it bend naturally). Swing turns it about the leg in radians, mirrored on the right.
+/// </summary>
+public readonly record struct FootTarget(Vector3 At, Quaternion Turn, Vector3 Pole = default, float Swing = 0);
+
+/// <summary>
 /// A live pose borrowed for one solve. Model positions already include all bone scales. The root alone takes them to
 /// world metres. Unit sizes prescribed distances in model space, independently of the root.
 /// </summary>
@@ -15,6 +21,10 @@ public readonly ref struct ReachFrame(ReachRig rig, ReadOnlySpan<MotionTransform
     public ReadOnlySpan<MotionTransform> Model { get; } = model;
     public MotionTransform Root { get; } = root;
     public float Unit { get; } = unit;
+    /// <summary>Null keeps the foot where the pose has it, turn included.</summary>
+    public FootTarget? Left { get; init; }
+    /// <inheritdoc cref="Left"/>
+    public FootTarget? Right { get; init; }
 
     /// <summary>Check both legs before moving either. Other bones, such as hidden equipment, may have zero scale.</summary>
     public bool Valid => Rig is { MissingBone: null } && Model.Length == Rig.Rest.Length &&
