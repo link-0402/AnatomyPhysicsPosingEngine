@@ -13,11 +13,184 @@ static partial class ArmTests
             Grasp(check, new Scene(body, left, Matrix4x4.CreateRotationY(1) * Matrix4x4.CreateTranslation(3, 0, -2)));
     }
 
+    static float Travel(in ArmPose a, in ArmPose b) =>
+        MathF.Max(Vector3.Distance(a.WristAt, b.WristAt), Vector3.Distance(a.ElbowAt, b.ElbowAt));
+
+    static void LostGrasp(Action<string, bool, string> check, Scene s)
+    {
+        const float dt = 1 / 60f, at = .59819f;
+        var grasp = new ArmGrasp(s.Rig);
+        var tube = new GraspTube();
+        float sign = s.Rig.Left ? -1 : 1;
+        Vector3 root = new(.0426f * sign, .89695f, .26422f), tip = new(.06635f * sign, .99354f, .41424f);
+        Vector3 travel = new(.00456f * sign, -.03025f, .095f);
+        ArmState Take(IBodyClearance body) => grasp.Tube(s.Frame, tube, at, true, body, s.Own, default, dt, 100000);
+        ArmPose Show() => grasp.Show(s.Frame, s.Model, s.World, dt);
+        ArmPose last = default, held = default;
+        float jump = 0, step = 0;
+        int lost = 0, waiting = 0;
+        bool same = true;
+        long before = GC.GetAllocatedBytesForCurrentThread();
+        for (int i = -4; i <= 180; i++)
+        {
+            // Less than 2 mm a frame. Near full reach a different grip is the only one left.
+            Fill(tube, s, root, tip, Math.Clamp(i, 0, 30) / 55f * travel, 0);
+            var state = Take(s.Points);
+            var shown = Show();
+            if (state == ArmState.Held)
+            {
+                if (lost > 0) jump = MathF.Max(jump, Travel(held, grasp.Pose));
+                held = grasp.Pose;
+            }
+            else if (held.Reaches)
+            {
+                if (state == ArmState.Lost) lost++;
+                if (state == ArmState.Searching) waiting++;
+                same &= shown.Reaches && Travel(last, shown) == 0 && Travel(held, grasp.Pose) == 0;
+            }
+            if (lost > 0) step = MathF.Max(step, Travel(last, shown));
+            last = shown;
+        }
+        long bytes = GC.GetAllocatedBytesForCurrentThread() - before;
+        check($"{s} after losing a moving shaft the new hold sets out from the last arm shown",
+            lost >= 6 && waiting > 0 && same && jump > .1f && step < .04f && grasp.State == ArmState.Held &&
+            Travel(last, grasp.Pose) < .001f && bytes == 0,
+            $"{lost} lost, {waiting} searching, raw {jump * 1000:F1} mm, shown {step * 1000:F1}, left {Travel(last, grasp.Pose) * 1000:F1}, {bytes} B");
+
+        grasp.Release();
+        step = 0;
+        var blocked = new Says(s.Points, (_, _) => new(-.1f, 0, default, Quality.ProvenInside));
+        Fill(tube, s, new(0, .86f, .1f), new(0, .9f, .28f), default, 0);
+        bool refused = Take(blocked) == ArmState.Searching && !Show().Reaches && Take(blocked) == ArmState.Refused && !Show().Reaches;
+        var animated = ArmPose.Of(s.Rig, s.Frame, s.Model, s.World);
+        last = animated;
+        float first = 0;
+        for (int i = 0; i < 240; i++)
+        {
+            var state = Take(s.Points);
+            var shown = Show();
+            if (state != ArmState.Held) refused &= !shown.Reaches;
+            else
+            {
+                if (first == 0) first = Travel(animated, grasp.Pose);
+                step = MathF.Max(step, Travel(last, shown));
+                last = shown;
+            }
+        }
+        check($"{s} after refusal the arm comes from the animation", refused && first > .2f && step < .04f &&
+            grasp.State == ArmState.Held && Travel(last, grasp.Pose) < .001f, $"from {first * 1000:F1} mm, largest step {step * 1000:F1}");
+    }
+
+    static void BuriedGrasp(Action<string, bool, string> check, Scene s)
+    {
+        const float dt = 1 / 60f, at = .46386f;
+        float sign = s.Rig.Left ? -1 : 1;
+        Vector3 root = new(.0288f * sign, .86893f, .15333f), tip = new(-.0648f * sign, .94017f, .28958f);
+        Vector3 travel = new(-.02278f * sign, -.00059f, -.0988f);
+        var grasp = new ArmGrasp(s.Rig) { Regrip = true };
+        var control = new ArmGrasp(s.Rig);
+        var tube = new GraspTube();
+        ArmState Take(ArmGrasp hand, IBodyClearance body) =>
+            hand.TubeToward(s.Frame, tube, at, true, Vector3.UnitY, body, s.Own, default, dt);
+        ArmPose Show() => grasp.Show(s.Frame, s.Model, s.World, dt);
+        Fill(tube, s, root, tip, default, .01f);
+        bool held = true, same = true, told = true;
+        int calls = 0;
+        ArmPose last = default;
+        do
+        {
+            Take(control, s.Points);
+            Take(grasp, s.Points);
+            last = Show();
+        } while (grasp.State == ArmState.Searching && ++calls < 300);
+        float depth = 0, worst = 0, step = 0, left = 0;
+        long before = GC.GetAllocatedBytesForCurrentThread();
+        for (int i = 1; i <= 300; i++)
+        {
+            var drift = i <= 160 ? default : Sway((i - 160) * dt * .5f);
+            Fill(tube, s, root, tip, Math.Min(i, 38) / 38f * travel + drift, .01f);
+            held &= Take(control, s.Points) == ArmState.Held && Take(grasp, s.Points) == ArmState.Held;
+            var shown = Show();
+            if (depth <= .03f && control.Room >= -.03f) same &= grasp.Setting == control.Setting && grasp.Room == control.Room;
+            var made = ArmGrasp.Build(s.Rig, s.Frame, tube, grasp.Along, grasp.Tell());
+            told &= made.Reaches && Travel(made, grasp.Pose) == 0 && made.Hand == grasp.Pose.Hand;
+            depth = MathF.Max(depth, -control.Room);
+            if (i > 130) worst = MathF.Max(worst, MathF.Max(-grasp.Room, -s.Points.Query(shown.ForeSweep(s.Rig, s.Frame), s.Own, 1).Gap - ArmSolver.ForePress));
+            if (i == 160) left = -control.Room;
+            step = MathF.Max(step, Travel(last, shown));
+            last = shown;
+        }
+        long bytes = GC.GetAllocatedBytesForCurrentThread() - before;
+        check($"{s} a buried grip from above finds another arm and stays there through a sway",
+            held && same && told && left > .03f && worst < .025f && step < .04f && bytes == 0,
+            $"held {held}, unchanged before crossing {same}, rebuilt {told}, {left * 1000:F1} mm in, recovered {worst * 1000:F1}, step {step * 1000:F1}, {bytes} B");
+    }
+
+    static void GraspAtLimit(Action<string, bool, string> check, Scene s)
+    {
+        const float dt = 1 / 60f;
+        var grasp = new ArmGrasp(s.Rig) { Regrip = true };
+        var tube = TubeOf(s, new(0, .86f, .1f), new(0, .9f, .28f), 0);
+        ArmState Take(IBodyClearance body, int queries = int.MaxValue) =>
+            grasp.Tube(s.Frame, tube, .45f, true, body, s.Own, default, dt, queries);
+        Take(s.Points);
+        bool kept = Take(s.Points) == ArmState.Held;
+        var fore = grasp.Pose.ForeSweep(s.Rig, s.Frame);
+        float near = .04f, far = .04f;
+        // A forearm can lie on either side. Give the rest of the arm plenty of room.
+        var wall = new Says(s.Points, (limb, _) =>
+        {
+            if (limb.RadiusA != fore.RadiusA || limb.RadiusB != fore.RadiusB) return new(.1f, 0, default, Quality.ProvenClear);
+            var depth = Vector3.Distance(limb.A, fore.A) < .07f ? near : far;
+            return new(-ArmSolver.ForePress - depth, 0, default, Quality.ProvenInside);
+        });
+        int searches = 0;
+        float step = 0, low = 1, high = -1;
+        long before = GC.GetAllocatedBytesForCurrentThread();
+        for (int i = 0; i < 360; i++)
+        {
+            // First no choice works. Then the two sides trade a slight advantage every breath.
+            if (i >= 120)
+            {
+                var by = .002f * MathF.Sin(i * dt * MathF.PI);
+                near = .03f + by;
+                far = .03f - by;
+            }
+            var last = grasp.Pose;
+            kept &= Take(wall) == ArmState.Held;
+            if (i < 120 && grasp.Queries > 60) searches++;
+            if (i >= 120)
+            {
+                low = MathF.Min(low, -grasp.Room);
+                high = MathF.Max(high, -grasp.Room);
+            }
+            step = MathF.Max(step, Travel(last, grasp.Pose));
+        }
+        long bytes = GC.GetAllocatedBytesForCurrentThread() - before;
+        check($"{s} no better grip keeps the hold, a 2 mm breath at the limit never flips it",
+            kept && searches is >= 1 and <= 2 && low < .029f && high > .031f && step < .01f && bytes == 0,
+            $"{searches} searches, {low * 1000:F1} to {high * 1000:F1} mm in, largest step {step * 1000:F2} mm, {bytes} B");
+
+        // One side opens up. Even the smallest search budget must eventually get there.
+        (near, far) = (.04f, .005f);
+        int frames = 0;
+        while (frames < 400 && grasp.Room < -.02f)
+        {
+            kept &= Take(wall, 1) == ArmState.Held;
+            frames++;
+        }
+        check($"{s} a buried arm searches a choice at a time without letting go", kept && frames > 2 && grasp.Room > -.01f,
+            $"{frames} frames, {grasp.Room * 1000:F1} mm room");
+    }
+
     static void Grasp(Action<string, bool, string> check, Scene s)
     {
         NeutralGrasps(check, s);
         DirectedGrasps(check, s);
         RefusedGrasps(check, s);
+        LostGrasp(check, s);
+        BuriedGrasp(check, s);
+        GraspAtLimit(check, s);
         // Your own, out of the front of the hips; somebody's, pointing back at you from 40 cm ahead.
         GraspOn(check, s, "own shaft", new(0, .86f, .1f), new(0, .9f, .28f));
         GraspOn(check, s, "a shaft ahead", new(0, .95f, .36f), new(0, .95f, .16f));

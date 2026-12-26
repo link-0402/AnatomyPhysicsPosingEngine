@@ -384,14 +384,18 @@ a hand elsewhere on the body about 250, 3,000 at most. `Excess` says how much de
 into an opening.
 
 ```csharp
-var grasp = new ArmGrasp(rig);                     // one per hand
+var grasp = new ArmGrasp(rig) { Regrip = true };   // one per hand
 var tube = new GraspTube();                        // filled every frame
 tube.Set(parts.Tube, model, modelToWorld);         // or tube.Add(middle, radius) ring by ring, root to tip
 
 grasp.Tube(frame, tube, share, thumbToTip, clearance, own, shaftParts, seconds);   // share: 0 the root, 1 the tip
-grasp.Finger(frame, GraspOpening.From(opening, model, modelToWorld), depth, 0b01, clearance, own, seconds);
-if (grasp.State == ArmState.Held) grasp.Pose.Write(rig, frame, model, modelToWorld);
+var shown = grasp.Show(frame, model, modelToWorld, seconds);
+if (shown.Reaches) shown.Write(rig, frame, model, modelToWorld);
 ```
+
+For an opening use `grasp.Finger(frame, opening, depth, deepest, inserted, clearance, own, seconds)` in place
+of `Tube`. Call `Show` in every state. It keeps the last arm through a loss and uses `ArmFlow` to take up a new
+hold. See [Showing a grasp](posing.md#showing-a-grasp) for what to write during a search or after refusal.
 
 - The hand follows from a few numbers exactly. Round a tube the palm lies on it across the fingers' roots, pressed in
   1 mm, and each finger closes until it first touches the tube, measured on the tube itself, walked in 6 degree
@@ -417,7 +421,7 @@ A held grasp keeps to these, in this order:
 
 1. The hand is where it is asked to be, every frame. Only the arm's length and the joints' outer limits stop it: then it is as near
    as they allow. `Along` says where it is.
-2. Nothing jumps. The way round changes by at most 90 degrees a second, the swing by 120, the collarbone by 30, a finger's bend by 240,
+2. Within a grip the way round changes by at most 90 degrees a second, the swing by 120, the collarbone by 30, a finger's bend by 240,
    and they start and stop softly. A frame counts for a tenth of a second at most. Only a finger that would be in the tube opens at once.
 3. Staying out of the body is a price, not a condition: a limb 12 mm in it costs twice what an elbow swung
    out 90 degrees does, more and more for every one further, and something for the first millimetre, so that a clear arm wins where one is near.
@@ -425,7 +429,11 @@ A held grasp keeps to these, in this order:
 
 The choices go toward a goal: each frame one neighbour of it, the smallest steps first, is weighed against it, at either end of the
 stroke made in the last 15 to 30 seconds in turn, so that they need not change within a stroke, not even within one of 6 seconds. It has to
-be better by a margin. So a held frame asks about the same every time, 35 questions round a tube, whatever moves.
+be better by a margin. An ordinary held frame asks about 35 questions round a tube.
+
+With `Regrip` enabled, when `Room` falls below −30 mm the hand searches again while still held. The search
+gets the usual query budget in addition to following the stroke. It checks the winner again before changing
+grips. The solved `Pose` can change at once, so write the arm from `Show` through the change.
 
 `grasp.Tell()` gives the choices, the fingers and how the hand lies on what it holds. `ArmGrasp.Build(rig, frame, tube, share, told)`
 (or with the opening and depth) makes the same hand on a rig of bones alone, to a thousandth of a millimetre, at whatever

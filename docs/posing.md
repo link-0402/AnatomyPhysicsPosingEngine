@@ -302,6 +302,42 @@ palm miss, then hand turn left, then clearance and strain. Changing sides takes 
 can't win at the expense of the turn. Near a half turn a small sway can move the correction from one end
 of the wrist's roll to the other. The margin on palm miss includes the distance between those two spots.
 
+## Showing a grasp
+
+For a hand round a tube or fingers in an opening use [`ArmGrasp`](arm.md#round-a-shaft-into-an-opening) in
+`Ape`. Keep one per hand. Call `Tube`, `TubeToward` or `Finger` once a frame, then `Show` in every state.
+Give it the same animated model matrices and root transform that `rig.Read` used, before writing the arm.
+
+```csharp
+// Once per hand
+var grasp = new ArmGrasp(rig) { Regrip = true };
+
+// Each frame
+var frame = rig.Read(model, modelToWorld);
+var state = grasp.Tube(frame, tube, share, thumbToTip, clearance, own, tubeParts, seconds);
+var shown = grasp.Show(frame, model, modelToWorld, seconds);
+if (shown.Reaches)
+    shown.Write(rig, frame, model, modelToWorld);
+```
+
+| State | What to write |
+| --- | --- |
+| `None` | Leave the animation alone. |
+| `Searching` | Leave the animation alone on a first search. After `Lost`, keep writing the last arm shown. |
+| `Held` | Write the pose from `Show`. The first hold, including the first after `Refused`, starts from the arm in this frame's animation. A hold taken again after `Lost` starts from the last arm shown. |
+| `Lost` | Write the last arm shown, held still in body space. Keep asking each frame. |
+| `Refused` | Leave the animation alone, including during retries. The next hold starts afresh. |
+
+`Show` uses [`ArmFlow`](arm.md#the-last-step) internally. Apply it only once. `Pose` remains the last solved arm,
+available through a loss. Only call `Tell()` while held. It describes the solved grasp so each screen can ease
+the change itself. Call `Release()` when the hold ends.
+
+With `Regrip` enabled, more than 30 mm of arm depth beyond the allowed press starts another search.
+The old grip keeps following the stroke and the state stays `Held`. A replacement must work at the place
+still held and leave at least 3 mm to spare under that limit, so breathing needn't switch the grip back.
+`Show` eases over to it. If none works, the arm keeps its grip and can try again after a second.
+By default a held arm only adjusts its choices locally.
+
 ## Contact with bodies
 
 ```csharp
