@@ -1,4 +1,5 @@
 using Ape;
+using Ape.Game;
 using System.Numerics;
 using static MadeFiles;
 
@@ -244,6 +245,80 @@ static class ReaderTests
             other.Open(rig) != different && worn.Input.Partials[1].Skeleton.Reference[1].At == Vector3.UnitX);
     }
 
+    static void Capture(Action<string, bool, string> check, byte[] masked)
+    {
+        void Check(string name, bool ok) => check("capture: " + name, ok, "");
+        static DrawScan Scan(bool copy = false, bool human = true, int character = 1, int drawn = 2,
+            int face = 3, int handle = 4, uint flags = 0, uint shapes = 1)
+        {
+            var scan = new DrawScan(human ? (ushort)801 : (ushort)0, human, copy);
+            if (character != 0) scan.Owner(character, 201, 0xE0000000, drawn, 5);
+            scan.Slot(1, 1, 1, default, 0, 0, 0);
+            scan.Slot(4, 2, handle, "0"u8, 3, 0, 1);
+            scan.Slot(7, 3, handle, "0"u8, 1, shapes, 1);
+            scan.Slot(9, 4, 6, "hidden"u8, 2, 0, flags);
+            scan.Slot(10, 5, handle, "0"u8, 1, 0, 0);
+            scan.Partial(0, new(7, Body.Bones.Length, 8), 9, "body"u8, copy ? Body : null);
+            scan.Partial(1, default, 0, default, null);
+            scan.Partial(2, new(face, Face.Bones.Length, 10), 11, "face"u8, copy ? Face : null);
+            return scan;
+        }
+
+        var empty = new DrawScan(801, true, true);
+        empty.Slot(0, 1, 1, "0"u8, 1, 0, 1);
+        empty.Partial(0, default, 0, default, null);
+        empty.Partial(1, new(1, 2, 1), 1, "face"u8, Face);
+        Check("a face without the body isn't ready", empty.Signature == 0 && empty.Snapshot() == null);
+        var draw = Scan(true).Snapshot()!;
+        Check("a missing partial keeps its place and two slots keep their masks", draw.Signature == Scan().Signature &&
+            draw.Partials is [{ Ordinal: 0 }, { Ordinal: 2 }] && draw.Slots is
+            [{ Slot: 4, File: "0", Attributes: 3 }, { Slot: 7, File: "0", Attributes: 1, Shapes: 1 },
+             { Slot: 9, Hidden: true }, { Slot: 10, Hidden: false }]);
+        Check("only human gear has the hidden bit", Scan(true, false).Snapshot() is { Race: 0 } minion &&
+            minion.Slots.All(s => !s.Hidden) && Scan(flags: 1).Signature != draw.Signature);
+        Check("the editors' signature still goes by files alone", Scan(character: 0).Signature == 0x0841A9DCC979318A &&
+            Scan(character: 0, drawn: 10, face: 20, handle: 30).Signature == 0x0841A9DCC979318A);
+
+        var reader = new BodyReader(key => key == "0" ? masked : throw new Exception("Hidden file opened."));
+        var input = new OutfitInput(draw.Race, draw.Partials, Array.ConvertAll(draw.Slots, s => new ModelSlot(s.Slot,
+            new(s.File, "c0801e0001_top.mdl", s.Attributes, s.Shapes, s.Hidden))));
+        var outfit = reader.Open(input);
+        var pose = new LivePose(outfit, draw);
+        Check("gear another piece hides has no geometry", outfit.Slots.Span[2] is { Model: null, Meshes.IsEmpty: true } &&
+            outfit.Body.Whole && reader.FilesRead == 1);
+        Check("the first anchor wins and the eye uses partial two", pose.Bones.Length == 7 &&
+            pose.Map is [_, _, _, (0, 3), _, _, (2, 1)]);
+        var copy = Scan(true, character: 20).Snapshot()!;
+        var other = new LivePose(outfit, copy);
+        Check("group pose copies share an outfit but their poses are separate", pose.Matches(outfit, draw.Signature) &&
+            !pose.Matches(outfit, copy.Signature) && other.Matches(outfit, copy.Signature) && other.Bones != pose.Bones);
+        Check("a redraw, a new handle, a mask or a replaced partial rejects the old pose",
+            !pose.Matches(outfit, Scan(drawn: 20).Signature) && !pose.Matches(outfit, Scan(handle: 20).Signature) &&
+            !pose.Matches(outfit, Scan(shapes: 0).Signature) && !pose.Matches(outfit, Scan(face: 20).Signature));
+        bool Refused(DrawSnapshot snapshot)
+        {
+            try { _ = new LivePose(outfit, snapshot); return false; }
+            catch (ArgumentException) { return true; }
+        }
+        var changed = Face with { Reference = [Up(9), Up(.05f) with { Scale = new(1, 2, 1) }] };
+        Check("a different ordinal, reference or slot cannot prepare the same outfit",
+            Refused(draw with { Partials = [new(0, Body), new(1, Face)] }) &&
+            Refused(draw with { Partials = [new(0, Body), new(2, changed)] }) && Refused(Scan(true, flags: 1).Snapshot()!));
+        reader.Invalidate("0");
+        Check("a replacement binding needs its own map", !pose.Matches(reader.Open(input), draw.Signature));
+        var extra = new SkeletonInput(["耳"], [-1], [Still]);
+        Check("a changed name, parent or local reference fails even with the same bone count",
+            LivePose.SameBone(extra, 0, "耳"u8, -1, Still) && !LivePose.SameBone(extra, 0, "目"u8, -1, Still) &&
+            !LivePose.SameBone(Face, 1, "j_f_eye_l"u8, -1, Up(.05f)) &&
+            !LivePose.SameBone(Face, 1, "j_f_eye_l"u8, 0, changed.Reference[1]));
+        long start = GC.GetAllocatedBytesForCurrentThread();
+        bool good = true;
+        for (int i = 0; i < 1000; i++)
+            good &= pose.Matches(outfit, Scan().Signature) && LivePose.SameBone(extra, 0, "耳"u8, -1, Still) &&
+                LivePose.SameBone(Face, 1, "j_f_eye_l"u8, 0, Up(.05f));
+        Check("checking a prepared draw each frame allocates nothing", good && GC.GetAllocatedBytesForCurrentThread() == start);
+    }
+
     public static void Run(Action<string, bool, string> check)
     {
         void Check(string name, bool ok, string detail = "") => check(name, ok, detail);
@@ -298,6 +373,7 @@ static class ReaderTests
         byte[] old = Model(true, labels, rigid, cloth);
         Sharing(check, masked, old);
         Binding(check, masked, old);
+        Capture(check, masked);
         string refused = "";
         try { DrawnModel.Read(old, 1, 0); } catch (NotSupportedException e) { refused = e.Message; }
         var oldBody = new BodyReader(_ => old).Read(new(801, [Body], [new("0", top)]));

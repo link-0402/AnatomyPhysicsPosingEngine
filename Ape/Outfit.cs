@@ -18,12 +18,14 @@ public sealed record OutfitInput(ushort Race, CapturedPartial[] Partials, ModelS
             new([.. p.Skeleton.Bones], [.. p.Skeleton.Parents], [.. p.Skeleton.Reference])))
     };
 
-    internal bool Same(OutfitInput other) {
-        if (Race != other.Race || RaceFile != other.RaceFile || Partials.Length != other.Partials.Length ||
-            !Slots.AsSpan().SequenceEqual(other.Slots)) return false;
+    internal bool Same(OutfitInput other) => Race == other.Race && RaceFile == other.RaceFile &&
+        Slots.AsSpan().SequenceEqual(other.Slots) && SameSkeleton(other.Partials);
+
+    internal bool SameSkeleton(CapturedPartial[] other) {
+        if (Partials.Length != other.Length) return false;
         for (int i = 0; i < Partials.Length; i++) {
             var (ordinal, a) = Partials[i];
-            var (number, b) = other.Partials[i];
+            var (number, b) = other[i];
             if (ordinal != number || !a.Bones.AsSpan().SequenceEqual(b.Bones) || !a.Parents.AsSpan().SequenceEqual(b.Parents) ||
                 !a.Reference.AsSpan().SequenceEqual(b.Reference)) return false;
         }

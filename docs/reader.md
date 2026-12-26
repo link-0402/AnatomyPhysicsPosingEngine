@@ -89,6 +89,30 @@ A `LiveBody` keeps 1 to 14 MB. For more than a few people there is `LiveCrowd`, 
 `CharacterCapture` has the parts for doing it otherwise: `Copy`, `Signature` and `Pose`. A copy takes a third of a
 millisecond, and a few when there are files Penumbra has to be asked about.
 
+### Following an outfit
+
+On the frame thread, `capture.Snapshot(address)` copies a draw without asking Penumbra. It also works in group
+pose and on minions, with no animation required. A missing body skeleton or no loaded files gives null. Keep
+each slot in order, even a hidden slot or a file used twice. Add game paths and the race file when known.
+
+```csharp
+// On a worker, with the snapshot and any path answers for that draw
+var slots = Array.ConvertAll(draw.Slots, s => new ModelSlot(s.Slot,
+    new(s.File, GamePathFor(s), s.Attributes, s.Shapes, s.Hidden)));
+var outfit = capture.Reader.Open(new(draw.Race, draw.Partials, slots, raceFile));
+var pose = new LivePose(outfit, draw);
+
+// Each frame, on the frame thread
+if (capture.Pose(address, outfit, pose))
+    Use(pose.Bones, pose.World);
+```
+
+`DrawSignature(address)` gives the snapshot's signature without making a copy, or zero while unavailable.
+It distinguishes occupants, draw objects, model handles and partial skeletons. A file overwritten in place
+still needs explicit invalidation. Two copies of a character can share an outfit. Give each its own pose.
+Preparing it checks the slots, partial numbers and local references against the binding. Each update checks
+the draw and the live skeleton before writing. A failed update leaves the last matrices intact.
+
 ## Many people
 
 `LiveCrowd` keeps the measures of everybody around (`Shape` and `Parts`, below) without their bodies. It is made for 48
@@ -341,7 +365,8 @@ float half = parts.Front!.HalfWidth(model, at, way);          // how far its sid
 
 `readertests` runs on made-up files, damaged ones included. It checks the exact output for a model worn with
 different masks and shapes, including a broken mesh hidden by its attribute. It also checks concurrent reads, retries
-and replacing a file while it is being read. `crowdtests` covers eviction and which files stay alive.
+and replacing a file while it is being read. Made-up draws check slot visibility, gaps in the partials, group
+pose copies, replacement and the allocations of the frame checks. `crowdtests` covers eviction and which files stay alive.
 
 `readertests <root>` adds the 54 outfits in `reader`, `reader-builds` and `reader-tops` under that folder. The drawn
 meshes, body and both ways of measuring it must match the results from before the reader was split to the bit.
