@@ -12,7 +12,6 @@ public sealed class ArmFlow(ArmRig rig) {
     const float JointsMost = 1.1f;      // of the wider limits, as on an ArmWay
     const float Yield = 25;                       // a second: the rate at which it gives way to them
     const float StraightMost = .4f;     // metres, the elbow and the wrist
-    const float Fastest = 5;            // metres a second the shown elbow, wrist and fingertips go at most
     const float Leap = 3;               // metres a second that nothing sets off with: right after a break that is another one
     const float PalmMost = .05f;        // metres the palm may go into a body on the way straight over
     const float Hand = .15f;            // metres from the wrist to the fingertips
@@ -41,6 +40,9 @@ public sealed class ArmFlow(ArmRig rig) {
 
     /// <summary>The shown arm is not the one that came.</summary>
     public bool Eases { get; private set; }
+
+    /// <summary>Metres a second the shown elbow, wrist and fingertips go at most.</summary>
+    internal float Fastest { get; init; } = 5;
 
     public void Release() {
         Eases = false;

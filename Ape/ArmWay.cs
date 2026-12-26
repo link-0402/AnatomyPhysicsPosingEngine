@@ -119,6 +119,16 @@ public sealed class ArmWay {
         Queries = 0;
         if (Found || !frame.IsValid || !to.Reaches) return Found;
         var from = ArmPose.Of(rig, frame, model, modelToWorld);
+        return Search(frame, from, to, body, own, queries, null);
+    }
+
+    // A grasp can set out from another one, anywhere along the way from the animation.
+    internal void Find(in ArmFrame frame, in ArmPose from, in ArmPose to, GraspTube? tube) {
+        Queries = 0;
+        Search(frame, from, to, Nobody.There, default, int.MaxValue, tube);
+    }
+
+    bool Search(in ArmFrame frame, in ArmPose from, in ArmPose to, IBodyClearance body, ReadOnlySpan<Part> own, int queries, GraspTube? tube) {
         bool first = !seeking;
         if (first) turn = leaves = around = float.NaN;
         if (first) Pass(frame, from, to);
@@ -135,7 +145,7 @@ public sealed class ArmWay {
             Begin();
             // As deep in the body as the arm it comes from or the one it goes to has a limb, it may be.
             joints = MathF.Max(JointsMost, ArmLimits.Keep(from.Angles).Most);
-            for (int i = 0; i < Limbs; i++) deep[i] = MathF.Max(0, -MathF.Min(Room(frame, from, i, body, own), Room(frame, to, i, body, own)));
+            for (int i = 0; i < Limbs; i++) deep[i] = MathF.Max(0, -MathF.Min(Room(frame, from, i, body, own, tube), Room(frame, to, i, body, own, tube)));
         }
         while (tried < tries.Length) {
             if (Queries >= queries) {
@@ -153,11 +163,11 @@ public sealed class ArmWay {
                 depth = MathF.Max(depth, Rush * (Vector3.Distance(pose.ElbowAt, elbows[next]) - Hurry));
                 depth = MathF.Max(depth, Whip * (ArmEase.About(pose.Hand * Quaternion.Conjugate(hands[next])).Length() / ArmRig.Degree - Whirl));
             }
-            if (depth + apart < bestScore) depth = MathF.Max(depth, Depth(frame, pose, bestScore - apart, body, own));
+            if (depth + apart < bestScore) depth = MathF.Max(depth, Depth(frame, pose, bestScore - apart, body, own, tube));
             foreach (int next in (ReadOnlySpan<int>)[place - 1, place + 1]) {
                 if (!Done(next) || !(depth + apart < bestScore)) continue;
                 var between = Along(frame, from, to, (move + moved[next]) / 2, (places[place] + places[next]) / 2, other);
-                depth = MathF.Max(depth, Depth(frame, between, bestScore - apart, body, own));
+                depth = MathF.Max(depth, Depth(frame, between, bestScore - apart, body, own, tube));
             }
             if (depth + apart < bestScore)
                 (bestScore, bestDepth, bestMove, bestElbow, bestHand) = (depth + apart, depth, move, pose.ElbowAt, pose.Hand);
@@ -377,9 +387,9 @@ public sealed class ArmWay {
     static float Length(Vector4 v) => (v with { W = v.W * Lever }).Length();
 
     // How much deeper in the body than allowed an arm on the way is, no further than it matters.
-    float Depth(in ArmFrame frame, in ArmPose pose, float most, IBodyClearance body, ReadOnlySpan<Part> own) {
+    float Depth(in ArmFrame frame, in ArmPose pose, float most, IBodyClearance body, ReadOnlySpan<Part> own, GraspTube? tube) {
         float depth = MathF.Max(0, (ArmLimits.Keep(pose.Angles).Most - joints) * Past);
-        for (int i = 0; i < Limbs && depth < most; i++) depth = MathF.Max(depth, -Room(frame, pose, i, body, own) - deep[i]);
+        for (int i = 0; i < Limbs && depth < most; i++) depth = MathF.Max(depth, -Room(frame, pose, i, body, own, tube) - deep[i]);
         return depth;
     }
 
@@ -396,7 +406,7 @@ public sealed class ArmWay {
     }
 
     // The limbs that matter on the way: the arm, the palm, the middle finger and the thumb.
-    float Room(in ArmFrame frame, in ArmPose p, int limb, IBodyClearance body, ReadOnlySpan<Part> own) {
+    float Room(in ArmFrame frame, in ArmPose p, int limb, IBodyClearance body, ReadOnlySpan<Part> own, GraspTube? tube) {
         Queries++;
         var (sweep, press) = limb switch {
             0 => (ArmPose.PalmSweep(rig, frame, 0, p.WristAt, p.Hand), ArmSolver.PalmPress + PalmSoft),
@@ -408,6 +418,7 @@ public sealed class ArmWay {
             6 => (ArmPose.PalmSweep(rig, frame, 1, p.WristAt, p.Hand), ArmSolver.PalmPress + PalmSoft),
             _ => (ArmPose.FingerSweep(rig, frame, 4, 1, p.Grip[4], p.WristAt, p.Hand, p.Opposed), ArmSolver.HandPress + PalmSoft)
         };
+        if (tube != null) return tube.Gap(sweep) + ArmSolver.HandPress;
         var c = body.Query(sweep, own, .1f);
         float room = c.Gap - c.Error + press;
         return float.IsNaN(room) ? -.1f : room;
@@ -499,6 +510,11 @@ public sealed class ArmWay {
         return t * t * (3 - 2 * t);
     }
 
+    internal ArmPose On(float at, in ArmFrame frame, in ArmPose from, in ArmPose to) {
+        Lay(frame, from, to);
+        return Along(frame, from, to, Moved(bestMoved, at), at, bestOther);
+    }
+
     /// <summary>
     /// Write the arm as it is after a share of the way's time into the animated pose the frame was read from: 0 leaves it as it is, 1 is the
     /// held arm. What hangs on the arm's bones goes over from the animation's turn to its own. Before the way is found it goes the
@@ -520,8 +536,7 @@ public sealed class ArmWay {
         share = At(share);
         var from = ArmPose.Of(rig, frame, model, modelToWorld);
         Keep(model);
-        Lay(frame, from, to);
-        var arm = Along(frame, from, to, Moved(bestMoved, share), share, bestOther);
+        var arm = On(share, frame, from, to);
         if (flow != null) arm = flow.Next(frame, arm, seconds, most, Pushing);
         arm.Write(rig, frame, model, modelToWorld);
         Hang(Hanging(share), model);

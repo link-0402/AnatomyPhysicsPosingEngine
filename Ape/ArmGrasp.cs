@@ -199,7 +199,10 @@ public sealed class ArmGrasp {
 
     readonly ArmRig rig;
     readonly ArmFlow flow;
-    ArmPose shown;
+    readonly ArmWay way;
+    ArmPose shown, start;
+    bool returning, changed;
+    float progress;
     readonly GraspSetting[] option = new GraspSetting[Arounds * Hooks * Swings * 9];
     readonly float[] cost = new float[Arounds * Hooks * Swings * 9];
     // Per hand of a search, which many arms share: what it costs to be in the body as it is, and its least room. NaN: not asked yet.
@@ -212,6 +215,7 @@ public sealed class ArmGrasp {
     Kind kind;
     GraspSetting setting, aim, goal; // what is held, what it goes toward, and what that goes toward: so it starts as softly as it stops
     GraspSetting found;         // a search can be in progress while the old grasp is still held
+    GraspSetting? previous;     // the last grip before a replacement, in case the new one runs out of reach
     float retry;                // seconds left before trying to replace a buried arm again
     int move;                   // the step from the goal to try next
     bool half;                  // it was tried at one end of the stroke, with this gain
@@ -246,35 +250,76 @@ public sealed class ArmGrasp {
     /// <summary>Body queries made by the last call.</summary>
     public int Queries { get; private set; }
 
-    public ArmGrasp(ArmRig rig) => (this.rig, flow) = (rig, new(rig));
+    // Leave a little under 4 cm a frame at 60 Hz even when the grip moves during the approach.
+    public ArmGrasp(ArmRig rig) => (this.rig, flow, way) = (rig, new(rig) { Fastest = 2.25f }, new(rig));
 
-    /// <summary>Let go. The next call searches anew.</summary>
+    /// <summary>Let go. Keep calling <see cref="Show"/> until the arm is back. The next grasp searches anew.</summary>
     public void Release() {
         held = searching = refused = again = false;
+        previous = null;
         retry = 0;
-        shown = default;
-        flow.Release();
+        if (!returning) changed = returning = true;
         State = ArmState.None;
     }
 
     /// <summary>
     /// The arm to write, once a frame after asking for a grasp. Give the animated pose the frame was read from.
-    /// Stay where the arm was shown through Lost and the search after it. After refusal start from the animation again.
-    /// Where the result does not reach, leave the animation alone. The arm to tell stays the one in <see cref="Pose"/>.
+    /// Stay where the arm was shown through Lost and the search after it. On refusal or release go back to the animation.
+    /// A result that does not reach means there is nothing left to write. The arm to tell stays the one in <see cref="Pose"/>.
     /// </summary>
     public ArmPose Show(in ArmFrame frame, ReadOnlySpan<Matrix4x4> model, in Matrix4x4 modelToWorld, float seconds) {
-        if (!frame.IsValid || State is ArmState.Refused or ArmState.None) {
+        if (!frame.IsValid) {
             flow.Release();
             return shown = default;
         }
-        if (State != ArmState.Held) {
+        if (State == ArmState.Lost || State == ArmState.Searching && !returning) {
             // The hand has stopped. Don't carry its old speed into the next hold.
+            changed = true;
             flow.Release();
             if (shown.Reaches) flow.Next(frame, shown, Hitch);
             return shown;
         }
-        if (!shown.Reaches) flow.Next(frame, ArmPose.Of(rig, frame, model, modelToWorld), Hitch);
-        return shown = flow.Next(frame, Pose, MathF.Min(seconds, Hitch));
+        bool home = State != ArmState.Held;
+        if (home && !shown.Reaches) return default;
+        if (!(seconds > 1e-5f)) return shown;
+        var target = home ? ArmPose.Of(rig, frame, model, modelToWorld) : Pose;
+        if (!shown.Reaches) {
+            shown = flow.Next(frame, ArmPose.Of(rig, frame, model, modelToWorld), Hitch);
+            changed = true;
+        }
+        if (changed || returning != home) {
+            (changed, returning, start, progress) = (false, home, shown, 0);
+            way.Release();
+            var shaft = kind == Kind.Tube && tube!.Count >= 2 ? tube : null;
+            if (!ArmFlow.Straight(rig, frame, start, target) || shaft != null && Crosses(frame, shaft, target)) {
+                // The end where the fingers close is the grip, even on the way back.
+                way.Find(frame, home ? target : start, home ? start : target, shaft);
+                flow.Anew();
+            }
+        }
+        float dt = MathF.Min(seconds, Hitch);
+        bool follows = way.Found && progress < 1;
+        if (follows) {
+            progress = MathF.Min(1, progress + dt / way.Seconds);
+            if (progress < 1)
+                target = home ? way.On(way.At(1 - progress), frame, target, start) : way.On(way.At(progress), frame, start, target);
+        }
+        shown = flow.Next(frame, target, dt, pushed: follows ? way.Pushing : 0);
+        if (home && (!way.Found || progress == 1) && !flow.Eases) {
+            flow.Release();
+            shown = default;
+        }
+        return shown;
+    }
+
+    // Even two nearby grips can lie on opposite sides of the tube.
+    bool Crosses(in ArmFrame frame, GraspTube shaft, in ArmPose target) {
+        for (int i = 0; i < ArmRig.PalmLimbs; i++) {
+            var a = ArmPose.PalmSweep(rig, frame, i, start.WristAt, start.Hand);
+            var b = ArmPose.PalmSweep(rig, frame, i, target.WristAt, target.Hand);
+            if (shaft.Gap(new Sweep(a.B, b.B, a.RadiusB, b.RadiusB)) < -ArmSolver.HandPress) return true;
+        }
+        return false;
     }
 
     /// <summary>
@@ -925,6 +970,7 @@ public sealed class ArmGrasp {
             }
             at += handCost[h];
             float price = ArmIn(frame, pose, body, bestCost - at, floor, out float room);
+            if (held && (room < floor || !(at + price < bestCost) || !Ends(frame, body, s))) continue;
             bool clear = handCost[h] + price == 0;
             if (clear && Clear(frame, s, body)) {
                 (found, foundAt) = (s, along);
@@ -946,25 +992,43 @@ public sealed class ArmGrasp {
         return ArmState.Refused;
     }
 
+    // A grip good here but buried at the other end would change back on every stroke.
+    bool Ends(in ArmFrame frame, IBodyClearance body, in GraspSetting choice) {
+        float low = MathF.Min(least, leastBefore), high = MathF.Max(most, mostBefore);
+        return (low == along || Fits(frame, body, choice, low)) && (high == along || high == low || Fits(frame, body, choice, high));
+    }
+
+    bool Fits(in ArmFrame frame, IBodyClearance body, in GraspSetting choice, float at) {
+        float here = along;
+        along = at;
+        var pose = Bare(frame, choice, out var grip);
+        along = here;
+        if (!Easy(pose)) return false;
+        if (kind == Kind.Tube) Wrap(rig, frame, tube!, pose.WristAt, pose.Hand, ref grip);
+        InBody(frame, pose, grip, body, float.PositiveInfinity, Reserve - Buried, out float room);
+        return room >= Reserve - Buried;
+    }
+
     // What was found may be some calls old, and the stroke has gone on: held where it is asked for, or short of that as a held hand is.
     // Where the joints allow neither any more, the choices are listed anew.
     ArmState Begin(in ArmFrame frame, IBodyClearance body) {
         var (was, to) = kind == Kind.Tube ? (foundAt, asked) : (0, 0);
         if (held) {
-            // The body and the stroke may have moved during the search. Check at the place still held.
-            var pose = Bare(frame, found, out var grip);
-            if (!Easy(pose)) return Refuse();
-            if (kind == Kind.Tube) Wrap(rig, frame, tube!, pose.WristAt, pose.Hand, ref grip);
-            InBody(frame, pose, grip, body, float.PositiveInfinity, Reserve - Buried, out float room);
-            if (room < Reserve - Buried) return Refuse();
+            if (!Fits(frame, body, found, along) || !Ends(frame, body, found)) return Refuse();
+            previous = setting;
         } else if (!Nearest(frame, found, was, to, Unit(Far))) {
             built = false;
             return ++tries < 4 ? ArmState.Searching : Refuse();
         }
+        if (!held) {
+            previous = null;
+            least = most = leastBefore = mostBefore = asked;
+            begun = 0;
+        }
+        changed = true;
         (setting, aim, goal, held, searching) = (found, found, found, true, false);
         retry = 0;
-        least = most = leastBefore = mostBefore = asked;
-        (begun, move, half, gone) = (0, 0, false, 0);
+        (move, half, gone) = (0, false, 0);
         return Put(frame, body, float.PositiveInfinity);
     }
 
@@ -990,6 +1054,14 @@ public sealed class ArmGrasp {
         if (!goes && !Nearest(frame, setting, was, to, step)) {
             goes = Nearest(frame, eased, was, to, far);
             if (!goes && !Nearest(frame, setting, was, to, far)) {
+                // The tube may have moved since the change. Keep the old reach before giving up the hold.
+                if (previous is { } old && Nearest(frame, old, was, to, far)) {
+                    setting = aim = goal = old;
+                    previous = null;
+                    changed = true;
+                    (searching, half, move, gone, retry) = (false, false, 0, 0, AgainAfter);
+                    return Put(frame, body, float.PositiveInfinity);
+                }
                 // Keep the last pose available while the choices go on to better ones.
                 setting = eased;
                 if (++gone >= LostMost) held = searching = false;
