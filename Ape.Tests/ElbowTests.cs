@@ -54,8 +54,10 @@ static class ElbowTests
         KeptWay();
         StillPalms();
         SwitchedPalms();
+        TurningPalms();
         JumpingPalms();
         SwayingWays();
+        StretchedWays();
         PlacedBreathing();
         PlacedBadly();
         SwungHelper();
@@ -1754,6 +1756,46 @@ static class ElbowTests
             $"{stuck} stuck in {tried} switches, {latest} frames, {worst * 1000:F2} mm and {angle:F2} degrees extra, {bytes} B");
     }
 
+    static void TurningPalms()
+    {
+        var body = PosingTests.Read.Value.Idle;
+        foreach (int fps in new[] { 30, 60, 144 })
+        foreach (float hz in new[] { 1f, 2, 3.3f })
+        {
+            float trial = 0, shown = 0, apart = 0;
+            bool found = true;
+            long bytes = 0;
+            foreach (var side in new[] { "_l", "_r" })
+            {
+                var arm = Arm(body, side);
+                var hang = Hang(body, arm);
+                var start = ArmTurns.Of(arm, body.Pose);
+                var rest = ArmPlacer.Bend(arm, hang, start.Wrist, start.Off, arm.Zero.HandRest).Arm.Hand;
+                foreach (var axis in new[] { Vector3.UnitX, Vector3.UnitZ })
+                {
+                    ArmPlaceHistory plain = default, placed = default;
+                    long before = GC.GetAllocatedBytesForCurrentThread();
+                    for (int i = 0; i <= 2 * fps; i++)
+                    {
+                        float turn = 40 * Degree * MathF.Sin(MathF.Tau * hz * i / fps);
+                        var hand = Quaternion.Normalize(rest * Quaternion.CreateFromAxisAngle(axis, turn));
+                        PalmGoal goal = new(start.Wrist, hand, default, start.Off, 0);
+                        var a = ArmPlacer.Trial(arm, hang, goal, plain, 1f / fps, out plain);
+                        var b = ArmPlacer.Place(arm, hang, goal, placed, 1f / fps, out placed, [], 1, start.Hand);
+                        found &= a.Pose.Found && b.Pose.Found;
+                        trial = MathF.Max(trial, Degrees(hand, a.Pose.Arm.Hand));
+                        shown = MathF.Max(shown, Degrees(hand, b.Pose.Arm.Hand));
+                        apart = MathF.Max(apart, Degrees(a.Pose.Arm.Hand, b.Pose.Arm.Hand));
+                    }
+                    bytes += GC.GetAllocatedBytesForCurrentThread() - before;
+                }
+            }
+            Check($"a hand turning 40 degrees either way at {hz} Hz keeps up at {fps} fps with the wrist still",
+                found && trial < .001f && apart < .001f && bytes == 0,
+                $"Trial {trial:F4}, Place {shown:F4} degrees off, {bytes} B");
+        }
+    }
+
     static void JumpingPalms()
     {
         const int fps = 60, limit = 3 * fps;
@@ -1853,6 +1895,57 @@ static class ElbowTests
         }
         Check("two ways round keep their side on a sway of 1 degree and 2 mm", pairs == 20000 && switched > 4000 && flipped == 0,
             $"{switched} chose the second way, {flipped} of {pairs} changed back");
+    }
+
+    static void StretchedWays()
+    {
+        var body = PosingTests.Read.Value.Idle;
+        foreach (var side in new[] { "_l", "_r" })
+        {
+            var arm = Arm(body, side);
+            var hang = Hang(body, arm);
+            var pivot = body.Pose[arm.Collar].Position;
+            var drawn = body.Pose[arm.Hand].Rotation;
+            float reach = hang.Upper + hang.Fore;
+            var way = Vector3.Normalize(new Vector3(arm.Out * .35f, -.35f, 1));
+            var rest = ArmPlacer.Bend(arm, hang, hang.Shoulder + way * reach, default, arm.Zero.HandRest).Arm.Hand;
+            var hand = Quaternion.Normalize(rest * Quaternion.CreateFromAxisAngle(Vector3.UnitX, MathF.PI / 2));
+            var offset = new Vector3(.06f, 0, 0);
+            int changes = 0, inside = 0, outside = 0;
+            bool measured = true, extra = true;
+            float ahead = 0, behind = 0, turn = 0;
+            long before = GC.GetAllocatedBytesForCurrentThread();
+            for (int i = 0; i < 240; i++)
+            {
+                var (move, sway) = MathF.SinCos(MathF.Tau * i / 240);
+                var drift = .005f * sway * Vector3.UnitX;
+                var now = hang with { Shoulder = hang.Shoulder + drift };
+                var wrist = hang.Shoulder + way * (reach + .1f * move);
+                PalmGoal ask = new(wrist + Vector3.Transform(offset, hand), hand, offset, default, 0);
+                var other = ask with { Hand = hand * new Quaternion(1, 0, 0, 0) };
+                // The same wrist, with one collar following the sway a little further than the other.
+                var delta = Quaternion.CreateFromAxisAngle(Vector3.UnitY, 2 * Degree * sway);
+                var a = ArmPlacer.Place(arm, now, ask, default, 0, out _, [], 1, drawn);
+                var b = ArmPlacer.Place(arm, ArmPlacer.Turn(now, pivot + drift, delta), other, default, 0, out _, [], 1, drawn);
+                measured &= a.Pose.Found && b.Pose.Found && a.Miss == Vector3.Distance(ask.Point, a.Actual) &&
+                    b.Miss == Vector3.Distance(other.Point, b.Actual);
+                turn = MathF.Max(turn, MathF.Max(a.TurnMiss, b.TurnMiss));
+                if (a.Miss < .00001f && b.Miss < .00001f) inside++;
+                if (a.Miss > .09f && b.Miss > .09f)
+                {
+                    outside++;
+                    extra &= ArmPlacer.Prefer(a with { Miss = a.Miss + .004f }, b);
+                }
+                ahead = MathF.Max(ahead, a.Miss - b.Miss);
+                behind = MathF.Max(behind, b.Miss - a.Miss);
+                if (ArmPlacer.Prefer(a, b) || ArmPlacer.Prefer(b, a)) changes++;
+            }
+            long bytes = GC.GetAllocatedBytesForCurrentThread() - before;
+            Check($"either way round stays put through a 10 cm reach in and out on a swaying body {side}",
+                measured && inside > 100 && outside > 20 && ahead > .001f && behind > .001f && turn < .001f && changes == 0 && bytes == 0,
+                $"{inside} inside, {outside} stretched, {ahead * 1000:F1} and {behind * 1000:F1} mm ahead, {turn:F2} degrees off, {changes} frames would switch, {bytes} B");
+            Check($"a stretched arm still counts an extra miss of 4 mm {side}", outside > 20 && extra);
+        }
     }
 
     /// <summary>A still arm on a breathing body, its elbow swung by hand: it breathes too, and doesn't wave.</summary>
