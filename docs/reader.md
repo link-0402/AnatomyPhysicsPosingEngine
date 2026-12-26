@@ -162,9 +162,9 @@ damaged visible mesh in `Problems` while keeping the other meshes.
 
 ## What comes out
 
-`Rest` and `Normals` in the character's own reference pose, metres. Models made for another race are reshaped as the game
-does it, the oldest race's step first. Up to eight bones a vertex, weights adding up to 255. `Meshes` says for each run of
-vertices which file and material it came from.
+`Rest` and `Normals` in the character's own reference pose, metres. The reader reshapes models made for an ancestor
+race, oldest step first. It leaves a bone out of the reshape if [the wearer's step skips it](races.md).
+Up to eight bones a vertex, weights adding up to 255. `Meshes` says for each run of vertices which file and material it came from.
 
 `Problems` is for a person to read: files that are missing, damaged or in the format from before Dawntrail, models whose
 name doesn't say their race, a race the race file lacks, bones the skeleton lacks, triangles left out because they follow
@@ -317,10 +317,8 @@ body and both ways of measuring it to the bit against the results from before th
 `reader <folder>` reads real characters kept outside the
 repository, as they hold game meshes: all 18 races in smallclothes, in men's gloves
 and shoes, and one modded character. It checks the labels and the solid, and measures how well the wrists of separate
-models meet (0.02 mm at most in vanilla) and how well the race file takes one race's bones onto another's (under 1 mm).
-
-The race file is wrong for a Hyur man's models on Roegadyn and Hrothgar men (30 mm) and Lalafell (15 mm). The file's own
-numbers are off, not the reading. The game has models of their own for these races and doesn't need them.
+models meet (0.02 mm at most in vanilla) and how well the race file takes one race's bones onto another's.
+`races <folder>` uses the same cases to [compare the possible moves for missing bones](races.md).
 
 `shapetests` measures made-up bodies of known build, `shape <folder>` the real ones: one line a body with the sizes. It fails
 when a limb, a woman's breast or a cheek is missing, the torso has a hole, the waist isn't narrower than the hips (Lalafell

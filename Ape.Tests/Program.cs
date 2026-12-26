@@ -227,6 +227,15 @@ if (args.Length >= 2 && args[0] == "hits")
 // "reader <folder> [name]" reads real characters and measures what comes out.
 if (args.Length >= 2 && args[0] == "reader")
     return ReaderCases.Table(args[1], args.Length > 2 ? args[2] : "") ? 0 : 1;
+// "races <folder>" compares the possible moves for bones the wearer's race leaves out.
+if (args.Length > 0 && args[0] == "races") {
+    if (args.Length != 2) {
+        Console.Error.WriteLine("usage: races <reader folder>");
+        return 1;
+    }
+    RaceBench.Table(args[1]);
+    return 0;
+}
 
 // "fixture-write <new folder>" writes the loader tests' recording, to try "fixture" on.
 if (args.Length >= 2 && args[0] == "fixture-write") {

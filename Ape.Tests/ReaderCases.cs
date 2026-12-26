@@ -81,7 +81,7 @@ static class ReaderCases
         return good;
     }
 
-    static Dictionary<string, Vector3> Places(SkeletonInput skeleton)
+    internal static Dictionary<string, Vector3> Places(SkeletonInput skeleton)
     {
         var at = new Matrix4x4[skeleton.Bones.Length];
         for (int b = 0; b < at.Length; b++) at[b] = skeleton.Reference[b].Matrix * (skeleton.Parents[b] >= 0 ? at[skeleton.Parents[b]] : Matrix4x4.Identity);
