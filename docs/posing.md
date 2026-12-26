@@ -69,6 +69,9 @@ requires both legs, a matching pose and invertible transforms. A missing toe tur
 `ValidFor(ReachPoint.HeadPoint)` also needs the back, neck and head. For `LeftHand` or `RightHand` it needs
 the back to the chest and that side's shoulder.
 
+If a result is nonfinite or a rotation cannot be replayed, the solve leaves the output buffers untouched.
+On `Found == false` (or zero moves from `BendBack`), keep the current animation and leave the previous state alone.
+
 ### Hips and planted feet
 
 ```csharp

@@ -57,6 +57,8 @@ public static partial class BodyReach
         float pitch = MathF.Asin(Math.Clamp((height + lift) / radius, -1, 1));
         var axis = Unit(Vector3.Cross(up, offset), Unit(Across(Vector3.UnitX, up), Vector3.UnitZ));
         roll = Quaternion.CreateFromAxisAngle(axis, pitch - MathF.Asin(Math.Clamp(height / radius, -1, 1)));
+        if (!ReachMath.Valid(roll))
+            return false;
         var ball = frame.ToModel(foot.At) + offset;
         raised = foot with {
             At = frame.ToWorld(ball - Vector3.Transform(offset, roll)),

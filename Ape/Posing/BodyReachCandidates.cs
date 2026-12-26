@@ -330,6 +330,8 @@ public static partial class BodyReach
             if (spots.Hips is { } hips)
             {
                 misses[0] = new(legs.Hips, goals[0].Target - legs.Hips);
+                if (!misses[0].Valid)
+                    return float.PositiveInfinity;
                 cost += 40 * Vector3.Distance(hips, (frame.Model[frame.Rig.Body].Position + shift) / frame.Unit);
             }
             else

@@ -10,7 +10,11 @@ public readonly record struct ReachGoal(ReachPoint Point, Vector3 Target, Vector
     Vector3 Facing = default, Quaternion Turn = default, float Radius = 0);
 
 /// <summary>The point reached and the way left in world metres, and the final angle off the requested facing in radians.</summary>
-public readonly record struct ReachMiss(Vector3 At, Vector3 Remaining, float FacingError = 0);
+public readonly record struct ReachMiss(Vector3 At, Vector3 Remaining, float FacingError = 0)
+{
+    internal bool Valid => float.IsFinite(At.LengthSquared()) && float.IsFinite(Remaining.LengthSquared()) &&
+        float.IsFinite(FacingError);
+}
 
 /// <summary>
 /// Start with Bias in model axes. Allow Limit radians of bend from there, plus Extra for facing and reaching again.
@@ -132,21 +136,23 @@ public static partial class BodyReach
         }
 
         foreach (var miss in results[..goals.Length])
-            if (!float.IsFinite(miss.At.LengthSquared()) || !float.IsFinite(miss.Remaining.LengthSquared()) ||
-                !float.IsFinite(miss.FacingError))
+            if (!miss.Valid)
                 return 0;
         // A later pass may have turned a parent after its child. Take out the parent's final turn for replay.
-        var parent = hinge;
-        for (int i = 0; i < chain.Length; i++)
+        for (int i = chain.Length - 1; i >= 0; i--)
         {
-            moves[i] = new(bones[i], default, Quaternion.Normalize(chain[i].Turn * Quaternion.Conjugate(parent)));
-            parent = chain[i].Turn;
+            var parent = i == 0 ? hinge : chain[i - 1].Turn;
+            chain[i].Turn = Quaternion.Normalize(chain[i].Turn * Quaternion.Conjugate(parent));
+            if (!ReachMath.Valid(chain[i].Turn))
+                return 0;
         }
+        for (int i = 0; i < chain.Length; i++)
+            moves[i] = new(bones[i], default, chain[i].Turn);
         results[..goals.Length].CopyTo(misses);
         return chain.Length;
     }
 
-    private static bool ValidTurn(Quaternion q) => q == default || q.LengthSquared() is > 0 and < float.PositiveInfinity;
+    private static bool ValidTurn(Quaternion q) => q == default || ReachMath.Valid(q);
 
     private struct Pivot(Vector3 at, float room)
     {

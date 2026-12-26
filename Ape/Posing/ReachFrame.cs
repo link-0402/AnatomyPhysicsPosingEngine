@@ -66,8 +66,10 @@ public readonly ref struct ReachFrame(ReachRig rig, ReadOnlySpan<MotionTransform
 // Live poses stretch a child's offset along the parent's axes. Editor poses use MotionMath.
 internal static class ReachMath
 {
+    internal static bool Valid(Quaternion turn) => turn.LengthSquared() is > 0 and < float.PositiveInfinity;
+
     internal static bool Valid(in MotionTransform t) =>
-        float.IsFinite(t.Position.LengthSquared()) && t.Rotation.LengthSquared() is > 0 and < float.PositiveInfinity &&
+        float.IsFinite(t.Position.LengthSquared()) && Valid(t.Rotation) &&
         float.IsFinite(t.Scale.LengthSquared()) && MathF.Abs(t.Scale.X) > 1e-12f &&
         MathF.Abs(t.Scale.Y) > 1e-12f && MathF.Abs(t.Scale.Z) > 1e-12f;
 

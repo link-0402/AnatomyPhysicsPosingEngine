@@ -77,21 +77,24 @@ public static partial class BodyReach
     private static ReachResult Supported(in ReachFrame frame, Span<ReachMove> moves, Vector3 shift, in Turns l,
         in Turns r, Vector3? goal, Quaternion hinge)
     {
-        var error = MathF.Max(l.Error, r.Error);
         var hips = frame.ToWorld(frame.Model[frame.Rig.Body].Position + shift);
         var remaining = (goal ?? hips) - hips;
-        if (!float.IsFinite(error) || !float.IsFinite(hips.LengthSquared()) || !float.IsFinite(remaining.LengthSquared()) ||
-            !float.IsFinite(l.Foot.LengthSquared()) || !float.IsFinite(r.Foot.LengthSquared()))
+        if (!l.Valid || !r.Valid || !ReachMath.Valid(hinge) || !float.IsFinite(shift.LengthSquared()) ||
+            !float.IsFinite(hips.LengthSquared()) || !float.IsFinite(remaining.LengthSquared()))
             return default;
 
         moves[0] = new(frame.Rig.Body, shift, hinge);
         l.Write(frame.Rig.Left, moves[1..]);
         r.Write(frame.Rig.Right, moves[4..]);
-        return new(LegMoves, hips, remaining, error, new(l.Pole, r.Pole));
+        return new(LegMoves, hips, remaining, MathF.Max(l.Error, r.Error), new(l.Pole, r.Pole));
     }
 
     private readonly record struct Turns(Quaternion Thigh, Quaternion Knee, Quaternion Foot, Vector3 Pole, float Error)
     {
+        // Even a straight leg hands its pole to the next frame.
+        public bool Valid => ReachMath.Valid(Thigh) && ReachMath.Valid(Knee) && ReachMath.Valid(Foot) &&
+            float.IsFinite(Pole.LengthSquared()) && float.IsFinite(Error);
+
         public void Write(ReachRig.Leg leg, Span<ReachMove> moves)
         {
             moves[0] = new(leg.Thigh, default, Thigh);
@@ -141,7 +144,7 @@ public static partial class BodyReach
         }
 
         public bool Valid => thigh > 1e-4f && shin > 1e-4f && float.IsFinite(Far) && float.IsFinite(Centre.LengthSquared()) &&
-            float.IsFinite(turn.LengthSquared()) && float.IsFinite(pole.LengthSquared()) && float.IsFinite(swing);
+            ReachMath.Valid(turn) && float.IsFinite(pole.LengthSquared()) && float.IsFinite(swing);
 
         // Put the shin at its steepest forward tilt and trace the thigh back to the requested height.
         public float BackAt(float shiftY)

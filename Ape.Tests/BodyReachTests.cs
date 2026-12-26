@@ -116,6 +116,44 @@ static class BodyReachTests
         Pitch(Check);
         Choices(Check);
         Grid(Check, idle, rig);
+        InvalidResults(Check);
+    }
+
+    static void InvalidResults(Action<string, bool, string> check)
+    {
+        var skeleton = ShortRig(missing: "j_asi_e_l");
+        var pelvis = skeleton.Bones[1];
+        var rig = ReachRig.Prepare(new("turned pelvis", skeleton.Bones.SetItem(1,
+            pelvis with { Reference = pelvis.Reference with { Rotation = new(.5f, .5f, .5f, .5f) } })));
+        var live = rig.Rest.ToArray();
+        var frame = new ReachFrame(rig, live, MotionTransform.Identity);
+        Span<ReachMove> moves = stackalloc ReachMove[BodyReach.MaxMoves];
+        Span<ReachMiss> misses = stackalloc ReachMiss[1];
+        ReachGoal goal = new(ReachPoint.Hips, live[rig.Body].Position);
+        ReachBounds standing = new(0, Drop: 0, Sit: null);
+        var good = BodyReach.Solve(frame, [goal], standing, moves, misses);
+        moves.Fill(new(-1, Vector3.One, Quaternion.Identity));
+        misses.Fill(new(Vector3.One, Vector3.One));
+        var saved = moves.ToArray();
+        var old = misses.ToArray();
+
+        // Without a toe the pole comes from the pelvis turn. Its square underflows after taking out rest.
+        live[rig.Hips] = live[rig.Hips] with { Rotation = new(3e-23f, 0, 0, 0) };
+        var bad = BodyReach.Solve(frame, [goal], standing, moves, misses);
+        check("a nonfinite knee direction leaves the current pose and state alone",
+            good.Found && bad == default && moves.SequenceEqual(saved) && misses.SequenceEqual(old), $"{bad.Next.LeftPole}");
+
+        // A zero turn would become NaN when the caller normalizes the ankle on replay.
+        live[rig.Hips] = rig.Rest[rig.Hips];
+        var pinned = frame with { Right = new FootTarget(live[rig.Right.Ankle].Position, new(1e30f, 0, 0, 0)) };
+        var foot = BodyReach.Squat(pinned, 0, false, moves);
+        check("an overflowing foot turn writes neither leg", foot == default && moves.SequenceEqual(saved), $"{moves[6].Rotation}");
+
+        var large = new ReachFrame(rig, live, MotionTransform.Identity with { Scale = new(1e16f) });
+        var far = goal with { Target = new(1e22f, 0, 0) };
+        var miss = BodyReach.SolvePosture(large, [far], standing, default, moves, misses);
+        check("a hip miss must have a finite length in world space too",
+            miss == default && moves.SequenceEqual(saved) && misses.SequenceEqual(old), $"{miss.Remaining.Length()}");
     }
 
     static bool Near(Vector3 a, Vector3 b) => Vector3.Distance(a, b) < 1e-5f;
