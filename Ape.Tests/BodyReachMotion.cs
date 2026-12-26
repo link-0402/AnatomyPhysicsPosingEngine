@@ -29,6 +29,14 @@ static class BodyReachMotion
                 foreach (float depth in new[] { .25f, .55f })
                     checks.Add(new($"both hands at {height} by {depth}", Goal.Both, step, height, depth));
         }
+        var hands = new List<HandSweep>();
+        foreach (float step in new[] { .0003f, .003f })
+            foreach (var hand in new[] { ReachPoint.LeftHand, ReachPoint.RightHand })
+            {
+                hands.Add(new(hand, step, "standing", default));
+                hands.Add(new(hand, step, "squatting", new(Drop: .24f)));
+                hands.Add(new(hand, step, "kneeling", new(Sit: 0, KneeAhead: .12f)));
+            }
         for (int race = 101; race <= 1801; race += 100)
         {
             var input = ReaderCases.Load(Path.Combine(cases, $"vanilla_c{race:0000}.json")).Skeletons[0];
@@ -58,8 +66,15 @@ static class BodyReachMotion
             }
             foreach (var sweep in checks)
                 sweep.Run(skeleton, rig, poses, unit);
+            foreach (var sweep in hands)
+            {
+                sweep.Run(skeleton, rig, poses, unit, new Random(race + poses.Length));
+                sweep.Run(skeleton, rig, poses, unit);
+            }
         }
         foreach (var sweep in checks)
+            sweep.Report(check);
+        foreach (var sweep in hands)
             sweep.Report(check);
     }
 
@@ -75,6 +90,72 @@ static class BodyReachMotion
         }
         return [.. frame.Body.Bones.Take(frame.Body.MainBones).Select((b, i) =>
             b.Parent < 0 ? Read(i) : ReachMath.Relative(Read(b.Parent), Read(i)))];
+    }
+
+    sealed class HandSweep(ReachPoint hand, float step, string stance, ReachPosture posture)
+    {
+        float worst;
+        string where = "";
+
+        public void Run(PoseRig skeleton, ReachRig rig, MotionTransform[][] poses, float unit, Random? random = null)
+        {
+            Span<ReachMove> moves = stackalloc ReachMove[BodyReach.MaxMoves];
+            Span<ReachMiss> misses = stackalloc ReachMiss[1];
+            Span<Vector3> last = stackalloc Vector3[BodyReach.BackMoves];
+            var state = default(ReachState);
+            // One long sweep from low and near, crossing the body towards the reaching hand.
+            float side = hand == ReachPoint.LeftHand ? 1 : -1;
+            var at = new Vector3(-.12f * side, .2f, .01f) * unit;
+            var travel = Vector3.Normalize(new Vector3(.35f * side, 1, .48f)) * step;
+            for (int i = 0; i < poses.Length; i++)
+            {
+                // Short tracks in all three directions. Spend half of them close in and below the hips.
+                bool start = i == 0 || random != null && i % 4 == 0;
+                if (start && random != null)
+                {
+                    bool low = i % 8 == 0;
+                    at = new Vector3((random.NextSingle() - .5f) * (low ? .6f : 1.5f),
+                        random.NextSingle() * (low ? .9f : 2), random.NextSingle() * (low ? .2f : 1.1f)) * unit;
+                    travel = ((i / 4 % 3) switch { 0 => Vector3.UnitZ, 1 => Vector3.UnitY, _ => Vector3.UnitX }) * step;
+                    state = default;
+                }
+                else if (!start)
+                    at += travel;
+                var frame = new ReachFrame(rig, poses[i], MotionTransform.Identity, unit);
+                var goal = new ReachGoal(hand, at, Radius: .52f * unit);
+                var result = BodyReach.SolvePosture(frame, [goal], new(0), posture, moves, misses, state);
+                if (!result.Found)
+                    throw new InvalidDataException($"{skeleton.Name} {hand} {stance}, frame {i}: no pose");
+                state = result.Next;
+                var turn = moves[0].Rotation;
+                var joint = result.Hips;
+                int parent = rig.Body;
+                for (int j = 0; j < rig.Back.Length; j++)
+                {
+                    int bone = rig.Back[j];
+                    joint += Vector3.Transform(poses[i][bone].Position - poses[i][parent].Position, turn);
+                    if (!start)
+                    {
+                        float idle = Vector3.Distance(poses[i - 1][bone].Position, poses[i][bone].Position);
+                        float extra = Vector3.Distance(last[j], joint) - idle;
+                        if (!float.IsFinite(extra))
+                            throw new InvalidDataException($"{skeleton.Name} {hand} {stance}, frame {i}: nonfinite step");
+                        if (extra > worst)
+                        {
+                            worst = extra;
+                            where = $"{skeleton.Name} {skeleton.Bones[bone].Name} frame {i}, {at}";
+                        }
+                    }
+                    last[j] = joint;
+                    turn = moves[BodyReach.LegMoves + j].Rotation * turn;
+                    parent = bone;
+                }
+            }
+        }
+
+        public void Report(Action<string, bool, string> check) =>
+            check($"body: {hand} {stance}, {1000 * step} mm per frame", worst <= 5 * step + .002f,
+                $"idle plus {1000 * worst:F2} mm, {where}");
     }
 
     enum Goal { Legs, Kneel, Glide, Head, Hand, Both }

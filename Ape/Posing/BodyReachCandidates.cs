@@ -441,6 +441,18 @@ public static partial class BodyReach
             var target = frame.ToModel(goal.Target);
             if (SideView)
                 target.X = 0;
+            // A low hand can price about the same bent either way. Let the pelvis cover part of the gap
+            // on a forward arc and leave the exact reach to the shoulder.
+            hinge = 0;
+            if (down && Hands && joints.IsEmpty)
+            {
+                var shoulder = chain[2].Point(point);
+                var lever = shoulder - chain[0].At;
+                var travel = Vector3.Transform(lever, Quaternion.CreateFromAxisAngle(floor.Left, positive[0])) - lever;
+                var to = target - shoulder;
+                float fraction = (to.Length() - goal.Radius) / MathF.Max(travel.Length(), 1e-6f);
+                hinge = .6f * positive[0] * Math.Clamp(fraction, 0, Along(to, travel));
+            }
             bool held = !Hands && positive[3] == 0 && positive[4] == 0;
             if (held)
             {
@@ -500,10 +512,14 @@ public static partial class BodyReach
             }
             if (Hands && down)
                 cost += 1.5f * MathF.Max(0, angles[0] + angles[1] + angles[2] - 55 * Degree) / (30 * Degree);
-            var turnAtBase = chain[0].Turn;
-            var axis = new Vector3(turnAtBase.X, turnAtBase.Y, turnAtBase.Z);
-            float pitch = 2 * MathF.Atan2(Vector3.Dot(axis, floor.Left), turnAtBase.W);
-            hinge = down && joints.IsEmpty && pitch > .02f ? .6f * pitch : 0;
+            if (down && !Hands && joints.IsEmpty)
+            {
+                var turnAtBase = chain[0].Turn;
+                var axis = new Vector3(turnAtBase.X, turnAtBase.Y, turnAtBase.Z);
+                float pitch = 2 * MathF.Atan2(Vector3.Dot(axis, floor.Left), turnAtBase.W);
+                if (pitch > .02f)
+                    hinge = .6f * pitch;
+            }
             return cost;
         }
 

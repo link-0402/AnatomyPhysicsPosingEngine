@@ -147,8 +147,10 @@ or too little space. Both buffers then stay untouched.
 - By default each back joint has 32° for a head goal, the neck 40° and the head 36°. Facing allows 35° more
   at the head and 10° more at each joint below. For hands alone the three back joints have 30° each.
   If the head is present it turns three quarters of the way back up, up to 55°.
-  For one hand the back pitches first. If the hand still falls short, the shoulder can dip sideways
-  within the remaining bend at each joint.
+  For one hand the back bows forward up to 45°, shared 40%, 35% and 25% from the bottom up.
+  This keeps the bend on one side when a low target passes under the shoulder. If the hand still falls
+  short, the shoulder can dip or twist up to 35° within the remaining room at each joint. Both turns
+  ease off where turning barely improves the reach. Check `Remaining` even at the chosen stance.
   With two hands the solver damps opposing corrections and gradually uses less of a joint near its limit.
 - To prescribe the shape and room to bend, supply five `BackJoint` values from `j_sebo_a` through `j_kao`.
   For hands alone you can give just the three back joints to leave the neck and head to the caller.
@@ -194,7 +196,8 @@ the first goal. Failure leaves both output spans alone.
   take the cheapest one that reaches. Allow 0.002 beyond a hand's radius and 0.03 for a head point at size one.
   For two hands it charges the shared bend once and both shortfalls separately. The live back reaches from
   the first back joint. On the knees, `Hinge` reports the forward turn already applied at `n_hara`. It carries
-  the pelvis and back together. The legs reach their supports from the tipped hips. Supplying `BackJoint`
+  the pelvis and back together. For one hand the pelvis takes a share of the forward reach based on
+  how far the shoulder falls short. The legs reach their supports from the tipped hips. Supplying `BackJoint`
   values prescribes the starting shape and slack and disables the automatic hinge.
 - Keep `result.Next` only when accepting the pose. `Next.Posture` gives the chosen distances and angle.
   The same stance is tried first while the targets stay within 0.06 of where it was chosen. Beyond that,

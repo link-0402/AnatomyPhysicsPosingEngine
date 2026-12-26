@@ -113,12 +113,7 @@ public static partial class BodyReach
                 if (left >= 0 && right >= 0)
                     BothShoulders(chain, l, r);
                 else
-                {
-                    // Bow first. Spend what's left of each joint's room on a sideways reach only if needed.
-                    var hand = left >= 0 ? l : r;
-                    ReachPasses(chain, 2, hand, count: 3, passes: 8, share: .4f, pitch: true);
-                    ReachPasses(chain, 2, hand, count: 3, passes: 4, share: .4f);
-                }
+                    OneShoulder(chain, left >= 0 ? l : r);
 
                 // Keep the head most of the way up as the shoulders go forward.
                 if (chain.Length == BackMoves)
@@ -184,11 +179,11 @@ public static partial class BodyReach
         if (joints[3].Limit == 0 && joints[4].Limit == 0)
         {
             // With the neck and head held in shape, reach from the base before spending the upper back's slack.
-            ReachPasses(chain, 4, point, count: 1, passes: 4, share: .5f);
-            ReachPasses(chain, 4, point, count: 3, passes: 3, share: .5f);
+            HeadPasses(chain, point, count: 1, passes: 4, share: .5f);
+            HeadPasses(chain, point, count: 3, passes: 3, share: .5f);
         }
         else
-            ReachPasses(chain, 4, point, count: 5, passes: 4, share: .4f);
+            HeadPasses(chain, point, count: 5, passes: 4, share: .4f);
 
         var root = Quaternion.Normalize(frame.Root.Rotation);
         var inverse = Quaternion.Conjugate(root);
@@ -210,7 +205,7 @@ public static partial class BodyReach
             Rotate(chain, 4, adjustment);
             for (int i = 0; i < 4; i++)
                 chain[i].Room += joints[i].Extra;
-            ReachPasses(chain, 4, point, count: 4, passes: 3, share: .5f);
+            HeadPasses(chain, point, count: 4, passes: 3, share: .5f);
         }
         var at = frame.ToWorld(chain[4].Point(offset));
         float error = 0;
@@ -226,7 +221,7 @@ public static partial class BodyReach
     private static float Angle(Vector3 a, Vector3 b) =>
         MathF.Acos(Math.Clamp(Vector3.Dot(Vector3.Normalize(a), Vector3.Normalize(b)), -1, 1));
 
-    private static void ReachPasses(Span<Pivot> chain, int end, in BackTarget point, int count, int passes, float share, bool pitch = false)
+    private static void HeadPasses(Span<Pivot> chain, in BackTarget point, int count, int passes, float share)
     {
         for (int pass = 0; pass < passes; pass++)
             for (int i = 0; i < count; i++)
@@ -234,31 +229,17 @@ public static partial class BodyReach
                 ref var joint = ref chain[i];
                 if (joint.Room <= .0005f)
                     continue;
-                var at = chain[end].Point(point.Offset);
-                var want = point.Target;
-                if (point.Radius > 0)
-                {
-                    float far = Vector3.Distance(at, want);
-                    if (far <= point.Radius)
-                        return;
-                    want += (at - want) * (point.Radius / far);
-                }
-                var from = at - joint.At;
-                var to = want - joint.At;
-                if (pitch)
-                    from.X = to.X = 0;
+                var from = chain[4].Point(point.Offset) - joint.At;
+                var to = point.Target - joint.At;
                 if (from.LengthSquared() < 1e-8f || to.LengthSquared() < 1e-8f)
                     continue;
-                // A tiny pitch can be all that keeps the second pass from swinging a shoulder sideways.
-                bool hand = end == 2;
                 float dot = Vector3.Dot(Vector3.Normalize(from), Vector3.Normalize(to));
-                float angle = hand ? MathF.Atan2(Vector3.Cross(from, to).Length(), Vector3.Dot(from, to)) :
-                    MathF.Acos(Math.Clamp(dot, -1, 1));
+                float angle = MathF.Acos(Math.Clamp(dot, -1, 1));
                 float step = MathF.Min(angle * (pass == passes - 1 ? 1 : share), joint.Room);
-                if (!(step > (hand ? .00001f : .0005f)))
+                if (!(step > .0005f))
                     continue;
                 joint.Room -= step;
-                if (hand || dot <= .99999f)
+                if (dot <= .99999f)
                     Rotate(chain, i, Quaternion.Slerp(Quaternion.Identity, Aim(from, to, Vector3.UnitZ), step / angle));
             }
     }
@@ -277,6 +258,79 @@ public static partial class BodyReach
             var end = frame.ToWorld(at + (Target - at) * (Radius / far));
             return new(end, target - end);
         }
+    }
+
+    // Below a pivot either a forward or a backward bend can lower the shoulder. Follow just the forward arc.
+    private static void OneShoulder(Span<Pivot> chain, in BackTarget hand)
+    {
+        var shoulder = chain[2].Point(hand.Offset);
+        if (Vector3.Distance(shoulder, hand.Target) <= hand.Radius)
+            return;
+        Vector3 shares = new(.4f, .35f, .25f);
+        var room = new Vector3(chain[0].Room, chain[1].Room, chain[2].Room);
+        var bow = Vector3.Min(room, shares * (45 * Degree));
+        bow *= BendFraction(chain, shoulder, hand.Target, hand.Radius, Vector3.UnitX, bow);
+        for (int i = 0; i < 3; i++)
+            Rotate(chain, i, Quaternion.CreateFromAxisAngle(Vector3.UnitX, bow[i]));
+
+        shoulder = chain[2].Point(hand.Offset);
+        var to = hand.Target - shoulder;
+        if (to.Length() <= hand.Radius)
+            return;
+        // Dip or twist with the room left. A vanishing sideways pull must give a vanishing turn.
+        var lever = shoulder - (chain[0].At * shares.X + chain[1].At * shares.Y + chain[2].At * shares.Z);
+        var axis = Vector3.Cross(lever, to) with { X = 0 };
+        float pull = axis.Length();
+        if (!(pull > 1e-8f))
+            return;
+        axis /= pull;
+        float strength = MathF.Min(1, 2 * pull / (lever.Length() * to.Length()));
+        var dip = Vector3.Min(room - bow, shares * (35 * Degree));
+        dip *= BendFraction(chain, shoulder, hand.Target, hand.Radius, axis, dip, strength);
+        for (int i = 0; i < 3; i++)
+            Rotate(chain, i, Quaternion.CreateFromAxisAngle(axis, dip[i]));
+    }
+
+    // Trace the shoulder from the top joint down so each pivot is still in its starting place.
+    private static Vector3 OnArc(ReadOnlySpan<Pivot> chain, Vector3 at, Vector3 axis, Vector3 angles)
+    {
+        for (int i = 2; i >= 0; i--)
+            if (angles[i] != 0)
+                at = chain[i].At + Vector3.Transform(at - chain[i].At, Quaternion.CreateFromAxisAngle(axis, angles[i]));
+        return at;
+    }
+
+    // A reach across the arc should take little of it, however far away the goal is.
+    private static float Along(Vector3 to, Vector3 travel) =>
+        Math.Clamp(2 * Vector3.Dot(to, travel) / MathF.Max(1e-8f, to.Length() * travel.Length()), 0, 1);
+
+    private static float BendFraction(ReadOnlySpan<Pivot> chain, Vector3 shoulder, Vector3 target, float radius,
+        Vector3 axis, Vector3 angles, float? strength = null)
+    {
+        float far = Vector3.Distance(shoulder, target);
+        if (far <= radius)
+            return 0;
+        var travel = OnArc(chain, shoulder, axis, angles) - shoulder;
+        float length = travel.Length();
+        if (!(length > 1e-6f))
+            return 0;
+        float limit = strength ?? Along(target - shoulder, travel);
+        if (!(limit > 0))
+            return 0;
+        // Where the arm just grazes its reach sphere, inverting distance alone has unbounded slope.
+        // Require half a metre of gain per metre of travel, more when the pull is across the arc.
+        const int steps = 8;
+        float minimum = .5f * length / (steps * limit);
+        float gain = 0;
+        for (int i = 1; i <= steps; i++)
+        {
+            var at = i == steps ? shoulder + travel : OnArc(chain, shoulder, axis, angles * (i / (float)steps));
+            float next = MathF.Max(gain + minimum, far - Vector3.Distance(at, target));
+            if (next >= far - radius)
+                return MathF.Min(limit, (i - 1 + (far - radius - gain) / (next - gain)) / steps);
+            gain = next;
+        }
+        return limit;
     }
 
     // Each row gives the gain in that arm's reach per radian about each pivot. Solve the two rows

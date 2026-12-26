@@ -651,6 +651,19 @@ static class BodyReachTests
         check("one shoulder takes only the bend it needs and the head comes partway back up",
             used == 5 && misses[0].Remaining.Length() < .002f && bent[rig.LeftShoulder].Position.Z > l.Z + .08f &&
             MathF.Abs(bent[head].Rotation.W) > MathF.Abs(bent[rig.Back[2]].Rotation.W), $"{misses[0]}");
+        ReadOnlySpan<float> shares = [.4f, .35f, .25f];
+        float bow = BodyReach.PitchForReach([lower, rig.Rest[11].Position, rig.Rest[12].Position], shares,
+            Vector3.UnitX, l, left.Target, left.Radius, MathF.PI / 4);
+        bool shared = true;
+        for (int i = 0; i < 3; i++)
+            shared &= MathF.Abs(2 * MathF.Asin(moves[i].Rotation.X) - shares[i] * bow) < .001f;
+        check("one hand shares a forward bow from the waist up", shared, $"{bow}, {moves[0].Rotation}");
+
+        var low = left with { Target = new(l.X, .2f, .01f) };
+        used = BodyReach.BendBack(frame, [low], moves, misses);
+        bent = Apply(skeleton, rig.Rest, moves[..used]);
+        check("a low close hand takes the head forward", used == 5 &&
+            bent[head].Position.Z > rig.Rest[head].Position.Z + .15f, $"{bent[head].Position}");
         var ahead = left with { Target = left.Target - Vector3.UnitX * l.X };
         used = BodyReach.BendBack(frame, [ahead], moves, misses);
         bent = Apply(skeleton, rig.Rest, moves[..used]);
@@ -875,7 +888,7 @@ static class BodyReachTests
             foreach (bool live in new[] { false, true })
             {
                 var frame = new ReachFrame(rig, live ? idle.Pose : rig.Rest, MotionTransform.Identity, unit);
-                int i = 0, wrong = 0, recovered = 0;
+                int i = 0, wrong = 0, recovered = 0, lost = 0;
                 string first = "";
                 foreach (float y in heights)
                     foreach (float z in depths)
@@ -885,21 +898,26 @@ static class BodyReachTests
                         if (want.Sit != null)
                             want = want with { KneeAhead = MathF.Min(.12f, z - .02f) };
                         var result = BodyReach.Solve(frame, [goal], bounds, moves, misses);
+                        float reach = (head ? .03f : .002f) * unit;
+                        // Only the two farthest goals on the top row and the last on the next four rows missed.
+                        if (!head && i is not (9 or 10 or 20 or 30 or 40 or 50) &&
+                            !(result.Found && result.Remaining.Length() <= reach))
+                            lost++;
                         if (result.Next.Posture is { } got && got.Drop == want.Drop && got.Rise == want.Rise &&
                             got.Sit.HasValue == want.Sit.HasValue && MathF.Abs((got.Sit ?? 0) - (want.Sit ?? 0)) < .002f &&
                             MathF.Abs(got.KneeAhead - want.KneeAhead) < .0001f)
                             continue;
 
                         var same = BodyReach.SolvePosture(frame, [goal], bounds, want, moves, misses);
-                        float reach = (head ? .03f : .002f) * unit;
                         if (result.Found && same.Found && same.Remaining.Length() > reach && result.Remaining.Length() <= reach)
                             recovered++;
                         else if (++wrong == 1)
                             first = $"at {y} by {z} expected {want}, got {result.Next.Posture}";
                     }
                 // Each head grid includes close targets the side view alone leaves out of reach.
-                check($"stance grid for {point}, facing {facing.Z}, idle {live}", i == expected.Length && wrong == 0 && (!head || recovered > 0),
-                    $"{wrong} of {i} wrong, {recovered} misses recovered. {first}");
+                check($"stance grid for {point}, facing {facing.Z}, idle {live}",
+                    i == expected.Length && wrong == 0 && lost == 0 && (!head || recovered > 0),
+                    $"{wrong} of {i} wrong, {lost} lost, {recovered} misses recovered. {first}");
             }
         }
     }
