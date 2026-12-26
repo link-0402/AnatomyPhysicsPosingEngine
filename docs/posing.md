@@ -198,10 +198,11 @@ if (got.Pose.Found)
 ```
 
 `point` and the unit turn `wantedHand` are in model space. Use `ArmPlacer.Wrist(goal)` if choosing the elbow's way from the
-requested wrist position. Start all trials in a frame with the same history.
+requested wrist position.
 
 When the hand turns as asked, the first arm stands, even out of reach. Otherwise the solver tries moving the wrist by the
-whole change in the offset, halving a step that made things worse. It keeps the closest of at most four tries.
+whole change in the offset, halving a step that made things worse. It chooses the closest of at most four tries
+with `default` history, then paces just that wrist from the last arm shown. This keeps the previous correction out of the next search.
 `Actual` is the point reached, `Miss` its distance from the goal in metres and `TurnMiss` the remaining turn in degrees.
 `AskedDistance` stays the distance from the shoulder to the first wrist request. Use `Take` for starting a reach and
 `Pose.Strain` for keeping it.
@@ -260,8 +261,21 @@ Keep `next` only for the pose shown. A new arm goes straight to its placement. L
 the extra collar turn, so `got.Depth` can still be positive on the way out. It measures the pose returned.
 `AskedDistance` stays that of the first wrist request before repair.
 
-For two ways round, try each from the same history. Start with the way you'd normally pick, then keep the
-chosen way by its identity as the target moves. Switch only if `ArmPlacer.Prefer(current, other)` returns true.
+For two ways round, start with the one you'd normally pick and keep its identity as the target moves.
+Judge both from `default` history so the way the hand turned last frame cannot favour one over the other.
+Use `Place` for both trials when checking clearance. Only the winner uses the history of the last arm shown.
+
+```csharp
+var current = ArmPlacer.Trial(arm, hang, kept, default, 0, out _);
+var other = ArmPlacer.Trial(arm, hang, alternative, default, 0, out _);
+if (ArmPlacer.Prefer(current, other))
+    kept = alternative;
+var shown = ArmPlacer.Trial(arm, hang, kept, history, seconds, out var next);
+if (shown.Pose.Found)
+    history = next;
+```
+
+`Prefer` compares the palm miss, turn and strain before pacing. The measures on `shown` describe this frame.
 A clear hold within `Keep` stays while it reaches the point and turn. Otherwise a clear alternative can win on
 palm miss, then hand turn left, then clearance and strain. Differences within 1 mm, 1 degree and .05 of a
 joint's range count as ties.

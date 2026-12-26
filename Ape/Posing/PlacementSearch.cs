@@ -9,7 +9,8 @@ public static partial class ArmPlacer
 
     /// <summary>
     /// Whether to leave the current way round for another. Start with the caller's usual pick and keep its identity
-    /// across frames. A reachable, clear hold within Keep stays put even if another would be easier.
+    /// across frames. Compare both from default history, then place the winner with the last arm's history.
+    /// A reachable, clear hold within Keep stays put even if another would be easier.
     /// </summary>
     public static bool Prefer(in PalmPlacement current, in PalmPlacement other)
     {
@@ -17,20 +18,23 @@ public static partial class ArmPlacer
             return false;
         if (!current.Pose.Found)
             return true;
-        if (current.Depth <= LimbClear.Sinks && current.Miss <= MissMargin && current.TurnMiss <= TurnMargin && current.Pose.Strain.Most <= 1)
+        var kept = current.Settled;
+        if (current.Depth <= LimbClear.Sinks && kept.Miss <= MissMargin && kept.Turn <= TurnMargin && kept.Keep <= 1)
             return false;
         return Better(current, other, false);
     }
 
     private static bool Better(in PalmPlacement current, in PalmPlacement other, bool cheaper)
     {
-        if (MathF.Abs(current.Miss - other.Miss) > MissMargin)
-            return other.Miss < current.Miss;
-        if (MathF.Abs(current.TurnMiss - other.TurnMiss) > TurnMargin)
-            return other.TurnMiss < current.TurnMiss;
+        var a = current.Settled;
+        var b = other.Settled;
+        if (MathF.Abs(a.Miss - b.Miss) > MissMargin)
+            return b.Miss < a.Miss;
+        if (MathF.Abs(a.Turn - b.Turn) > TurnMargin)
+            return b.Turn < a.Turn;
         if (other.Depth + LimbClear.Sinks < current.Depth)
             return true;
-        return MathF.Abs(current.Take.Most - other.Take.Most) > StrainMargin ? other.Take.Most < current.Take.Most : cheaper;
+        return MathF.Abs(a.Take - b.Take) > StrainMargin ? b.Take < a.Take : cheaper;
     }
 
     /// <summary>

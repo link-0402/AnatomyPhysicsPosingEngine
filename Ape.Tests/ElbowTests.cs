@@ -46,6 +46,7 @@ static class ElbowTests
         ElbowAround();
         CollarAround();
         KeptWay();
+        StillPalms();
         PlacedBreathing();
         PlacedBadly();
         SwungHelper();
@@ -838,6 +839,20 @@ static class ElbowTests
                 got.Take == ArmLimits.Take(angles) && got.Pose.Strain == ArmLimits.Keep(angles), $"{got.Miss * 1000:F3} mm off");
         }
 
+        // The elbow comes from the side. Only the chosen wrist gets a frame of travel.
+        var target = Goal(.42f, 130, .06f);
+        var settled = ArmPlacer.Trial(arm, hang, target, default, 0, out _);
+        ArmPlacer.Trial(arm, hang, target with { Elbow = Vector3.UnitZ }, default, 0, out var previous);
+        var shown = ArmPlacer.Trial(arm, hang, target, previous, 1 / 60f, out var shownNext);
+        ArmAsked chosen = new(settled.Pose.Arm.Wrist, target.Hand, target.Elbow, 0);
+        var paced = ArmPlacer.Trial(arm, hang, chosen, previous, 1 / 60f, out var pacedNext);
+        var actualPoint = shown.Pose.Arm.Wrist + Vector3.Transform(target.InHand, shown.Pose.Arm.Hand);
+        Check("only the chosen wrist is paced and the palm measures the arm shown", shown.Pose.Found &&
+            Vector3.Distance(shown.Pose.Arm.Elbow, settled.Pose.Arm.Elbow) > .05f && shown.Pose == paced && shownNext == pacedNext &&
+            shown.Actual == actualPoint && shown.Miss == Vector3.Distance(actualPoint, target.Point) &&
+            MathF.Abs(shown.TurnMiss - Degrees(target.Hand, paced.Arm.Hand)) < .001f &&
+            shown.Take == ArmLimits.Take(arm.Angles(paced.Arm) with { Aside = 0 }));
+
         // Out of reach, the full correction takes the wrist past a half turn. Half of it helps, the next whole step loses again.
         var far = Goal(.65f, 170, .08f);
         ArmAsked ask = new(ArmPlacer.Wrist(far), far.Hand, far.Elbow, 0);
@@ -1169,6 +1184,70 @@ static class ElbowTests
             }
         }
         Check("either first way survives a moving axis and a turn back and forth across half a turn", same);
+    }
+
+    // Two ways round the same spot. Even the hand past its turn must come back to the same wrist every frame.
+    static void StillPalms()
+    {
+        const float seconds = 1 / 60f;
+        var body = PosingTests.Read.Value.Idle;
+        var random = new Random(73);
+        float Signed() => 2 * random.NextSingle() - 1;
+        int pairs = 0, switched = 0, flipped = 0, limited = 0, moved = 0;
+        float wrist = 0, elbow = 0, hand = 0;
+        foreach (var side in new[] { "_l", "_r" })
+        {
+            var arm = Arm(body, side);
+            var hang = Hang(body, arm);
+            for (int i = 0; i < 3000; i++)
+            {
+                var way = Vector3.Normalize(new Vector3(Signed(), Signed() - .3f, random.NextSingle()));
+                var point = hang.Shoulder + way * (hang.Upper + hang.Fore) * (.4f + .5f * random.NextSingle());
+                var turn = Quaternion.CreateFromYawPitchRoll(Signed() * MathF.PI, Signed() * MathF.PI, Signed() * MathF.PI);
+                var offset = i % 2 == 0 ? new Vector3(.075f, -.01f, 0) : default;
+                PalmGoal a = new(point, turn, offset, default, 0);
+                var b = a with { Hand = turn * new Quaternion(0, 1, 0, 0) };
+                var first = ArmPlacer.Trial(arm, hang, a, default, seconds, out var history);
+                var other = ArmPlacer.Trial(arm, hang, b, default, seconds, out var second);
+                if (!first.Pose.Found || !other.Pose.Found) continue;
+                pairs++;
+                if (offset != default && first.TurnMiss > 1)
+                {
+                    limited++;
+                    var before = first.Pose.Arm;
+                    var kept = history;
+                    for (int frame = 0; frame < 4; frame++)
+                    {
+                        var now = ArmPlacer.Trial(arm, hang, a, kept, seconds, out kept).Pose.Arm;
+                        wrist = MathF.Max(wrist, Vector3.Distance(before.Wrist, now.Wrist));
+                        elbow = MathF.Max(elbow, Vector3.Distance(before.Elbow, now.Elbow));
+                        hand = MathF.Max(hand, Degrees(before.Hand, now.Hand));
+                    }
+                    if (Vector3.Distance(first.Pose.Arm.Wrist, ArmPlacer.Wrist(a)) > .001f) moved++;
+                }
+
+                if (ArmPlacer.Prefer(first, other))
+                {
+                    (a, b, history) = (b, a, second);
+                    switched++;
+                }
+                for (int frame = 0; frame < 4; frame++)
+                {
+                    first = ArmPlacer.Trial(arm, hang, a, history, seconds, out var next);
+                    other = ArmPlacer.Trial(arm, hang, b, history, seconds, out _);
+                    if (ArmPlacer.Prefer(first, other))
+                    {
+                        flipped++;
+                        break;
+                    }
+                    history = next;
+                }
+            }
+        }
+        Check("two fixed ways round never trade places after the first pick", pairs == 6000 && switched > 500 && flipped == 0,
+            $"{switched} chose the second way, {flipped} of {pairs} changed again");
+        Check("a still palm past its turn keeps its corrected arm", limited > 1000 && moved > 500 && wrist < .00001f && elbow < .00001f && hand < .01f,
+            $"{limited} limited, wrist {wrist * 1000:F3} mm, elbow {elbow * 1000:F3} mm, hand {hand:F3} degrees");
     }
 
     /// <summary>A still arm on a breathing body, its elbow swung by hand: it breathes too, and doesn't wave.</summary>

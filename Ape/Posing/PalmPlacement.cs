@@ -19,6 +19,10 @@ public readonly record struct PalmPlacement(PlacedArm Pose, ArmStrain Take, Vect
     public float Depth { get; init; }
     /// <summary>Extra turn to apply to the collar before writing the arm, in model space.</summary>
     public Quaternion CollarDelta { get; init; } = Quaternion.Identity;
+
+    // Prefer compares where each way will end up. The public measures belong to the arm shown this frame.
+    internal (float Miss, float Turn, float Keep, float Take)? Unpaced { get; init; }
+    internal (float Miss, float Turn, float Keep, float Take) Settled => Unpaced ?? (Miss, TurnMiss, Pose.Strain.Most, Take.Most);
 }
 
 public static partial class ArmPlacer
@@ -42,10 +46,11 @@ public static partial class ArmPlacer
         var wanted = Quaternion.Normalize(goal.Hand);
         var best = new PalmPlacement { AskedDistance = distance };
         var bestWrist = wrist;
+        // Pacing each guess from the last corrected wrist can make two corrections trade places every frame.
         for (int pass = 0; pass < 4; pass++)
         {
             ArmAsked ask = new(wrist, goal.Hand, goal.Elbow, goal.Swing);
-            var pose = Trial(arm, hang, ask, start, seconds, out var tried);
+            var pose = Trial(arm, hang, ask, default, 0, out var tried);
             if (!pose.Found)
                 break;
             var offset = Vector3.Transform(goal.InHand, pose.Arm.Hand);
@@ -72,7 +77,20 @@ public static partial class ArmPlacer
             if (wrist == bestWrist)
                 break;
         }
-        return best.Pose.Found ? best with { Take = ArmLimits.Take(arm.Angles(best.Pose.Arm) with { Aside = 0 }) } : best;
+        if (!best.Pose.Found)
+            return best;
+        best = best with { Take = ArmLimits.Take(arm.Angles(best.Pose.Arm) with { Aside = 0 }) };
+        if (start == default)
+            return best;
+
+        // Pace only the chosen wrist, from the last arm shown.
+        ArmAsked chosen = new(bestWrist, goal.Hand, goal.Elbow, goal.Swing);
+        var shown = Trial(arm, hang, chosen, start, seconds, out next);
+        if (shown.Arm == best.Pose.Arm)
+            return best with { Pose = shown };
+        var point = shown.Arm.Wrist + Vector3.Transform(goal.InHand, shown.Arm.Hand);
+        return new(shown, ArmLimits.Take(arm.Angles(shown.Arm) with { Aside = 0 }), point, Vector3.Distance(goal.Point, point),
+            TurnMiss(wanted, shown.Arm.Hand), distance) { Unpaced = best.Settled };
     }
 
     private static float TurnMiss(Quaternion wanted, Quaternion got)
