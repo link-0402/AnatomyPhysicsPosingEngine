@@ -251,16 +251,22 @@ var got = ArmPlacer.Place(arm, hang, goal, history, seconds, out var next,
 ```
 
 Give `Place` the hang after any collar follow, the same links as for `Penetration` and the same optional
-`otherPending`, `held` and `allowance`. It returns the ordinary palm trial when that arm is clear or the user
-has set a nonzero swing. A crossing elbow tries its last swing, then both ways through its room, up to 90 degrees.
-It checks every five degrees and narrows the first clear stretch. A swing must win enough depth to be worth
-the elbow travel. If that fails, the optional `collar` lets the shoulder follow the game's fit by up to the
-given number of extra degrees. Omit it for a fixed collar. If nothing clears, the ordinary arm stands.
+`otherPending`, `held` and `allowance`. A nonzero swing belongs to the user. Otherwise, when the ordinary arm
+crosses a body, it tries to keep the last repair. It then tries both ways from the unswung arm, up to 90 degrees,
+checking every five degrees and narrowing the first clear stretch. The price includes both how far the elbow
+goes round and how far it travels from last frame. If neither way pays, the optional `collar` lets the shoulder
+follow the game's fit by up to the given number of extra degrees. If nothing clears, the arm returns to the
+ordinary pose. Once there, it skips the failed search until the request, hang or capsules change.
 
-On success apply `got.CollarDelta` about `pivot` after the original follow and before writing `got.Pose`.
-Keep `next` only for the pose shown. A new arm goes straight to its placement. Later frames pace the swing and
-the extra collar turn, so `got.Depth` can still be positive on the way out. It measures the pose returned.
-`AskedDistance` stays that of the first wrist request before repair.
+Apply `got.CollarDelta` about `pivot` after the original follow and before writing `got.Pose`. Keep `next`
+only for the pose shown. A new arm goes straight to its placement. The extra collar turn then moves at 30 degrees
+a second both ways. Even if the links or collar option go away, apply the remaining turn until it reaches identity.
+With the option omitted the last pivot still applies.
+
+For small movements `Place` paces the automatic swing at 120 degrees a second. It tries slowing the elbow first
+to keep the hand on its spot. It also paces sudden changes in the wrist correction near a limit. Larger moves
+of the requested wrist give the arm proportionally more room. `got.Depth` measures the pose returned, so it
+can still be positive on the way out. `AskedDistance` stays that of the first wrist request before repair.
 
 For two ways round, start with the one you'd normally pick and keep its identity as the target moves.
 Judge both from `default` history so the way the hand turned last frame cannot favour one over the other.

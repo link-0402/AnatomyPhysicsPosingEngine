@@ -24,6 +24,11 @@ public record struct ArmPlaceHistory
     internal float? Swing { get; set; }
     // The extra turn toward the fitted collar, after any turn the caller gave it.
     internal Quaternion Fit { get; set; }
+    internal Vector3 FitPivot { get; set; }
+    internal int? Blocked { get; set; }
+    // The wrist requested and the joints actually shown, for pacing a repair.
+    internal Vector3 Aim { get; set; }
+    internal (Vector3 Wrist, Vector3 Elbow, Quaternion Hand) Shown { get; set; }
     /// <summary>The upper arm's roll as the shoulder's helper goes by it, radians: on from the last, not starting anew at a half turn.</summary>
     internal float? Roll { get; set; }
     /// <summary>How the hand was asked to be turned on the forearm, and how it was: its roll and its bend, in radians.</summary>
@@ -83,6 +88,8 @@ public static partial class ArmPlacer
         if (!Usable(hang, asked.Wrist, asked.Elbow, asked.Hand))
             return default;
         state.Fit = default;
+        state.FitPivot = default;
+        state.Blocked = null;
         seconds = seconds > 0 ? MathF.Min(seconds, .1f) : 0;
         var pace = SwingPace * seconds;
         var (way, far) = Line(hang, asked.Wrist);
@@ -144,6 +151,8 @@ public static partial class ArmPlacer
             upperRoll = rolled + Math.Clamp(to - rolled, -TurnPace * seconds * ArmRig.Degree, TurnPace * seconds * ArmRig.Degree);
         }
         state.Roll = upperRoll;
+        state.Aim = asked.Wrist;
+        state.Shown = (bent.Wrist, bent.Elbow, bent.Hand);
         return Whole(arm, bent, hinged, upperRoll, wrist.X, swing, room);
     }
 

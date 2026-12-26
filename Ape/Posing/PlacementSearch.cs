@@ -18,15 +18,9 @@ public static partial class ArmPlacer
             return false;
         if (!current.Pose.Found)
             return true;
-        var kept = current.Settled;
-        if (current.Depth <= LimbClear.Sinks && kept.Miss <= MissMargin && kept.Turn <= TurnMargin && kept.Keep <= 1)
-            return false;
-        return Better(current, other, false);
-    }
-
-    private static bool Better(in PalmPlacement current, in PalmPlacement other, bool cheaper)
-    {
         var a = current.Settled;
+        if (current.Depth <= LimbClear.Sinks && a.Miss <= MissMargin && a.Turn <= TurnMargin && a.Keep <= 1)
+            return false;
         var b = other.Settled;
         if (MathF.Abs(a.Miss - b.Miss) > MissMargin)
             return b.Miss < a.Miss;
@@ -34,7 +28,7 @@ public static partial class ArmPlacer
             return b.Turn < a.Turn;
         if (other.Depth + LimbClear.Sinks < current.Depth)
             return true;
-        return MathF.Abs(a.Take - b.Take) > StrainMargin ? b.Take < a.Take : cheaper;
+        return MathF.Abs(a.Take - b.Take) > StrainMargin && b.Take < a.Take;
     }
 
     /// <summary>
@@ -55,6 +49,9 @@ public static partial class ArmPlacer
     {
         private readonly ReadOnlySpan<BodyLink> obstacles = links;
         private const float Step = 5, CollarPace = 30;
+        // Metres and degrees a second for an automatic repair.
+        private const float WristSpeed = .18f, ElbowSpeed = .6f, HandSpeed = 180, SwingSpeed = 120;
+        private readonly float elapsed = seconds > 0 ? MathF.Min(seconds, .1f) : 0;
         // As for a dragged limb, ten centimetres of elbow travel must buy four millimetres of depth.
         private const float Price = .04f;
 
@@ -64,48 +61,132 @@ public static partial class ArmPlacer
         public PalmPlacement Place((Vector3 Pivot, float Most)? collar, out ArmPlaceHistory next)
         {
             var plain = Trial(arm, hang, goal, previous, seconds, out next);
-            if (!plain.Pose.Found || obstacles.IsEmpty)
+            if (!plain.Pose.Found)
                 return plain;
             plain = plain with { Depth = Sunk(plain.Pose.Arm) };
-            if (goal.Swing != 0)
-                return plain;
+            var (pivot, most) = collar ?? (previous.FitPivot, 0f);
+            if (!float.IsFinite(pivot.LengthSquared()))
+                (pivot, most) = (previous.FitPivot, 0);
 
-            var target = plain;
-            var (pivot, most) = collar.GetValueOrDefault();
-            if (plain.Depth > LimbClear.Sinks)
+            var shown = plain;
+            bool accepted = false;
+            int? blocked = null;
+            if (goal.Swing == 0 && !obstacles.IsEmpty && (plain.Depth > LimbClear.Sinks || plain.Unpaced.HasValue))
             {
-                target = Around(hang, plain, plain);
-                if (!target.Pose.Found && most > 0 && float.IsFinite(pivot.LengthSquared()))
-                    target = Fit(plain, pivot, most);
-                if (!target.Pose.Found)
-                    return plain;
+                // Compare against the unswung arm, not a step on its way back from the last repair.
+                var start = plain;
+                if (plain.Unpaced.HasValue)
+                {
+                    start = Trial(arm, hang, goal, default, 0, out _);
+                    start = start with { Depth = Sunk(start.Pose.Arm) };
+                }
+                var target = start.Depth > LimbClear.Sinks ? Find(start, pivot, most, out blocked) : default;
+                if (target.Pose.Found)
+                {
+                    var step = StepTo(plain, pivot, target.CollarDelta, target.Pose.Swing, out var tried);
+                    if (KeepsHand(start, step) && step.Depth <= start.Depth)
+                    {
+                        (shown, next) = (step, tried);
+                        accepted = true;
+                    }
+                }
             }
 
-            // Look as far as a clear arm, but test the actual step this frame takes toward it too.
-            var delta = target.CollarDelta;
-            if (most > 0 && previous.Elbow.HasValue && float.IsFinite(pivot.LengthSquared()))
+            // Even a refused step, an empty scene or a hand taken over by the user must let the collar go at its pace.
+            if (previous.Fit != default && !accepted)
+                shown = StepTo(plain, pivot, Quaternion.Identity, goal.Swing, out next);
+
+            if (goal.Swing == 0 && previous.Elbow.HasValue)
+                shown = Pace(shown, pivot, ref next);
+            next.Blocked = blocked;
+            next.Aim = Wrist(goal);
+            return shown;
+        }
+
+        private PalmPlacement Find(in PalmPlacement start, Vector3 pivot, float most, out int? blocked)
+        {
+            blocked = null;
+            if (most > 0 && previous.Fit != default && TurnMiss(Quaternion.Identity, previous.Fit) <= most + .001f)
             {
-                var from = previous.Fit == default ? Quaternion.Identity : previous.Fit;
-                var angle = TurnMiss(from, delta);
-                var step = CollarPace * (seconds > 0 ? MathF.Min(seconds, .1f) : 0);
-                if (angle > step)
-                    delta = Quaternion.Slerp(from, delta, step / angle);
-                var extra = TurnMiss(Quaternion.Identity, delta);
-                if (extra > most)
-                    delta = Quaternion.Slerp(Quaternion.Identity, delta, most / extra);
+                var moved = Turn(hang, pivot, previous.Fit);
+                var kept = Trial(arm, moved, goal with { Swing = previous.Swing ?? 0 }, default, 0, out _);
+                if (KeepsHand(start, kept) && Sunk(kept.Pose.Arm) <= LimbClear.Sinks)
+                    return kept with { CollarDelta = previous.Fit };
             }
-            if (delta == Quaternion.Identity && target.Pose.Swing == plain.Pose.Swing)
-                return plain;
+            // The caller can refill the same span in place. A change to any capsule can open a way out.
+            var scene = new HashCode();
+            scene.Add(HashCode.Combine(arm, hang, goal, actor, drawnHand, otherPending, held, allowance));
+            scene.Add((pivot, most));
+            foreach (ref readonly var link in obstacles)
+                scene.Add(link);
+            int key = scene.ToHashCode();
+            if (previous.Blocked == key)
+            {
+                blocked = key;
+                return default;
+            }
+            var target = Around(hang, start, start);
+            if (!target.Pose.Found && most > 0)
+                target = Fit(start, pivot, most);
+            // While unwinding, the price of reaching either side is still changing.
+            if (!target.Pose.Found && previous.Swing is null or 0)
+                blocked = key;
+            return target;
+        }
+
+        private PalmPlacement StepTo(in PalmPlacement plain, Vector3 pivot, Quaternion delta, float swing, out ArmPlaceHistory next)
+        {
+            var from = previous.Fit == default ? Quaternion.Identity : previous.Fit;
+            float angle = TurnMiss(from, delta);
+            if (previous.Elbow.HasValue && angle > CollarPace * elapsed)
+                delta = Quaternion.Slerp(from, delta, CollarPace * elapsed / angle);
             var moved = Turn(hang, pivot, delta);
-            var shown = Trial(arm, moved, goal with { Swing = target.Pose.Swing }, previous, seconds, out var tried);
-            if (!KeepsHand(plain, shown))
-                return plain;
-            var depth = Sunk(shown.Pose.Arm);
-            if (depth > MathF.Max(plain.Depth, LimbClear.Sinks))
-                return plain;
-            next = tried;
-            next.Fit = delta == Quaternion.Identity ? default : delta;
-            return shown with { CollarDelta = delta, Depth = depth, AskedDistance = plain.AskedDistance };
+            var shown = Trial(arm, moved, goal with { Swing = swing }, previous, seconds, out next);
+            if (delta != Quaternion.Identity)
+                (next.Fit, next.FitPivot) = (delta, pivot);
+            return shown with { CollarDelta = delta, Depth = Sunk(shown.Pose.Arm), AskedDistance = plain.AskedDistance };
+        }
+
+        // A small motion can change which wrist correction wins, or leave very little elbow room.
+        // Limit the step the joints actually take. A larger movement of the goal gets proportionally more room.
+        private PalmPlacement Pace(in PalmPlacement shown, Vector3 pivot, ref ArmPlaceHistory next)
+        {
+            var last = previous.Shown;
+            var wanted = shown.Pose.Arm;
+            float time = MathF.Max(elapsed, Vector3.Distance(previous.Aim, Wrist(goal)) / WristSpeed);
+            float share = 1;
+            var pose = shown.Pose;
+            var state = next;
+            var lastSwing = previous.Swing.GetValueOrDefault();
+            bool keep = true;
+            for (int i = 0; i < 6; i++)
+            {
+                var at = pose.Arm;
+                float handTime = MathF.Max(Vector3.Distance(last.Wrist, at.Wrist) / WristSpeed, TurnMiss(last.Hand, at.Hand) / HandSpeed);
+                float elbowTime = MathF.Max(Vector3.Distance(last.Elbow, at.Elbow) / ElbowSpeed, MathF.Abs(pose.Swing - lastSwing) / SwingSpeed);
+                float need = MathF.Max(handTime, elbowTime);
+                if (need <= time + 1e-5f)
+                    break;
+                // Give the hand priority. If its travel plus the swing is too much, halve just the swing first.
+                keep &= handTime <= time + 1e-5f && i < 2;
+                share *= keep && i > 0 ? .5f : time / need;
+                var wrist = keep ? wanted.Wrist : Vector3.Lerp(last.Wrist, wanted.Wrist, share);
+                var hand = keep ? wanted.Hand : Quaternion.Slerp(last.Hand, wanted.Hand, share);
+                ArmAsked step = new(wrist, hand, goal.Elbow, float.Lerp(lastSwing, shown.Pose.Swing, share));
+                pose = Trial(arm, Turn(hang, pivot, shown.CollarDelta), step, previous, elapsed * share, out state);
+            }
+            if (share == 1)
+                return shown;
+            state.Fit = next.Fit;
+            state.FitPivot = next.FitPivot;
+            next = state;
+            var point = pose.Arm.Wrist + Vector3.Transform(goal.InHand, pose.Arm.Hand);
+            return shown with
+            {
+                Pose = pose, Take = ArmLimits.Take(arm.Angles(pose.Arm) with { Aside = 0 }),
+                Actual = point, Miss = Vector3.Distance(goal.Point, point), TurnMiss = TurnMiss(goal.Hand, pose.Arm.Hand),
+                Depth = Sunk(pose.Arm), Unpaced = shown.Settled
+            };
         }
 
         private static bool KeepsHand(in PalmPlacement plain, in PalmPlacement trial) =>
@@ -123,7 +204,7 @@ public static partial class ArmPlacer
             {
                 var delta = Quaternion.Slerp(Quaternion.Identity, fit, share * i / 3);
                 var moved = Turn(hang, pivot, delta);
-                var start = Trial(arm, moved, goal, previous, seconds, out _);
+                var start = Trial(arm, moved, goal, default, 0, out _);
                 if (!start.Pose.Found)
                     continue;
                 start = start with { Depth = Sunk(start.Pose.Arm) };
@@ -147,7 +228,7 @@ public static partial class ArmPlacer
             // A breathing body needn't make the elbow chase the boundary of the clear stretch.
             if (last != 0 && last >= pose.Room.In && last <= pose.Room.Out)
             {
-                var kept = Trial(arm, moved, goal with { Swing = last }, previous, seconds, out _);
+                var kept = Trial(arm, moved, goal with { Swing = last }, default, 0, out _);
                 if (KeepsHand(plain, kept))
                 {
                     var depth = Sunk(kept.Pose.Arm);
@@ -168,16 +249,14 @@ public static partial class ArmPlacer
                 if (travel >= plain.Depth)
                     continue;
 
-                // Rebuild the hinge and helpers with the original wrist history. Pace the swing only on the way there.
-                var found = Trial(arm, moved, goal with { Swing = swing }, previous with { Swing = null }, seconds, out _);
+                var found = Trial(arm, moved, goal with { Swing = swing }, default, 0, out _);
                 if (!KeepsHand(plain, found))
                     continue;
                 found = found with { Depth = Sunk(found.Pose.Arm) };
                 float total = found.Depth + travel;
-                if (found.Depth > LimbClear.Sinks || total >= plain.Depth)
+                if (found.Depth > LimbClear.Sinks || total >= cost)
                     continue;
-                if (!best.Pose.Found || Better(best, found, total < cost))
-                    (best, cost) = (found, total);
+                (best, cost) = (found, total);
             }
             return best;
         }

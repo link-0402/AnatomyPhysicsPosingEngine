@@ -46,6 +46,9 @@ static class ElbowTests
         CloseHolds();
         ElbowAround();
         CollarAround();
+        SwingTravel();
+        BlockedAgain();
+        PlacedHolds();
         KeptWay();
         StillPalms();
         PlacedBreathing();
@@ -1182,12 +1185,12 @@ static class ElbowTests
         var away = ArmPlacer.Place(arm, hang, goal, default, seconds, out _, [fore, stop, wall], 1, goal.Hand);
         Check("a deeper crossing on the way out sends the elbow the other way", away.Pose.Swing < -5 && away.Depth <= LimbClear.Sinks);
         var trapped = ArmPlacer.Place(arm, hang, goal, default, seconds, out next, [fore, Block(start.Wrist, .05f)], 1, goal.Hand, collar: (default, 10));
-        Check("a trapped wrist stays put with the plain history and reports the depth", trapped.Depth > .06f &&
-            trapped.Pose == plain.Pose && trapped.CollarDelta == Quaternion.Identity && next == seed);
+        Check("a trapped wrist keeps the plain arm and remembers the obstruction", trapped.Depth > .06f &&
+            trapped.Pose == plain.Pose && trapped.CollarDelta == Quaternion.Identity && next.Blocked.HasValue && next with { Blocked = null } == seed);
         var far = goal with { Point = hang.Shoulder + 2 * Vector3.UnitX, InHand = default, Hand = Quaternion.Identity };
         var reach = ArmPlacer.Trial(arm, hang, far, default, seconds, out expected);
         var straight = ArmPlacer.Place(arm, hang, far, default, seconds, out next, [fore, Block(reach.Pose.Arm.Elbow, .02f)], 1, goal.Hand);
-        Check("a straight blocked arm reports the miss without twisting or retreating", straight.Pose == reach.Pose && next == expected &&
+        Check("a straight blocked arm reports the miss without twisting or retreating", straight.Pose == reach.Pose && next with { Blocked = null } == expected &&
             straight.Depth > .01f && straight.Miss == reach.Miss && straight.Miss > 1);
         var graze = Block(start.Wrist + new Vector3(.018f, .04f, 0), .006f);
         var kept = ArmPlacer.Place(arm, hang, goal, default, seconds, out _, [fore, graze], 1, goal.Hand);
@@ -1201,12 +1204,16 @@ static class ElbowTests
         {
             links[1] = Block(start.Elbow + Vector3.UnitZ * (i % 2 == 0 ? .0005f : -.0005f), .032f);
             var step = ArmPlacer.Place(arm, hang, goal, history, seconds, out history, links, 1, goal.Hand);
-            steady &= MathF.Abs(step.Pose.Swing - last) <= ArmPlacer.SwingPace * seconds + .001f && step.Pose.Swing * last >= 0 &&
+            steady &= MathF.Abs(step.Pose.Swing - last) <= 2.001f && step.Pose.Swing * last >= 0 &&
                 step.Depth == ArmPlacer.Penetration(links, 1, BodySide.Left, goal.Hand, step.Pose.Arm) &&
-                (i < 3 || step.Depth <= LimbClear.Sinks);
+                (i < 6 || step.Depth <= LimbClear.Sinks);
             last = step.Pose.Swing;
         }
         Check("a moving obstacle keeps the elbow on its side at its own pace", steady && MathF.Abs(last) > 10, $"{last:F2} degrees");
+        var sway = goal with { Point = goal.Point + .003f * Vector3.UnitZ };
+        var moving = ArmPlacer.Place(arm, hang, sway, seed, seconds, out _, links, 1, goal.Hand);
+        Check("a paced swing keeps a moving hand on its spot", moving.Pose.Swing != 0 && moving.Miss < 1e-6f && moving.TurnMiss == 0,
+            $"{moving.Miss * 1000:F3} mm off");
         var jump = goal with { Point = goal.Point + new Vector3(-.2f, .15f, -.3f) };
         var free = ArmPlacer.Trial(arm, hang, jump, history, seconds, out expected);
         var after = ArmPlacer.Place(arm, hang, jump, history, seconds, out next, [fore], 1, goal.Hand);
@@ -1224,19 +1231,184 @@ static class ElbowTests
     static void CollarAround()
     {
         var (arm, hang, goal, _) = Crossing();
-        BodyLink upper = new(1, BodyArea.UpperArm, BodySide.Left, new(new(.14f, -.08f, 0), new(.14f, -.3f, 0), .01f, .01f));
+        Vector3 pivot = new(.1f, .2f, -.3f);
+        hang = hang with { Shoulder = hang.Shoulder + pivot };
+        goal = goal with { Point = goal.Point + pivot };
+        BodyLink upper = new(1, BodyArea.UpperArm, BodySide.Left, new(pivot + new Vector3(.14f, -.08f, 0), pivot + new Vector3(.14f, -.3f, 0), .01f, .01f));
         BodyLink[] links = [upper, Block(hang.Shoulder, .012f)];
-        var plain = ArmPlacer.Place(arm, hang, goal, default, 0, out var seed, links, 1, goal.Hand, collar: (default, 0));
-        var fit = ArmPlacer.Place(arm, hang, goal, default, 0, out var next, links, 1, goal.Hand, collar: (default, 7));
+        var plain = ArmPlacer.Place(arm, hang, goal, default, 0, out var seed, links, 1, goal.Hand, collar: (pivot, 0));
+        var fit = ArmPlacer.Place(arm, hang, goal, default, 0, out var next, links, 1, goal.Hand, collar: (pivot, 7));
         float angle = Degrees(Quaternion.Identity, fit.CollarDelta);
         Check("only the fitted collar can take the shoulder clear, within the help given", plain.Depth > .01f && plain.CollarDelta == Quaternion.Identity &&
             fit.Depth <= LimbClear.Sinks && angle is > 4 and <= 7.001f && next.Fit == fit.CollarDelta &&
-            fit.Pose.Arm.Shoulder == ArmPlacer.Turn(hang, default, fit.CollarDelta).Shoulder &&
+            fit.Pose.Arm.Shoulder == ArmPlacer.Turn(hang, pivot, fit.CollarDelta).Shoulder &&
             fit.AskedDistance == plain.AskedDistance && fit.Miss < 1e-6f && fit.TurnMiss == 0, $"{angle:F2} degrees, {fit.Depth * 1000:F2} mm in");
-        var step = ArmPlacer.Place(arm, hang, goal, seed, 1 / 60f, out _, links, 1, goal.Hand, collar: (default, 7));
+        var step = ArmPlacer.Place(arm, hang, goal, seed, 1 / 60f, out _, links, 1, goal.Hand, collar: (pivot, 7));
         Check("the first collar step is paced and measured where shown",
             MathF.Abs(Degrees(Quaternion.Identity, step.CollarDelta) - .5f) < .001f && step.Depth < plain.Depth &&
             step.Depth == ArmPlacer.Penetration(links, 1, BodySide.Left, goal.Hand, step.Pose.Arm));
+
+        // The elbow could swing clear, but the shoulder on its way back would sink deeper than the plain arm.
+        var toward = Vector3.Normalize(fit.Pose.Arm.Shoulder - hang.Shoulder);
+        BodyLink[] crossing = [upper, Block(hang.Shoulder + .026f * toward, .024f), Block(plain.Pose.Arm.Elbow, .004f)];
+        var clear = ArmPlacer.Place(arm, hang, goal, default, 0, out _, crossing, 1, goal.Hand, collar: (pivot, 7));
+        var refused = ArmPlacer.Place(arm, hang, goal, next, 1 / 60f, out _, crossing, 1, goal.Hand, collar: (pivot, 7));
+        Check("a refused swing still eases the collar out", clear.Pose.Swing != 0 && clear.Depth <= LimbClear.Sinks &&
+            refused.Pose.Swing == 0 && refused.Depth > .004f && MathF.Abs(Degrees(fit.CollarDelta, refused.CollarDelta) - .5f) < .001f,
+            $"{clear.Pose.Swing:F2} degrees clear, {refused.Pose.Swing:F2} shown, {refused.Depth * 1000:F2} mm in");
+
+        foreach (var (why, obstacles, swing, most) in new (string, BodyLink[], float, float?)[]
+        {
+            ("the links are gone", [], 0, 7),
+            ("the user sets the elbow", links, 10, 7),
+            ("nothing clears", [upper, Block(hang.Shoulder, .05f)], 0, 7),
+            ("the collar is disabled", links, 0, 0),
+            ("the pivot is no longer supplied", [], 0, null),
+        })
+        {
+            var history = next;
+            var last = fit.CollarDelta;
+            float worst = 0;
+            bool same = true;
+            for (int i = 0; i < 18; i++)
+            {
+                var shown = ArmPlacer.Place(arm, hang, goal with { Swing = swing }, history, 1 / 60f, out history,
+                    obstacles, 1, goal.Hand, collar: most.HasValue ? (pivot, most.Value) : null);
+                worst = MathF.Max(worst, Degrees(last, shown.CollarDelta));
+                same &= shown.Pose.Found && shown.Pose.Arm.Shoulder == ArmPlacer.Turn(hang, pivot, shown.CollarDelta).Shoulder &&
+                    shown.Depth == ArmPlacer.Penetration(obstacles, 1, BodySide.Left, goal.Hand, shown.Pose.Arm) &&
+                    Degrees(Quaternion.Identity, shown.CollarDelta) <= MathF.Max(0, angle - (i + 1) * .5f) + .001f;
+                last = shown.CollarDelta;
+            }
+            Check($"the collar eases out when {why}", same && worst <= .501f && last == Quaternion.Identity && history.Fit == default,
+                $"{worst:F2} degrees a frame");
+        }
+    }
+
+    static void SwingTravel()
+    {
+        var (arm, hang, goal, fore) = Crossing();
+        var hand = goal.Hand * Quaternion.CreateFromAxisAngle(Vector3.UnitX, .65f);
+        goal = goal with { Hand = hand };
+        var plain = ArmPlacer.Trial(arm, hang, goal, default, 0, out _);
+        BodyLink[] links = [fore, Block(plain.Pose.Arm.Elbow, .06f)];
+        var one = ArmPlacer.Trial(arm, hang, goal with { Swing = 21 }, default, 0, out _);
+        var two = ArmPlacer.Trial(arm, hang, goal with { Swing = -21 }, default, 0, out _);
+        // Start on the side that costs more strain. Both arms are comfortable, but one is further away.
+        float side = one.Take.Most > two.Take.Most ? 1 : -1;
+        ArmPlacer.Trial(arm, hang, goal with { Swing = side * 5 }, default, 0, out var previous);
+        var step = ArmPlacer.Place(arm, hang, goal, previous, .1f, out var next, links, 1, hand);
+        var got = ArmPlacer.Place(arm, hang, goal, next, .1f, out _, links, 1, hand);
+        Check("a little less strain does not send the elbow to the far side", MathF.Abs(one.Take.Most - two.Take.Most) > .05f &&
+            step.Pose.Swing * side > 5 && got.Pose.Swing * side > 15 && got.Depth <= LimbClear.Sinks,
+            $"strain {one.Take.Most:F2} and {two.Take.Most:F2}, from {side * 5} to {got.Pose.Swing:F2} degrees");
+    }
+
+    static void BlockedAgain()
+    {
+        var (arm, hang, goal, fore) = Crossing();
+        var plain = ArmPlacer.Trial(arm, hang, goal, default, 0, out var seed);
+        BodyLink[] links = [fore, Block(plain.Pose.Arm.Wrist, .05f)];
+        ArmPlaceHistory kept = seed;
+        PalmPlacement Place(ArmPlaceHistory history) =>
+            ArmPlacer.Place(arm, hang, goal, history, 1 / 60f, out kept, links, 1, goal.Hand, collar: (default, 10));
+        for (int i = 0; i < 4; i++) Place(kept);
+        long fresh = 0, again = 0;
+        bool same = true;
+        long bytes = GC.GetAllocatedBytesForCurrentThread();
+        for (int i = 0; i < 100; i++)
+        {
+            long start = System.Diagnostics.Stopwatch.GetTimestamp();
+            var first = Place(seed);
+            long middle = System.Diagnostics.Stopwatch.GetTimestamp();
+            var second = Place(kept);
+            again += System.Diagnostics.Stopwatch.GetTimestamp() - middle;
+            fresh += middle - start;
+            same &= first == second && second.Depth > .05f;
+        }
+        bytes = GC.GetAllocatedBytesForCurrentThread() - bytes;
+        links[1] = Block(plain.Pose.Arm.Elbow, .032f);
+        var moved = Place(kept);
+        Check("the same blocked arm skips the search until a link moves", same && bytes == 0 && again * 2 < fresh &&
+            MathF.Abs(moved.Pose.Swing) > 1, $"repeat {100.0 * again / fresh:F0}% of fresh, {bytes} B, then {moved.Pose.Swing:F2} degrees");
+    }
+
+    static void PlacedHolds()
+    {
+        const float seconds = 1 / 60f;
+        var body = PosingTests.Read.Value.Idle;
+        var prepared = ObstacleBody.Prepare(body.Rig);
+        var model = Array.ConvertAll(body.Pose, b => Matrix4x4.CreateScale(b.Scale) * Matrix4x4.CreateFromQuaternion(b.Rotation) * Matrix4x4.CreateTranslation(b.Position));
+        var links = new BodyLink[2 * prepared.Capacity];
+        int own = prepared.Pose(1, model, Matrix4x4.Identity, links);
+        var random = new Random(39);
+        float Signed() => 2 * random.NextSingle() - 1;
+        foreach (bool partner in new[] { false, true })
+        {
+            int repaired = 0, blocked = 0, limited = 0, changed = 0;
+            float wrist = 0, palm = 0, elbow = 0, shoulder = 0, turn = 0, swing = 0, range = 0;
+            for (int i = 0; i < 200; i++)
+            {
+                var arm = Arm(body, i % 2 == 0 ? "_l" : "_r");
+                var hang = Hang(body, arm);
+                var drawn = body.Pose[arm.Hand].Rotation;
+                var point = body.Place("j_sebo_b") + new Vector3(.14f * Signed(), .16f * Signed(), partner ? .27f + .08f * Signed() : .08f * Signed());
+                var offset = new Vector3(.055f, 0, 0);
+                var pole = new Vector3(arm.Out * Signed(), Signed(), Signed());
+                var straight = ArmPlacer.Bend(arm, hang, point, pole, arm.Zero.HandRest);
+                var hand = straight.Arm.Hand * Quaternion.CreateFromAxisAngle(Vector3.UnitZ, i % 5 == 0 ? 2 : .4f * Signed());
+                var goal = new PalmGoal(point, hand, offset, pole, 0);
+                var drift = .003f * Vector3.Normalize(new Vector3(Signed(), Signed(), Signed()));
+                ArmPlaceHistory history = default;
+                PalmPlacement last = default;
+                float min = 180, max = -180;
+                for (int frame = 0; frame < 17; frame++)
+                {
+                    int by = frame < 5 ? 0 : (frame % 4) switch { 1 => 1, 3 => -1, _ => 0 };
+                    var ask = goal with { Point = point + by * drift };
+                    int count = own;
+                    if (partner)
+                    {
+                        var other = Matrix4x4.CreateRotationY(MathF.PI) * Matrix4x4.CreateTranslation(new Vector3(-.06f, 0, .28f) + by * drift);
+                        count += prepared.Pose(2, model, other, links.AsSpan(own));
+                    }
+                    var got = ArmPlacer.Place(arm, hang, ask, history, seconds, out history, links.AsSpan(0, count), 1, drawn,
+                        held: (new Part(partner ? 2 : 1, (int)BodyArea.Belly), ask.Point, .08f), collar: (body.Pose[arm.Collar].Position, 10));
+                    var (a, b) = (last.Pose.Arm, got.Pose.Arm);
+                    if (!got.Pose.Found) changed++;
+                    if (frame == 0)
+                    {
+                        if (got.Depth > LimbClear.Sinks) blocked++;
+                        if (got.TurnMiss > 1) limited++;
+                        if (got.Pose.Swing != 0 || got.CollarDelta != Quaternion.Identity) repaired++;
+                    }
+                    else if (frame < 5)
+                    {
+                        if (a != b)
+                            changed++;
+                    }
+                    else
+                    {
+                        wrist = MathF.Max(wrist, Vector3.Distance(a.Wrist, b.Wrist));
+                        palm = MathF.Max(palm, Vector3.Distance(last.Actual, got.Actual));
+                        elbow = MathF.Max(elbow, Vector3.Distance(a.Elbow, b.Elbow));
+                        shoulder = MathF.Max(shoulder, Vector3.Distance(a.Shoulder, b.Shoulder));
+                        turn = MathF.Max(turn, Degrees(a.Hand, b.Hand));
+                        swing = MathF.Max(swing, MathF.Abs(last.Pose.Swing - got.Pose.Swing));
+                    }
+                    min = MathF.Min(min, got.Pose.Swing);
+                    max = MathF.Max(max, got.Pose.Swing);
+                    last = got;
+                }
+                range = MathF.Max(range, max - min);
+            }
+            string who = partner ? "a partner" : "oneself";
+            Check($"200 fixed holds on {who} stay still", changed == 0 && blocked > 0 && limited > 0 && repaired > 0,
+                $"{changed} changed, {blocked} blocked, {limited} limited, {repaired} repaired");
+            Check($"200 holds on {who} moving 3 mm a frame", wrist <= .006f && palm <= .006f && elbow <= .012f &&
+                shoulder <= .001f && turn <= 5 && swing <= 2.001f && range <= 8,
+                $"wrist {wrist * 1000:F2}, palm {palm * 1000:F2}, elbow {elbow * 1000:F2}, shoulder {shoulder * 1000:F2} mm, hand {turn:F2}, swing {swing:F2} degrees, range {range:F2}");
+        }
     }
 
     static void KeptWay()
