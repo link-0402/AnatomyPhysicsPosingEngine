@@ -113,8 +113,10 @@ if (capture.Pose(address, outfit, pose))
 It distinguishes occupants, draw objects, model handles and partial skeletons. A file overwritten in place
 still needs explicit invalidation. Two copies of a character can share an outfit. Give each its own pose.
 Preparing it checks the slots, partial numbers and local references against the binding. Each update checks
-the draw and the live skeleton before writing. Call once a frame. Pose waits for animation controls and
-skips the first frame with them, which can still show the bind pose. A failed update leaves the last matrices intact.
+the draw and the live skeleton before writing. Call once a frame. Pose skips the first frame with animation
+controls, which can still show the bind pose. If the same draw has a readable pose for a second without
+controls, Pose accepts it. A redraw or an unreadable pose resets the wait. A failed update leaves the last
+matrices intact.
 
 ## Many people
 
@@ -178,12 +180,10 @@ Use `new LiveCrowd(capture, source)` when the plugin already follows outfits. Im
 two immediate calls on the frame thread. The crowd uses the same worker, priority and expiry as above.
 It never copies models or asks for paths in this mode.
 
-- `Current(address)` looks up an `OutfitVersion(Draw, Content)`. Give each occupant and draw its own
-  nonzero `Draw`, changing it even on a redraw at the same address. Return zero while undrawn.
-  Give equal resolved outfits the same `Content` across draws. Include race, partial skeletons and their
-  references, ordered slots, masks, hidden gear, resolved paths and file changes, including the race file.
-  While resolving, use a temporary value unique to that request. Binding and letting go of the skin
-  leave both numbers alone.
+- `Current(address)` returns `default` while undrawn. Start with `new OutfitVersion(draw, files)`.
+  Give each occupant and draw its own nonzero `Draw`, changing it even on a redraw at the same address.
+  Use the same `Files` for the same file versions across draws. Change it when a file is replaced under
+  the same path, including the race file. Pending requests have zero `Content` and stay separate by draw.
 - `Acquire(address, hits)` requests a measurement, with a surface if `hits` is true. Return
   `OutfitAnswer.Pending` while preparing. The next person can go first and this one can be asked again
   next frame. `OutfitAnswer.Failed(version, reason)` uses the ordinary retry delay.
@@ -195,8 +195,12 @@ It never copies models or asks for paths in this mode.
   an existing binding if one is alive, otherwise it binds in temporary buffers. After measuring, only the
   measures and pose map stay in the crowd. Later hits can bind again from the same copy.
 
-Publish the answer's `Version` with it. A mismatch on acquisition shows in `Failure`. The crowd checks
-both numbers again before giving out a result. Draws in known clothes get the measures immediately.
+Once ready, return the answer's `Version` from `Current`, even after letting the skin go. APE computes
+`Content` from the race, partial skeletons and their reference transforms, ordered slots, masks, hidden
+gear, resolved paths and `Files`. Actor scale comes from the live pose. Draws with the same content get
+known measures immediately. The crowd checks the version on acquisition and again before publication.
+A mismatch shows in `Failure` until the next pending or matching answer. If the live race or skeleton
+doesn't fit the prepared map, `Pose` returns null and sets `Failure` on that draw alone.
 On the same draw the old measures, pose map and requested surface stay until replaced, including during
 `ReadAgain`. The source owns file invalidation. Disposing the crowd drops queued and completed jobs.
 A running job finishes unseen and lets go of its buffers.

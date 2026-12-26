@@ -139,17 +139,21 @@ public sealed unsafe class CharacterCapture {
     /// when a redraw has replaced the character or one of its skeletons. Call once a frame, after animation.
     /// </summary>
     public bool Pose(nint character, Outfit outfit, LivePose into, int[]? only = null) {
-        var drawn = Animated(character);
-        if (!into.Matches(outfit, drawn == null ? 0 : Scan(drawn, character, false).Signature)) return false;
-        return Pose(drawn->Skeleton, outfit.Map!, into, only);
+        var drawn = ReadableDraw(character, out bool controls);
+        if (!into.Matches(outfit, drawn == null ? 0 : Scan(drawn, character, false).Signature, controls, Environment.TickCount64)) return false;
+        return Fits(drawn->Skeleton, outfit.Map!, into) && ReadPose(drawn->Skeleton, Partials(drawn->Skeleton), only, into);
     }
 
-    internal static bool Pose(nint character, ulong draw, OutfitMap map, LivePose into, int[] only) {
-        var drawn = Animated(character);
-        return into.Ready(drawn == null ? 0 : draw) && Pose(drawn->Skeleton, map, into, only);
+    internal static bool Pose(nint character, ulong draw, ushort race, OutfitMap map, LivePose into, int[] only, out bool misfit) {
+        misfit = false;
+        var drawn = ReadableDraw(character, out bool controls);
+        if (!into.Ready(drawn == null ? 0 : draw, controls, Environment.TickCount64)) return false;
+        ushort actual = drawn->GetModelType() == CharacterBase.ModelType.Human ? ((Human*)drawn)->RaceSexId : (ushort)0;
+        misfit = race != actual || !Fits(drawn->Skeleton, map, into);
+        return !misfit && ReadPose(drawn->Skeleton, Partials(drawn->Skeleton), only, into);
     }
 
-    static bool Pose(Skeleton* skeleton, OutfitMap map, LivePose into, int[]? only) {
+    static bool Fits(Skeleton* skeleton, OutfitMap map, LivePose into) {
         if (map.Indices != into.Map) return false;
         int count = Partials(skeleton);
         foreach (var (ordinal, expected) in map.Partials) {
@@ -159,12 +163,13 @@ public sealed unsafe class CharacterCapture {
             for (int b = 0; b < havok->Bones.Length; b++)
                 if (!LivePose.SameBone(expected, b, Name(havok, b), havok->ParentIndices[b], Transform(havok->ReferencePose[b]))) return false;
         }
-        return ReadPose(skeleton, count, only, into);
+        return true;
     }
 
     bool Pose(nint character, Bone[] body, int[]? only, LivePose into) {
-        var human = Drawn(character);
-        if (!into.Ready((ulong)human)) return false;
+        var human = ReadableDraw(character, out bool controls);
+        if (human != null && human->GetModelType() != CharacterBase.ModelType.Human) human = null;
+        if (!into.Ready((ulong)human, controls, Environment.TickCount64)) return false;
         var skeleton = human->Skeleton;
         int count = Partials(skeleton);
         bool same = into.Body == body && into.Partials.Count == count;
@@ -217,16 +222,19 @@ public sealed unsafe class CharacterCapture {
     // The game makes the object first, then loads into it, and gives the body its first animation
     // in the frame it shows it or the next.
     static Human* Drawn(nint character) {
-        var drawn = Animated(character);
-        return drawn != null && drawn->GetModelType() == CharacterBase.ModelType.Human ? (Human*)drawn : null;
+        var drawn = ReadableDraw(character, out bool controls);
+        return controls && drawn->GetModelType() == CharacterBase.ModelType.Human ? (Human*)drawn : null;
     }
 
-    static CharacterBase* Animated(nint character) {
+    static CharacterBase* ReadableDraw(nint character, out bool controls) {
+        controls = false;
         var drawn = DrawnBase(character);
         if (drawn == null) return null;
         var body = &drawn->Skeleton->PartialSkeletons[0];
+        if (Readable(body->GetHavokPose(0)) == null) return null;
         var animated = body->GetHavokAnimatedSkeleton(0);
-        return animated != null && animated->AnimationControls.Length > 0 && Readable(body->GetHavokPose(0)) != null ? drawn : null;
+        controls = animated != null && animated->AnimationControls.Length > 0;
+        return drawn;
     }
 
     static int Partials(Skeleton* skeleton) =>

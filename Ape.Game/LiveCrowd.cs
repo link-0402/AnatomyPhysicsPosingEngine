@@ -63,11 +63,13 @@ public sealed class LiveCrowd : IDisposable {
     public LivePerson? Pose(nint character, int[]? only = null) {
         if (crowd.Find(character) is not { Measures: { } measures } person) return null;
         long start = Stopwatch.GetTimestamp();
+        bool misfit = false;
         bool good = source == null ? capture.Pose(character, measures, person.Pose, only) :
             person.Map is { } map && person.Version.Draw == source.Current(character).Draw &&
-            CharacterCapture.Pose(character, person.Version.Draw, map, person.Pose, only ?? measures.Needed);
+            CharacterCapture.Pose(character, person.Version.Draw, measures.Race, map, person.Pose, only ?? measures.Needed, out misfit);
         Times = Times with { Pose = Times.Pose + Stopwatch.GetElapsedTime(start).TotalMilliseconds };
-        if (!good && person.Pose.Misfit(measures.Bones)) crowd.Misfit(person);
+        if (good) person.WrongMap = false;
+        else if (misfit || person.Pose.Misfit(measures.Bones)) crowd.Misfit(person);
         return good ? person : null;
     }
 

@@ -30,8 +30,11 @@ public abstract class CrowdPerson {
     /// the same one.
     /// </summary>
     public BodyMeasures? Measures { get; internal set; }
-    /// <summary>Why the last read of what is worn now threw, null when it didn't. What it could only partly do is in Measures.Problems.</summary>
-    public string? Failure { get; internal set; }
+    /// <summary>Why the last read failed or its map doesn't fit this draw. Partial results are in Measures.Problems.</summary>
+    public string? Failure {
+        get => WrongMap ? "The outfit's bone map doesn't fit this draw." : field;
+        internal set => field = value;
+    }
     /// <summary>
     /// The surface for PosedHits, of the same body as Measures: its bones are theirs. Only while somebody asks for it
     /// (LiveCrowd.WantHits). Null: not there yet, or there is none, as on Lalafell and children. Any thread can read it.
@@ -55,6 +58,7 @@ public abstract class CrowdPerson {
     internal OutfitVersion Version;
     /// <summary>The map of Measures, even while a replacement is being read.</summary>
     internal OutfitMap? Map;
+    internal bool WrongMap;
     internal long Since;
     internal Reading? Reading;
 
@@ -62,7 +66,7 @@ public abstract class CrowdPerson {
 }
 
 /// <summary>The capture and race file, or the resolved content published by the outfit owner.</summary>
-readonly record struct Worn(ulong Signature, string? RaceFile);
+readonly record struct Worn(ulong Signature, string? RaceFile, ulong PendingDraw = 0);
 
 /// <summary>A surface and the measures it was made for. Without Surface: there is none for them.</summary>
 sealed record Hittable(BodyMeasures Of, HitSurface? Surface);
@@ -203,6 +207,11 @@ sealed class Crowd<TPerson>(ICrowdGame game, Func<CharacterInput, BodyMeasures> 
 
     /// <summary>The bones that were read aren't the ones it has, under the same file names: a skeleton mod was updated.</summary>
     public void Misfit(TPerson person) {
+        // A bad fit belongs to this draw. Other people can still use the same reading.
+        if (source != null) {
+            person.WrongMap = true;
+            return;
+        }
         // After a redraw a skeleton can still be missing: only what was looked at since counts. Given up, it isn't Stale either, as
         // no reading would come to end that.
         if (!person.Redrawn && person.Reading is { } reading && reading.Measures == person.Measures && reading.Retry is { Waits: false, Over: false }) {
@@ -264,15 +273,19 @@ sealed class Crowd<TPerson>(ICrowdGame game, Func<CharacterInput, BodyMeasures> 
     }
 
     void Observe(TPerson person, OutfitVersion version, long now) {
-        Worn? worn = version.Draw == 0 ? null : new Worn(version.Content, null);
+        Worn? worn = version.Draw == 0 ? null : version.Content == 0
+            ? new Worn(version.Files, null, version.Draw) : new Worn(version.Content, null);
         if (person.Version == version && person.Worn == worn) {
             if (person.Reading != null) person.Reading.UsedAt = now;
             return;
         }
         // A new draw can use known clothes immediately. Only the same draw can keep its old measures meanwhile.
         if (person.Version.Draw != version.Draw)
-            (person.Measures, person.Map, person.Hittable) = (null, null, null);
-        (person.Version, person.Worn, person.Since) = (version, worn, now);
+            (person.Measures, person.Map, person.Hittable, person.WrongMap) = (null, null, null, false);
+        // Resolving an already settled request doesn't start the wait again.
+        if (person.Worn == null || person.Version.Content != 0 || person.Version.Draw != version.Draw || person.Version.Files != version.Files)
+            person.Since = now;
+        (person.Version, person.Worn) = (version, worn);
         Give(person, worn is { } key ? known.GetValueOrDefault(key) : null, now);
     }
 
@@ -281,12 +294,12 @@ sealed class Crowd<TPerson>(ICrowdGame game, Func<CharacterInput, BodyMeasures> 
         var worn = person.Worn!.Value;
         bool skin = alone || WantsSurface(worn, now);
         var answer = source!.Acquire(character, skin);
+        person.Failure = person.Reading?.Failure;
         if (answer.State == OutfitState.Pending) return false;
         if (answer.Version != person.Version) {
             person.Failure = "The outfit answer doesn't match the current version.";
             return false;
         }
-        person.Failure = person.Reading?.Failure;
         reading = worn;
         answered = true;
         if (alone) person.Reading!.HitsRetry.Started();
@@ -422,7 +435,7 @@ sealed class Crowd<TPerson>(ICrowdGame game, Func<CharacterInput, BodyMeasures> 
         if (kept == null) return;
         kept.UsedAt = now;
         if (kept.Measures != null) {
-            (person.Measures, person.Map) = (kept.Measures, kept.Map);
+            (person.Measures, person.Map, person.WrongMap) = (kept.Measures, kept.Map, false);
             if (kept.Map != null) person.PreparePose(kept.Measures, kept.Map);
         }
         HandHits(person, now);

@@ -1,10 +1,19 @@
 namespace Ape;
 
 /// <summary>
-/// Draw identifies one occupant and draw, zero while undrawn. Content identifies the resolved outfit across
-/// draws. Change it when files change, even under the same paths. Binding and eviction change neither number.
+/// Draw identifies one occupant and draw, zero while undrawn. Files changes on replacement under the same paths.
+/// Publish the answer's version once resolved. Binding and eviction leave it unchanged.
 /// </summary>
-public readonly record struct OutfitVersion(ulong Draw, ulong Content);
+public readonly record struct OutfitVersion(ulong Draw, ulong Files) {
+    public ulong Files { get; } = Files;
+    /// <summary>The resolved input and file changes, shared across draws. Zero while resolving.</summary>
+    public ulong Content { get; private init; }
+
+    internal OutfitVersion Resolve(ulong signature) {
+        ulong content = (signature ^ Files) * 1099511628211;
+        return this with { Content = content == 0 ? 1 : content };
+    }
+}
 
 public enum OutfitState : byte { Pending, Ready, Failed }
 
@@ -34,9 +43,9 @@ public readonly struct OutfitAnswer {
     public static OutfitAnswer Ready(OutfitVersion version, Outfit outfit) => new(version, outfit);
 
     OutfitAnswer(OutfitVersion version, string reason) => (Version, Failure) = (version, reason);
-    OutfitAnswer(OutfitVersion version, Outfit outfit) => (Version, this.outfit) = (version, outfit);
+    OutfitAnswer(OutfitVersion version, Outfit outfit) => (Version, this.outfit) = (version.Resolve(outfit.Signature), outfit);
     internal OutfitAnswer(OutfitVersion version, BodyReader reader, OutfitInput input) =>
-        (Version, this.reader, this.input) = (version, reader, input);
+        (Version, this.reader, this.input) = (version.Resolve(input.Signature()), reader, input);
 
     internal HitReading Read(Make what, Scratch buffers) {
         using var _ = buffers.Open();

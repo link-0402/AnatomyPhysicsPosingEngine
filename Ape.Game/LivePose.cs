@@ -11,6 +11,8 @@ public sealed class LivePose {
     readonly ReadOnlyMemory<Bone> prepared;
     readonly ulong signature;
     ulong lastDraw;
+    long waitingSince;
+    bool hadControls;
 
     /// <summary>For a CharacterBody or BodyMeasures.</summary>
     public LivePose() { }
@@ -34,14 +36,16 @@ public sealed class LivePose {
         return true;
     }
 
-    internal bool Matches(Outfit outfit, ulong current) =>
-        Ready(current == signature ? current : 0) && Body == null && prepared.Equals(outfit.Bones);
+    internal bool Matches(Outfit outfit, ulong current, bool controls, long now) =>
+        Ready(current == signature ? current : 0, controls, now) && Body == null && prepared.Equals(outfit.Bones);
 
     // The first frame with animation controls can still be the bind pose.
-    internal bool Ready(ulong draw) {
-        bool ready = draw != 0 && draw == lastDraw;
-        lastDraw = draw;
-        return ready;
+    internal bool Ready(ulong draw, bool controls, long now) {
+        bool same = draw == lastDraw && controls == hadControls;
+        if (!same) waitingSince = now;
+        (lastDraw, hadControls) = (draw, controls);
+        // A readable skeleton can stay still indefinitely.
+        return draw != 0 && same && (controls || now - waitingSince >= 1000);
     }
 
     // Check the local reference, including the anchors repeated by an extra partial.

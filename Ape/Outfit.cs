@@ -18,6 +18,51 @@ public sealed record OutfitInput(ushort Race, CapturedPartial[] Partials, ModelS
             new([.. p.Skeleton.Bones], [.. p.Skeleton.Parents], [.. p.Skeleton.Reference])))
     };
 
+    // Computed on the worker. A draw's live transform and animation never enter the reading.
+    internal ulong Signature() {
+        ulong hash = 14695981039346656037;
+        void Add(uint value) => hash = (hash ^ value) * 1099511628211;
+        void Number(float value) => Add((uint)value.GetHashCode());
+        void Text(string? text) {
+            Add((uint)(text?.Length ?? -1));
+            if (text != null) foreach (char c in text) Add(c);
+        }
+        Add(Race);
+        Text(RaceFile);
+        Add((uint)Slots.Length);
+        foreach (var (slot, model, madeFor) in Slots) {
+            Add((uint)slot);
+            Text(model.File);
+            Text(model.GamePath);
+            Add(model.Attributes);
+            Add(model.Shapes);
+            Add(model.Hidden ? 1u : 0);
+            Add(madeFor);
+        }
+        Add((uint)Partials.Length);
+        foreach (var (ordinal, skeleton) in Partials) {
+            Add((uint)ordinal);
+            Add((uint)skeleton.Bones.Length);
+            foreach (string bone in skeleton.Bones) Text(bone);
+            Add((uint)skeleton.Parents.Length);
+            foreach (int parent in skeleton.Parents) Add((uint)parent);
+            Add((uint)skeleton.Reference.Length);
+            foreach (var (at, turn, scale) in skeleton.Reference) {
+                Number(at.X);
+                Number(at.Y);
+                Number(at.Z);
+                Number(turn.X);
+                Number(turn.Y);
+                Number(turn.Z);
+                Number(turn.W);
+                Number(scale.X);
+                Number(scale.Y);
+                Number(scale.Z);
+            }
+        }
+        return hash;
+    }
+
     internal bool Same(OutfitInput other) => Race == other.Race && RaceFile == other.RaceFile &&
         Slots.AsSpan().SequenceEqual(other.Slots) && SameSkeleton(other.Partials);
 
@@ -51,6 +96,7 @@ public sealed class Outfit {
     BodyMeasures? measures;
 
     internal OutfitInput Input { get; }
+    internal ulong Signature { get; }
     internal OutfitMap? Map { get; }
     readonly DecodedModel?[] models;
     readonly RaceDeformer? races;
@@ -75,6 +121,7 @@ public sealed class Outfit {
         Func<BoundSlot[], Scratch?, BodyMeasures?, CharacterBody> project) {
         (Revision, Input, this.models, this.races, Bones, Rest) = (revision, input, models, races, bones, rest);
         Map = map;
+        if (revision != 0) Signature = input.Signature();
         slots = new(bind);
         this.project = project;
     }

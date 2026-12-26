@@ -210,6 +210,20 @@ static class ReaderTests
         var reordered = input with { Slots = [.. input.Slots.Reverse()] };
         var switched = input.Copy();
         switched.Slots[1] = new(7, shirt);
+        ulong Content(OutfitInput one) => reader.PrepareMeasures(new(2, 0), one).Version.Content;
+        var content = OutfitAnswer.Ready(new(1, 0), outfit).Version.Content;
+        Check("copies share content across draws, binding and eviction", content != 0 && content == Content(input.Copy()) &&
+            content != OutfitAnswer.Ready(new(1, 1), outfit).Version.Content);
+        var parent = input.Copy();
+        parent.Partials[0].Skeleton.Parents[2] = 0;
+        var reference = input.Copy();
+        reference.Partials[0].Skeleton.Reference[2] = Up(.4f);
+        Check("ordinals, parents and local references enter the content",
+            Content(changed) != content && Content(parent) != content && Content(reference) != content);
+        var hidden = input.Copy();
+        hidden.Slots[3] = new(9, hidden.Slots[3].Model with { Hidden = false });
+        Check("slots, masks, hidden gear and the race file enter the content", Content(reordered) != content &&
+            Content(switched) != content && Content(hidden) != content && Content(input with { RaceFile = "other" }) != content);
         Check("ordinals, order and masks enter the revision", reader.Open(changed) != outfit && reader.Open(reordered) != outfit &&
             reader.Open(switched) != outfit && reader.Open(input) == outfit);
         reader.Invalidate("0");
@@ -317,15 +331,25 @@ static class ReaderTests
             pose.Map is [_, _, _, (0, 3), _, _, (2, 1)]);
         var copy = Scan(true, character: 20).Snapshot()!;
         var other = new LivePose(outfit, copy);
+        bool Animated(ulong current) => pose.Matches(outfit, current, true, 0);
         Check("a prepared pose skips the first animated frame and starts over after a gap",
-            !pose.Matches(outfit, draw.Signature) && pose.Matches(outfit, draw.Signature) &&
-            !pose.Matches(outfit, 0) && !pose.Matches(outfit, draw.Signature) && pose.Matches(outfit, draw.Signature));
-        Check("each draw waits for its own animation", !other.Matches(outfit, copy.Signature));
-        Check("group pose copies share an outfit but their poses are separate", pose.Matches(outfit, draw.Signature) &&
-            !pose.Matches(outfit, copy.Signature) && other.Matches(outfit, copy.Signature) && other.Bones != pose.Bones);
+            !Animated(draw.Signature) && Animated(draw.Signature) && !Animated(0) && !Animated(draw.Signature) && Animated(draw.Signature));
+        Check("each draw waits for its own animation", !other.Matches(outfit, copy.Signature, true, 0));
+        var waiting = new LivePose(outfit, draw);
+        bool WithoutControls(long now) => waiting.Matches(outfit, draw.Signature, false, now);
+        Check("a readable pose without controls is accepted after a second",
+            !WithoutControls(10) && !WithoutControls(1009) && WithoutControls(1010));
+        Check("a missing pose or another draw starts the wait again",
+            !waiting.Ready(0, false, 2010) && !WithoutControls(2011) && !waiting.Ready(copy.Signature, false, 3011) &&
+            !waiting.Ready(copy.Signature, false, 4010) && waiting.Ready(copy.Signature, false, 4011));
+        Check("controls arriving during the wait still skip their first frame",
+            !WithoutControls(4100) && !waiting.Matches(outfit, draw.Signature, true, 4150) &&
+            waiting.Matches(outfit, draw.Signature, true, 4160));
+        Check("group pose copies share an outfit but their poses are separate", Animated(draw.Signature) &&
+            !Animated(copy.Signature) && other.Matches(outfit, copy.Signature, true, 0) && other.Bones != pose.Bones);
         Check("a redraw, a new handle, a mask or a replaced partial rejects the old pose",
-            !pose.Matches(outfit, Scan(drawn: 20).Signature) && !pose.Matches(outfit, Scan(handle: 20).Signature) &&
-            !pose.Matches(outfit, Scan(shapes: 0).Signature) && !pose.Matches(outfit, Scan(face: 20).Signature));
+            !Animated(Scan(drawn: 20).Signature) && !Animated(Scan(handle: 20).Signature) &&
+            !Animated(Scan(shapes: 0).Signature) && !Animated(Scan(face: 20).Signature));
         bool Refused(DrawSnapshot snapshot)
         {
             try { _ = new LivePose(outfit, snapshot); return false; }
@@ -336,8 +360,8 @@ static class ReaderTests
             Refused(draw with { Partials = [new(0, Body), new(1, Face)] }) &&
             Refused(draw with { Partials = [new(0, Body), new(2, changed)] }) && Refused(Scan(true, flags: 1).Snapshot()!));
         reader.Invalidate("0");
-        Check("a replacement binding needs its own map", !pose.Matches(outfit, draw.Signature) &&
-            pose.Matches(outfit, draw.Signature) && !pose.Matches(reader.Open(input), draw.Signature));
+        Check("a replacement binding needs its own map", !Animated(draw.Signature) &&
+            Animated(draw.Signature) && !pose.Matches(reader.Open(input), draw.Signature, true, 0));
         var extra = new SkeletonInput(["耳"], [-1], [Still]);
         Check("a changed name, parent or local reference fails even with the same bone count",
             LivePose.SameBone(extra, 0, "耳"u8, -1, Still) && !LivePose.SameBone(extra, 0, "目"u8, -1, Still) &&
@@ -346,7 +370,7 @@ static class ReaderTests
         long start = GC.GetAllocatedBytesForCurrentThread();
         bool good = true;
         for (int i = 0; i < 1000; i++)
-            good &= pose.Matches(outfit, Scan().Signature) && LivePose.SameBone(extra, 0, "耳"u8, -1, Still) &&
+            good &= Animated(Scan().Signature) && LivePose.SameBone(extra, 0, "耳"u8, -1, Still) &&
                 LivePose.SameBone(Face, 1, "j_f_eye_l"u8, 0, Up(.05f));
         Check("checking a prepared draw each frame allocates nothing", good && GC.GetAllocatedBytesForCurrentThread() == start);
     }

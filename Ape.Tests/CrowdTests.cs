@@ -511,6 +511,9 @@ static class CrowdTests
         Update(2);
         Check("late hits for another draw report the mismatch without losing measures",
             crowd.Find(2) is { Hits: null, Failure: not null } mismatch && mismatch.Measures == outfit.Measures && !crowd.Reading);
+        source.Answers[2] = OutfitAnswer.Pending;
+        Update(2);
+        Check("pending clears the mismatch from the last answer", crowd.Find(2) is { Failure: null, Hits: null });
         source.Answers[2] = empty.PrepareMeasures(new(2, 2), input);
         Update(2);
         Finish(2);
@@ -540,6 +543,28 @@ static class CrowdTests
         Finish(group);
         Check("ten draws share one reading including the last one's hits", source.Requests == asks + 1 &&
             group.All(i => crowd.Find(i)!.Measures == outfit.Measures) && crowd.Find(19)!.Hits != null);
+        crowd.Misfit(crowd.Find(10)!);
+        Check("a map mismatch is reported only on the affected draw", crowd.Find(10)!.Failure != null &&
+            crowd.Find(11)!.Failure == null);
+        var rig = input.Copy();
+        rig.Partials[0].Skeleton.Bones[0] = "other";
+        room.Guests[21] = new(21, 121, 99);
+        room.Guests[22] = new(22, 122, 99);
+        source.Set(21, reader.PrepareMeasures(new(21, 10), rig));
+        source.Set(22, reader.PrepareMeasures(new(22, 10), input with { Race = 101 }));
+        Update(21, 22);
+        Check("the same files on another skeleton or race cannot borrow a reading",
+            crowd.Find(21)!.Measures == null && crowd.Find(22)!.Measures == null);
+        now += 150;
+        Update(21, 22);
+        Finish(21, 22);
+        Finish(21, 22);
+        Check("each reading has the wearer's own bones and race", crowd.Find(21)!.Measures?.Bones[0].Name == "other" &&
+            crowd.Find(22)!.Measures?.Race == 101 && crowd.Find(10)!.Measures == outfit.Measures);
+        source.Set(10, OutfitAnswer.Ready(new(110, 10), outfit));
+        Update(10);
+        Check("a new draw clears a bad fit and still shares the reading",
+            crowd.Find(10) is { Failure: null } renewed && renewed.Measures == outfit.Measures);
         source.Versions[19] = new(19, 11);
         source.Answers[19] = OutfitAnswer.Pending;
         Update(group);
@@ -604,7 +629,7 @@ static class CrowdTests
         Update(5);
         bool running = started.Wait(5000);
         known = crowd.Known;
-        source.Versions[5] = new(6, 5);
+        source.Versions[5] = source.Versions[5] with { Draw = 6 };
         Update(5);
         resume.Set();
         Finish(5);
