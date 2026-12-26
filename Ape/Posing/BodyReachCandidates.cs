@@ -1,4 +1,5 @@
 using System.Numerics;
+using System.Runtime.CompilerServices;
 
 namespace Ape.Posing;
 
@@ -12,6 +13,41 @@ public readonly record struct ReachBounds(float GroundY, float Drop = .28f, floa
 
 /// <summary>One of standing, dropping, rising or sitting back on both knees. A zero sit is an upright kneel.</summary>
 public readonly record struct ReachPosture(float Drop = 0, float Rise = 0, float? Sit = null, float KneeAhead = 0, float Spread = 0);
+
+/// <summary>One body's glide. Start at default. Copy before a trial and keep only the copy shown.</summary>
+public struct ReachGlide
+{
+    // The caller can reuse its buffers even while we are still coming back from the last reach.
+    [InlineArray(3)]
+    internal struct GoalBuffer { private ReachGoal first; }
+    [InlineArray(BodyReach.BackMoves)]
+    internal struct JointBuffer { private BackJoint first; }
+
+    internal GoalBuffer Goals;
+    internal JointBuffer Joints;
+    internal int JointCount;
+    internal ReachState Previous;
+    internal double Amount;
+
+    /// <summary>Zero at the animation and one at full reach.</summary>
+    public readonly float Progress => (float)Amount;
+    /// <summary>True when this frame is returning from the previous request, including its last frame at zero.</summary>
+    public bool Releasing { get; internal set; }
+    /// <summary>The destination used for this frame, including on the way back.</summary>
+    public ReachPosture Posture { get; internal set; }
+    /// <summary>Number of misses written, in the order of the goals being shown.</summary>
+    public int GoalCount { get; internal set; }
+
+    internal readonly bool Matches(ReadOnlySpan<ReachGoal> goals, in ReachPosture posture, int jointCount)
+    {
+        if (Posture != posture || goals.Length != GoalCount || jointCount != JointCount)
+            return false;
+        for (int i = 0; i < goals.Length; i++)
+            if (Goals[i].Point != goals[i].Point)
+                return false;
+        return true;
+    }
+}
 
 // Keep the points that prompted the choice. Updating them on each frame would hide slow travel.
 internal readonly record struct ReachSpots(Vector3? Head, Vector3? Left, Vector3? Right, Vector3? Hips)
@@ -46,13 +82,42 @@ public static partial class BodyReach
         SolveCore(frame, goals, bounds, moves, misses, previous, joints, posture, transfer, hinge);
 
     /// <summary>
-    /// Glide from the standing animation at zero to the chosen posture at one. Reverse progress to release,
-    /// even partway through. Give the original pose each frame. Misses and Next describe the pose shown.
+    /// Advance by step (zero to one) from the current animation. Empty goals release the reach. On a change
+    /// of posture or reaching points, keep asking for the new reach while the last one returns to zero.
+    /// Give room for three misses. Only a successful step updates the glide and writes the buffers.
     /// </summary>
     public static ReachResult Glide(in ReachFrame frame, ReadOnlySpan<ReachGoal> goals, in ReachBounds bounds,
-        in ReachPosture destination, float progress, Span<ReachMove> moves, Span<ReachMiss> misses,
-        in ReachState previous = default, ReadOnlySpan<BackJoint> joints = default) =>
-        SolveCore(frame, goals, bounds, moves, misses, previous, joints, destination, 1, null, progress);
+        in ReachPosture destination, float step, Span<ReachMove> moves, Span<ReachMiss> misses,
+        ref ReachGlide shown, ReadOnlySpan<BackJoint> joints = default)
+    {
+        if (!(step is >= 0 and <= 1))
+            return default;
+
+        // The two paths meet in the animation. Even at full reach, switching the bend or the supports
+        // under a moving body can take the head across the target in one frame.
+        bool release = shown.Progress > 0 && (shown.Releasing || !shown.Matches(goals, destination, joints.Length));
+        // Accumulate in double so even many equal steps arrive within one float rounding error.
+        double amount = shown.Amount + (release ? -step : step);
+        if (release ? amount < 1e-7 : amount > 1 - 1e-7)
+            amount = release ? 0 : 1;
+        var result = SolveCore(frame, release ? shown.Goals[..shown.GoalCount] : goals, bounds, moves, misses,
+            shown.Previous, release ? shown.Joints[..shown.JointCount] : joints,
+            release ? shown.Posture : destination, 1, null, (float)amount);
+        if (!result.Found)
+            return default;
+        if (!release)
+        {
+            goals.CopyTo(shown.Goals);
+            joints.CopyTo(shown.Joints);
+            shown.GoalCount = goals.Length;
+            shown.JointCount = joints.Length;
+            shown.Posture = destination;
+        }
+        shown.Previous = result.Next;
+        shown.Amount = amount;
+        shown.Releasing = release;
+        return result;
+    }
 
     private static ReachResult SolveCore(in ReachFrame frame, ReadOnlySpan<ReachGoal> goals, in ReachBounds bounds,
         Span<ReachMove> moves, Span<ReachMiss> misses, in ReachState previous, ReadOnlySpan<BackJoint> joints,

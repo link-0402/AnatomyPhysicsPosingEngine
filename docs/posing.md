@@ -214,38 +214,63 @@ the first goal. Failure leaves both output spans alone.
 
 ### Gliding to a chosen stance
 
-Choose once from the standing animation. Save the destination and keep `choice.Next` for the next search.
-Leave the preview moves unapplied. Start a separate state for the knee directions in the pose on screen.
+Keep the choice and the glide separately for each body. Start both at `default`. The choice tells you
+where to go. The glide remembers what is on screen, including the last goals and any authored joints.
 
 ```csharp
-var choice = BodyReach.Solve(frame, goals, bounds, moves, misses);
-if (choice.Next.Posture is not { } destination)
+var previous = default(ReachState);
+var shown = default(ReachGlide);
+ReachPosture destination = default;
+```
+
+On each frame give the original animation and foot pins. Set `choose` for the first request and whenever
+you want a fresh choice. Give an empty `goals` span as soon as the goal disappears. Here a full glide
+takes 200 steps. Pass zero for the first frame if it should show just the animation.
+
+```csharp
+Span<ReachMove> moves = stackalloc ReachMove[BodyReach.MaxMoves];
+Span<ReachMiss> misses = stackalloc ReachMiss[3];
+if (choose && !goals.IsEmpty)
+{
+    var choice = BodyReach.Solve(frame, goals, bounds, moves, misses, previous);
+    if (choice.Next.Posture is not { } wanted)
+        return;
+    destination = wanted;
+    previous = choice.Next;
+}
+if (goals.IsEmpty && shown.Progress == 0)
     return;
-var shown = default(ReachState);
+var step = BodyReach.Glide(frame, goals, bounds, destination, firstFrame ? 0 : .005f, moves, misses, ref shown);
+if (!step.Found)
+    return;
+// Apply moves[..step.MoveCount] to this frame.
 ```
 
-On each frame give the original animation and foot pins. Take `t` from zero to one at your own pace.
-To release, reverse it from wherever it is, keeping the same destination. Pass the full goals and bounds
-throughout. If you give `joints` to `Solve`, give the same `joints` to `Glide`.
+Apply only the glide's moves. The search is a preview. The `step` argument is the **increment per frame**
+from zero to one. Keep it small and positive in both directions. Passing one takes the whole remaining
+distance in a single frame. If you prescribe `joints`, give them to both calls.
 
-```csharp
-var step = BodyReach.Glide(frame, goals, bounds, destination, t, moves, misses, shown);
-if (step.Found)
-    shown = step.Next;
-```
+- **A different stance, halfway or at full reach.** Pass the new destination and goals straight away.
+  Keep calling with the latest request. `Glide` returns along the old path all the way to zero before
+  starting the latest one. Changing the number or order of reaching points or the joint count does the
+  same. This gives up contact during the change. Switching to `SolvePosture` partway can snap the back.
+- **Lost goals.** Keep passing empty goals until `shown.Progress` reaches zero. The glide keeps the last
+  goals and joint settings by value. While `shown.Releasing` is true, including the frame at zero,
+  `shown.Posture` and `misses[..shown.GoalCount]` still describe that reach in its original goal order.
+- **Moving goals.** With the same posture and reaching points, the glide follows the live targets. Move
+  them and any authored turns continuously. For an abrupt replacement with the same posture and points,
+  pass empty goals for one step to start releasing, then pass the replacement.
 
-Apply only `moves[..step.MoveCount]` to this frame. At zero the animation holds, subject to the foot pins.
-`Glide` solves the destination on the current frame and brings in the pelvis, back, neck and head turns
-together, including any authored turns. It eases the squat or heel rise and places the legs at each step.
-For a kneel the knees take the weight halfway through, then the feet can turn back. The misses describe
-the pose shown. If the destination or an intermediate support is blocked, neither buffer is written.
+At zero the animation holds, subject to the foot pins. The pelvis, back, neck and head turns come in
+together. The legs ease into the squat or heel rise. On a kneel the knees take the weight halfway through,
+then the feet can turn back. Keep the current bounds valid for the returning pose too. A blocked support
+or invalid solve leaves the glide and both buffers untouched. For a trial, pass a copy of `shown` and
+keep it only if you apply the moves.
 
-To change stance **while already reaching**, `SolvePosture` keeps the back fully engaged even at zero
-`transfer`. On the feet ease `Drop - Rise` through zero. Come off tiptoe before kneeling. Put the starting
-squat depth in `Drop` and take `transfer` from zero to one. Omit `hinge` to follow the goal's bend times
-`transfer`, or supply the pelvis turn to show in radians. Between kneels leave `transfer` at one and ease
-`Sit`, `KneeAhead`, `Spread` and the hinge together. Both prescribed calls return zero cost and keep only
-the knee directions in `Next`.
+Use `SolvePosture` for a prescribed pose. Its `transfer` puts a kneel between the squat at `Drop` and
+the full sit. The back reaches at full strength even at zero transfer. Omit `hinge` to follow the goal's
+bend times `transfer`, or supply the pelvis turn to show in radians. Both prescribed calls return zero
+cost and keep only the knee directions in `Next`.
 
 ## Threads
 
@@ -728,7 +753,8 @@ In a separate upright kneel at rest and during the idle, low targets move sidewa
 the head must move at most ten times the target step per frame.
 For glides in 200 steps the bound is 20 mm above the idle. With a head goal, one hand and both hands,
 each test goes from the animation to a standing reach, squat, tiptoe or kneel and back, then reverses
-halfway. The kneels include upright and both extremes of `Sit`. For glides to and past upright, both
+halfway. The same bound covers replacing a kneel halfway with a squat, asking for the kneel again at
+full reach and dropping the goals. The kneels include upright and both extremes of `Sit`. For glides to and past upright, both
 `Glide` and `SolvePosture` also run with staggered foot pins from random frames of the idle. The tests
 check the foot or toe pins until the knees take the weight, then both knees against the floor. They also
 cover transfers from a squat and opposite knee directions at touchdown and at the end of the sit.

@@ -42,7 +42,11 @@ static class BodyReachMotion
                 destination: new(Sit: -12 * MathF.PI / 180, KneeAhead: .12f)));
             checks.Add(new($"{goal} glide to deep kneel", goal, height: .4f, depth: .35f,
                 destination: new(Sit: 68 * MathF.PI / 180, KneeAhead: .12f)));
+            checks.Add(new($"{goal} change kneel to squat halfway and back at full reach", goal, height: .4f, depth: .35f,
+                destination: new(Sit: 1.17f, KneeAhead: .12f), redirect: true));
         }
+        checks.Add(new("change squat to kneel with both hands high and close", Goal.Both, height: 1.35f, depth: .05f,
+            destination: new(Sit: 1.17f, KneeAhead: .12f), redirect: true));
         checks.Add(new("low head glide to upright kneel", Goal.Head, height: .2f, depth: .2f,
             destination: new(Sit: 0, KneeAhead: .12f)));
         var hands = new List<HandSweep>();
@@ -266,7 +270,7 @@ static class BodyReachMotion
     enum Goal { Legs, Kneel, Glide, Head, Marker, Facing, Hand, Both }
 
     sealed class Sweep(string name, Goal goal, float step = 0, float height = 0, float depth = .5f, float drop = 0,
-        float sit = .72f, ReachPosture? destination = null)
+        float sit = .72f, ReachPosture? destination = null, bool redirect = false)
     {
         readonly float allowance = goal == Goal.Legs ? 2 : goal == Goal.Glide || destination != null ? 20 : 10;
         float worst;
@@ -285,9 +289,10 @@ static class BodyReachMotion
             Span<ReachMiss> misses = stackalloc ReachMiss[2];
             Span<ReachGoal> goals = stackalloc ReachGoal[2];
             var state = default(ReachState);
+            var shown = default(ReachGlide);
             var middle = rig.Rest[rig.Body].Position;
             int previous = 0;
-            int ticks = destination != null ? 601 : goal == Goal.Glide ? Math.Max(401, poses.Length) : poses.Length;
+            int ticks = redirect ? 1001 : destination != null ? 601 : goal == Goal.Glide ? Math.Max(401, poses.Length) : poses.Length;
             for (int tick = 0; tick < ticks; tick++)
             {
                 // Play short recordings back and forth so the idle never skips at a loop boundary.
@@ -300,20 +305,40 @@ static class BodyReachMotion
                     frame = frame with { Left = new FootTarget(foot.Position - stagger * Vector3.UnitZ, foot.Rotation) };
                 }
                 float transfer = MathF.Max(0, 1 - Math.Abs(200 - tick) / 200f);
+                var active = destination;
                 int count;
                 if (destination is { } stance)
                 {
-                    // Finish and release, then reverse at halfway without restarting the glide.
-                    if (tick > 400)
-                        transfer = (100 - Math.Abs(500 - tick)) / 200f;
+                    bool release;
+                    if (redirect)
+                    {
+                        // Ask for the next posture as soon as the choice changes, including at full reach.
+                        var squat = new ReachPosture(Drop: .28f);
+                        if (tick is > 100 and <= 400)
+                            stance = squat;
+                        if (tick is > 200 and <= 600)
+                            active = squat;
+                        transfer = tick <= 200 ? (100 - Math.Abs(100 - tick)) / 200f :
+                            (200 - Math.Abs(200 - (tick - 200) % 400)) / 200f;
+                        release = tick > 800;
+                    }
+                    else
+                    {
+                        // Finish and release, then lose the goal halfway through the next glide.
+                        if (tick > 400)
+                            transfer = (100 - Math.Abs(500 - tick)) / 200f;
+                        release = tick is > 200 and <= 400 or > 500;
+                    }
                     var target = new Vector3(0, height, depth) * unit;
                     var side = .12f * unit * Vector3.UnitX;
                     goals[0] = goal == Goal.Head ? new(ReachPoint.HeadPoint, target) :
                         new(ReachPoint.LeftHand, target + side, Radius: .48f * unit);
                     goals[1] = new(ReachPoint.RightHand, target - side, Radius: .52f * unit);
-                    var result = BodyReach.Glide(frame, goals[..(goal == Goal.Both ? 2 : 1)], new(0, Rise: .055f),
-                        stance, transfer, moves, misses, state);
-                    state = result.Next;
+                    int wanted = release ? 0 : goal == Goal.Both ? 2 : 1;
+                    var result = BodyReach.Glide(frame, goals[..wanted], new(0, Rise: .055f), stance,
+                        tick == 0 ? 0 : .005f, moves, misses, ref shown);
+                    if (shown.Posture != active || MathF.Abs(shown.Progress - transfer) > 1e-5f)
+                        throw new InvalidDataException($"{skeleton.Name}, {name}, frame {tick}: wrong glide");
                     count = result.MoveCount;
                 }
                 else if (goal == Goal.Legs)
@@ -371,13 +396,13 @@ static class BodyReachMotion
                         throw new InvalidDataException($"{skeleton.Name}, {name}, frame {tick}: did not return to the idle");
                     if (goal == Goal.Glide || destination != null)
                     {
-                        bool kneel = goal == Goal.Glide || destination?.Sit != null;
+                        bool kneel = goal == Goal.Glide || active?.Sit != null;
                         bool toe = bone == rig.Left.Toe || bone == rig.Right.Toe;
                         bool ankle = bone == rig.Left.Ankle || bone == rig.Right.Ankle;
                         var pin = poses[i][bone].Position;
                         if (bone == rig.Left.Ankle || bone == rig.Left.Toe)
                             pin.Z -= stagger;
-                        if ((!kneel || transfer <= .5f) && (toe || ankle && destination is not { Rise: > 0 }) &&
+                        if ((!kneel || transfer <= .5f) && (toe || ankle && active is not { Rise: > 0 }) &&
                             Vector3.Distance(way[j], pin) > 1e-5f)
                             throw new InvalidDataException($"{skeleton.Name}, {name}, frame {tick}: foot slipped");
                         if (kneel && transfer >= .5f && (bone == rig.Left.Knee || bone == rig.Right.Knee) &&
