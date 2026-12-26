@@ -8,14 +8,14 @@ public readonly record struct ReachMove(int Bone, Vector3 Translation, Quaternio
 /// <summary>Where the knees bent off the legs' lines in model space, before the user's swing. Keep only the pose shown.</summary>
 public readonly record struct ReachState(Vector3 LeftPole, Vector3 RightPole);
 
-/// <summary>The body's achieved position, the way still to go and the larger ankle error, in world metres.</summary>
+/// <summary>The body's achieved position, the way still to go and the larger support error, in world metres.</summary>
 public readonly record struct ReachResult(int MoveCount, Vector3 Hips, Vector3 Remaining, float SupportError, ReachState Next)
 {
     /// <summary>False for an unusable pose, incompatible pins or too little output room. No moves were written.</summary>
     public bool Found => MoveCount != 0;
 }
 
-/// <summary>A live body reaching with its feet planted. Only the caller's moves are written.</summary>
+/// <summary>A live body reaching from its feet or its knees. Only the caller's moves are written.</summary>
 public static partial class BodyReach
 {
     /// <summary>The body and each leg's thigh, knee and ankle.</summary>
@@ -60,15 +60,23 @@ public static partial class BodyReach
 
         var l = left.Bend(frame, shift, previous.LeftPole, false);
         var r = right.Bend(frame, shift, previous.RightPole, true);
+        return Supported(frame, moves, shift, l, r, goal);
+    }
+
+    private static ReachResult Supported(in ReachFrame frame, Span<ReachMove> moves, Vector3 shift, in Turns l,
+        in Turns r, Vector3? goal = null)
+    {
         var error = MathF.Max(l.Error, r.Error);
-        var hips = frame.ToWorld(body + shift);
-        if (!float.IsFinite(error) || !float.IsFinite(hips.LengthSquared()))
+        var hips = frame.ToWorld(frame.Model[frame.Rig.Body].Position + shift);
+        var remaining = (goal ?? hips) - hips;
+        if (!float.IsFinite(error) || !float.IsFinite(hips.LengthSquared()) || !float.IsFinite(remaining.LengthSquared()) ||
+            !float.IsFinite(l.Foot.LengthSquared()) || !float.IsFinite(r.Foot.LengthSquared()))
             return default;
 
         moves[0] = new(frame.Rig.Body, shift, Quaternion.Identity);
         l.Write(frame.Rig.Left, moves[1..]);
         r.Write(frame.Rig.Right, moves[4..]);
-        return new(LegMoves, hips, goal - hips, error, new(l.Pole, r.Pole));
+        return new(LegMoves, hips, remaining, error, new(l.Pole, r.Pole));
     }
 
     private readonly record struct Turns(Quaternion Thigh, Quaternion Knee, Quaternion Foot, Vector3 Pole, float Error)
@@ -82,7 +90,7 @@ public static partial class BodyReach
     }
 
     // In the space of hip translations each leg allows a shell centred on the pin minus the hip.
-    private readonly struct Leg
+    private readonly partial struct Leg
     {
         private readonly Vector3 hip, upper, lower, original, pin, world, forward, pole;
         private readonly Quaternion turn;
@@ -144,15 +152,17 @@ public static partial class BodyReach
             return Centre + Unit(off, Vector3.UnitY) * Math.Clamp(off.Length(), Near, Far);
         }
 
-        public Turns Bend(in ReachFrame frame, Vector3 shift, Vector3 previous, bool right)
+        public Turns Bend(in ReachFrame frame, Vector3 shift, Vector3 previous, bool right, Vector3? toward = null)
         {
             var line = Centre - shift;
             float distance = line.Length();
             var axis = Unit(line, -Vector3.UnitY);
-            var way = KneeWay(frame, axis, previous, right, -shift.Y);
-            if (line == original && pole == default && swing == 0)
+            var way = toward is { } direction ? Unit(Across(direction, axis), previous) :
+                KneeWay(frame, axis, previous, right, -shift.Y);
+            if (toward == null && line == original && pole == default && swing == 0)
                 return new(Quaternion.Identity, Quaternion.Identity, turn, way, Vector3.Distance(world, frame.ToWorld(hip + shift + original)));
-            var outwards = swing == 0 ? way : Vector3.Transform(way, Quaternion.CreateFromAxisAngle(axis, right ? -swing : swing));
+            var outwards = toward != null || swing == 0 ? way :
+                Vector3.Transform(way, Quaternion.CreateFromAxisAngle(axis, right ? -swing : swing));
 
             // At full extension the knee lies on the line exactly. Reserving bend room here would move the foot.
             float along = distance >= Far - Roundoff ? thigh :

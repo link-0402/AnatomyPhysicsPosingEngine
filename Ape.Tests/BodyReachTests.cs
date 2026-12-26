@@ -107,6 +107,9 @@ static class BodyReachTests
         Squats(Check);
         Feet(Check, idle, rig, root);
         Extension(Check, shortRig, shortLegs);
+        Tiptoes(Check, idle, rig);
+        Transfer(Check);
+        Staggered(Check, idle.Rig, rig, model);
     }
 
     static bool Near(Vector3 a, Vector3 b) => Vector3.Distance(a, b) < 1e-5f;
@@ -171,6 +174,193 @@ static class BodyReachTests
                 MathF.Abs(hips.Z + back) < .00051f && MathF.Abs(hips.Y - height + drop) < 1e-5f &&
                 MathF.Abs(knee.Z - ahead) < .00051f && MathF.Abs(knee.Y - high) < .00051f &&
                 Planted(rig.Left, model, pose) && Planted(rig.Right, model, pose), $"hips {hips}, knee {knee}");
+            if (drop == 0)
+                Kneels(check, skeleton, frame, height);
+        }
+    }
+
+    static void Kneels(Action<string, bool, string> check, PoseRig skeleton, in ReachFrame frame, float height)
+    {
+        Span<ReachMove> moves = stackalloc ReachMove[BodyReach.LegMoves];
+        var rig = frame.Rig;
+        var cases = height switch {
+            .95f => new[] { (.200f, .526f), (-.090f, .480f), (-.265f, .279f), (-.185f, .335f) },
+            1.04f => new[] { (.210f, .571f), (-.113f, .520f), (-.307f, .296f), (-.228f, .365f) },
+            _ => new[] { (.189f, .472f), (-.062f, .432f), (-.214f, .258f), (-.130f, .297f) },
+        };
+        int i = 0;
+        foreach (var (degrees, spread) in new[] { (-12, 0f), (30, 0f), (68, 0f), (55, .27f) })
+        {
+            var (ahead, high) = cases[i++];
+            var result = BodyReach.Kneel(frame, new(0, degrees * MathF.PI / 180, .12f, spread), moves);
+            var pose = Apply(skeleton, frame.Model, moves[..result.MoveCount]);
+            var hips = pose[rig.Body].Position / frame.Unit;
+            bool held = result.Found && result.SupportError < 1e-5f && Near(result.Hips, hips * frame.Unit);
+            foreach (var leg in new[] { rig.Left, rig.Right })
+            {
+                var knee = pose[leg.Knee].Position / frame.Unit;
+                var ankle = pose[leg.Ankle].Position / frame.Unit;
+                held &= MathF.Abs(knee.Y - .055f) < 1e-5f && MathF.Abs(ankle.Y - .045f) < 1e-5f &&
+                    ankle.Z < knee.Z && pose[leg.Toe].Position.Z < pose[leg.Ankle].Position.Z &&
+                    (spread == 0 || MathF.Abs(MathF.Abs(knee.X) - spread) < 1e-5f);
+            }
+            check($"hips at {height} kneeling {degrees} degrees", held && MathF.Abs(hips.Z - ahead) < .00051f &&
+                MathF.Abs(hips.Y - high) < .00051f, $"hips {hips}, knee {pose[rig.Left.Knee].Position}");
+        }
+    }
+
+    static void Tiptoes(Action<string, bool, string> check, PosingTests.Figure idle, ReachRig rig)
+    {
+        var root = new MotionTransform(new(1, 2, 3), Quaternion.CreateFromAxisAngle(Vector3.UnitY, .7f), new(.8f, 1.2f, 1.5f));
+        var frame = new ReachFrame(rig, idle.Pose, root, .9f);
+        Span<ReachMove> moves = stackalloc ReachMove[BodyReach.TiptoeMoves];
+        float error = 0, highest = 0;
+        bool held = true;
+        for (int i = -20; i <= 20; i++)
+        {
+            float rise = .055f * (20 - Math.Abs(i)) / 20;
+            var result = BodyReach.Tiptoe(frame, rise, moves);
+            var pose = Apply(idle.Rig, idle.Pose, moves[..result.MoveCount]);
+            held &= result.MoveCount == BodyReach.TiptoeMoves && result.SupportError < 1e-5f;
+            highest = MathF.Max(highest, pose[rig.Body].Position.Y - idle.Pose[rig.Body].Position.Y);
+            foreach (var leg in new[] { rig.Left, rig.Right })
+            {
+                var toe = idle.Pose[leg.Toe];
+                error = MathF.Max(error, Vector3.Distance(frame.ToWorld(toe.Position), frame.ToWorld(pose[leg.Toe].Position)));
+                var ankle = idle.Pose[leg.Ankle].Position;
+                float high = MathF.Min(ankle.Y + rise * frame.Unit, toe.Position.Y + Vector3.Distance(ankle, toe.Position));
+                held &= MathF.Abs(pose[leg.Ankle].Position.Y - high) < 1e-5f && SameTurn(pose[leg.Toe].Rotation, toe.Rotation) &&
+                    (rise > 0 || Planted(leg, idle.Pose, pose));
+            }
+        }
+        check("both balls and toe turns stay planted up and back", held && highest > .03f && error < 1e-5f,
+            $"rise {highest}, drift {error * 1000:F3} mm");
+
+        var left = rig.Left;
+        var pin = idle.Pose[left.Ankle].Position + new Vector3(.01f, .03f, .025f);
+        var yaw = Quaternion.CreateFromAxisAngle(Vector3.UnitY, .35f);
+        var placed = frame with { Left = new FootTarget(frame.ToWorld(pin), root.Rotation * yaw * idle.Pose[left.Ankle].Rotation) };
+        var up = BodyReach.Tiptoe(placed, .3f, moves);
+        var moved = Apply(idle.Rig, idle.Pose, moves[..up.MoveCount]);
+        var offset = idle.Pose[left.Toe].Position - idle.Pose[left.Ankle].Position;
+        var ball = pin + Vector3.Transform(offset, yaw);
+        check("the arc ends above the pinned ball on a turned foot", up.Found && Near(moved[left.Toe].Position, ball) &&
+            Near(moved[left.Ankle].Position, ball + Vector3.UnitY * offset.Length()) &&
+            SameTurn(moved[left.Toe].Rotation, yaw * idle.Pose[left.Toe].Rotation), $"{moved[left.Ankle].Position}, ball {ball}");
+
+        var saved = moves.ToArray();
+        var missing = ReachRig.Prepare(ShortRig(missing: "j_asi_e_r"));
+        var shortFrame = new ReachFrame(missing, missing.Rest, MotionTransform.Identity);
+        check("tiptoe needs both toes, a finite rise and room for both toe turns",
+            !BodyReach.Tiptoe(shortFrame, .02f, moves).Found && !BodyReach.Tiptoe(frame, float.NaN, moves).Found &&
+            !BodyReach.Tiptoe(frame, .01f, moves[..^1]).Found && moves.SequenceEqual(saved) &&
+            BodyReach.Kneel(shortFrame, new(0, .8f, .12f), moves).Found, "");
+    }
+
+    static void Transfer(Action<string, bool, string> check)
+    {
+        var skeleton = ShortRig();
+        var rig = ReachRig.Prepare(skeleton);
+        var model = rig.Rest.ToArray();
+        // The left thigh is longer, the right shin is longer. The shoes lift the whole root by 6 cm.
+        foreach (var (leg, x, y) in new[] { (rig.Left, .1f, .49f), (rig.Right, -.1f, .51f) })
+        {
+            model[leg.Thigh] = model[leg.Thigh] with { Position = new(x, .92f, .005f) };
+            model[leg.Knee] = model[leg.Knee] with { Position = new(x, y, .015f) };
+            model[leg.Ankle] = model[leg.Ankle] with { Position = new(x, .075f, -.02f) };
+            model[leg.Toe] = model[leg.Toe] with { Position = new(x, .02f, .095f) };
+        }
+        const float ground = 2;
+        var root = new MotionTransform(new(1, ground + .06f, 4), Quaternion.CreateFromAxisAngle(Vector3.UnitY, -.8f), new(.9f, 1.25f, .8f));
+        var frame = new ReachFrame(rig, model, root);
+        Span<ReachMove> moves = stackalloc ReachMove[BodyReach.TiptoeMoves];
+        var start = BodyReach.Squat(frame, .55f, true, moves);
+        var squat = moves[..start.MoveCount].ToArray();
+        var target = new KneelTarget(ground, 0, Drop: .55f, HipY: start.Hips.Y);
+        bool pins = start.Found, knees = true, clear = true, continuous = true;
+        float worst = 0, lowest = float.PositiveInfinity;
+        var last = Apply(skeleton, model, squat);
+        var legs = new[] { rig.Left, rig.Right };
+        for (int i = 0; i <= 200; i++)
+        {
+            var result = BodyReach.Kneel(frame, target with { Transfer = i / 200f }, moves);
+            var pose = Apply(skeleton, model, moves[..result.MoveCount]);
+            continuous &= result.Found && result.SupportError < 1e-5f && (i != 0 || moves[..result.MoveCount].SequenceEqual(squat));
+            foreach (var leg in legs)
+            {
+                if (i <= 100)
+                    pins &= Planted(leg, model, pose);
+                float high = frame.ToWorld(pose[leg.Knee].Position).Y;
+                float floor = ground + .055f * root.Scale.Y;
+                lowest = MathF.Min(lowest, high - floor);
+                knees &= i < 100 ? high >= floor - 1e-5f : MathF.Abs(high - floor) < 1e-5f;
+                clear &= frame.ToWorld(pose[leg.Toe].Position).Y >= ground - 1e-5f &&
+                    frame.ToWorld(pose[leg.Ankle].Position).Y >= ground + .045f * root.Scale.Y - 1e-5f;
+            }
+            for (int j = 0; j < pose.Length; j++)
+                worst = MathF.Max(worst, Vector3.Distance(pose[j].Position, last[j].Position));
+            last = pose;
+        }
+        check("unequal legs transfer from flat feet to both knees before the feet leave", pins && knees,
+            $"feet {pins}, knees {knees}, lowest {lowest}");
+        check("the handover is continuous and matches the squat at both ends", continuous && worst < .015f &&
+            Near(frame.ToWorld(last[rig.Body].Position), start.Hips), $"largest step {worst * 1000:F2} mm, end {frame.ToWorld(last[rig.Body].Position)}, start {start.Hips}");
+        check("heels count once and the toes clear the floor as the feet turn back", clear &&
+            MathF.Abs(frame.ToWorld(last[rig.Right.Ankle].Position).Y - ground - .045f * root.Scale.Y) < 1e-5f, "");
+
+        var risen = BodyReach.Kneel(frame, target with { HipY = start.Hips.Y + .5f }, moves);
+        var upright = Apply(skeleton, model, moves[..risen.MoveCount]);
+        var right = rig.Right;
+        check("rising stops at the shorter thigh and leaves the rest", risen.Found && risen.Hips.Y > start.Hips.Y &&
+            MathF.Abs(risen.Hips.Y + risen.Remaining.Y - start.Hips.Y - .5f) < 1e-5f && risen.Remaining.Y > 0 &&
+            MathF.Abs(upright[right.Knee].Position.Z - upright[right.Thigh].Position.Z) < .0003f, $"{risen.Hips}");
+        var saved = moves.ToArray();
+        check("kneeling rejects an impossible spread, bad ground and a short buffer without writing",
+            !BodyReach.Kneel(frame, target with { Spread = 1 }, moves).Found &&
+            !BodyReach.Kneel(frame, target with { GroundY = float.NaN }, moves).Found &&
+            !BodyReach.Kneel(frame, target, moves[..(BodyReach.LegMoves - 1)]).Found && moves.SequenceEqual(saved), "");
+        long before = GC.GetAllocatedBytesForCurrentThread();
+        bool ok = true;
+        for (int i = 0; i < 100; i++)
+            ok &= BodyReach.Kneel(frame, target with { Transfer = i / 100f }, moves).Found &&
+                BodyReach.Tiptoe(frame, .04f, moves).Found;
+        long bytes = GC.GetAllocatedBytesForCurrentThread() - before;
+        check("changing supports allocates nothing", ok && bytes == 0, $"{bytes} B");
+    }
+
+    static void Staggered(Action<string, bool, string> check, PoseRig skeleton, ReachRig rig, MotionTransform[] model)
+    {
+        var frame = new ReachFrame(rig, model, MotionTransform.Identity);
+        Span<ReachMove> moves = stackalloc ReachMove[BodyReach.LegMoves];
+        foreach (float drop in new[] { 0f, .55f })
+        {
+            bool held = true;
+            float worst = 0, low = float.PositiveInfinity, apart = float.PositiveInfinity;
+            var legs = new[] { rig.Left, rig.Right };
+            MotionTransform[]? last = null;
+            for (int i = 0; i <= 200; i++)
+            {
+                var result = BodyReach.Kneel(frame, new(0, .8f, .12f, Drop: drop, Transfer: i / 200f), moves);
+                var pose = Apply(skeleton, model, moves[..result.MoveCount]);
+                held &= result.Found;
+                apart = MathF.Min(apart, pose[rig.Left.Knee].Position.X - pose[rig.Right.Knee].Position.X);
+                foreach (var leg in legs)
+                {
+                    if (i <= 100)
+                        held &= Planted(leg, model, pose);
+                    if (i >= 100)
+                        held &= MathF.Abs(pose[leg.Knee].Position.Y - .055f) < 1e-5f;
+                    low = MathF.Min(low, pose[leg.Knee].Position.Y);
+                    if (last != null)
+                    {
+                        worst = MathF.Max(worst, Vector3.Distance(last[leg.Knee].Position, pose[leg.Knee].Position));
+                        worst = MathF.Max(worst, Vector3.Distance(last[leg.Toe].Position, pose[leg.Toe].Position));
+                    }
+                }
+                last = pose;
+            }
+            check($"both staggered feet hand over to the knees from drop {drop}", held && low > .05499f &&
+                worst < .02f && apart > .08f, $"held {held}, lowest knee {low}, least apart {apart}, largest step {worst * 1000:F2} mm");
         }
     }
 

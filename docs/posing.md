@@ -11,7 +11,7 @@ of it, use `ArmSolver` ([arm.md](arm.md)), which may refuse.
 | --- | --- | --- |
 | `PoseRig`, `RigBone` | The skeleton: bone names, parents, rest pose. | both |
 | `ReachRig`, `ReachFrame`, `ReachPoint` | A live body's joints, pose and world transform for reaching. | new |
-| `BodyReach`, `FootTarget` | Position the hips or squat with both feet planted. | new |
+| `BodyReach`, `FootTarget`, `KneelTarget` | Position the hips, squat, rise on tiptoe or kneel on both knees. | new |
 | `MotionTransform`, `MotionMath` | A bone's transform; local and model space, interpolation, the wrist helper's roll. | both |
 | `PinChains` | Which bones bend for a dragged or held bone, and up to where. | both |
 | `PinSolver` | A hand or foot to an aim with its two-bone limb; any other bone with its strand; a tongue that slides out. | both |
@@ -86,10 +86,30 @@ var result = BodyReach.Squat(frame, drop, straight, moves, previous);
 - Apply `moves[..result.MoveCount]` in order. For each bone translate the whole branch by `Translation`,
   then rotate it by `Rotation` about the joint's new position. Both changes use model axes.
   `Hips` gives the achieved position, `Remaining` the requested position minus that, and `SupportError`
-  the larger ankle miss, all in world metres. Start `previous` at `default` and keep `result.Next` only
+  the larger support miss, all in world metres. Start `previous` at `default` and keep `result.Next` only
   for the pose shown, so a nearly straight knee can keep its direction.
 - If the feet cannot both be held, a leg has no length, the pose is invalid or the buffer is too short,
   `Found` is false and the buffer stays untouched.
+
+### Tiptoe and kneeling
+
+Give each solve the original pose and vary the amount on the way up or down. The caller sets the pace.
+
+- `BodyReach.Tiptoe(frame, rise, moves, previous)` needs `BodyReach.TiptoeMoves` slots and a toe on each foot.
+  Each ankle rises by `rise * unit` up to the top of its own arc about the ball. A counter-turn keeps the toe
+  facing the same way. An explicit foot pin sets the starting place and turn, including any heel lift.
+- `BodyReach.Kneel(frame, target, moves, previous)` needs `BodyReach.LegMoves` slots. In `KneelTarget` give the
+  actual floor's world `GroundY`, even when shoes have raised the root. Give distances at size one, including
+  knee and ankle heights above that floor (defaults 0.055 and 0.045). The shins lie back with room for the toes.
+- `Sit` is the thigh angle back from upright in radians. A negative angle puts the hips ahead of the knees.
+  `KneeAhead` sets the forward limit from the root. Leave it out to keep the depth of a straight squat at `Drop`.
+  `Spread` sets how far to each side the knees go. At zero they part a little as the body sits back.
+  The longer thigh can go farther out so both knees reach the floor.
+- For a handover set `Drop` to the squat depth and `HipY` to the squat result's world `Hips.Y`. This height
+  overrides `Sit`. Vary `Transfer` from 0 (straight squat) through 0.5 (both knees down, feet still pinned)
+  to 1 (kneeling, the default). The knees stay at support height while the feet turn back. Raise `HipY` to rise
+  on the knees. The shorter reach sets the highest position and `Remaining.Y` gives any shortfall.
+  Incompatible supports leave the moves untouched.
 
 ## Threads
 
@@ -378,7 +398,8 @@ Each guard's `PosedSurface` shares the surface it was given: a second limb costs
 body and on a real Miqo'te rig.
 
 `-- bodytests` checks live poses on the recorded rig and on uneven legs, including missing joints and scaled roots.
-It replays the moves through full extension and deep squats and checks the hips and knees against 12 side views.
+It replays the moves through full extension, deep squats, a toe rise and a transfer onto both knees, and checks
+the hips and knees against 24 side views.
 
 `-- steadytests` runs what a swing has to be worth and when the one kept is left: a body whose depth is told by how far the knee has swung.
 
