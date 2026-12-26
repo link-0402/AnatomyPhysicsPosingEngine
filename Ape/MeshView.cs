@@ -29,6 +29,7 @@ public sealed class DecodedMesh {
     internal ArraySegment<Vector3> Facing { get; set; } = ArraySegment<Vector3>.Empty;
     internal ArraySegment<byte> WeightData { get; set; } = ArraySegment<byte>.Empty;
     internal string? Problem { get; set; }
+    internal bool DeclaredEmpty { get; init; }
     internal int PartCorners { get; }
     internal long Bytes => 512 + 2L * Material.Length + 12L * (Positions.Length + Normals.Length)
         + (Normals.Equals(Facing.AsMemory()) ? 0 : 12L * Facing.Count) + Indices.Length + Weights.Length
@@ -90,9 +91,7 @@ public sealed class MeshView {
         Array.Fill(first, -1);
         var map = new int[count];
         int used = 0, end = 0;
-        bool shown = false;
         foreach (var (part, run) in mesh.Shown(mask, null)) {
-            shown = true;
             foreach (int vertex in run.AsSpan()) {
                 corners[end++] = vertex < count ? vertex : -1;
                 if (vertex >= count || map[vertex] != 0) continue;
@@ -101,10 +100,9 @@ public sealed class MeshView {
                 used++;
             }
         }
-        if (!shown) {
-            Hidden = true;
-            return;
-        }
+        Hidden = mask != null && end == 0;
+        // A cut file can still give the caller positions even without its index buffer.
+        if (Hidden && (mesh.CornerCount != 0 || mesh.DeclaredEmpty)) return;
         bool all = mask == null || mesh.CornerCount == 0;
         var originals = new int[all ? count : used];
         int next = 0;

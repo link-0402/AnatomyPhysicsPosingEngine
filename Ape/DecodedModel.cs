@@ -15,7 +15,6 @@ public sealed class DecodedModel : IKept {
     internal string[] Bones { get; }
     readonly long bytes;
     long IKept.Bytes => bytes;
-    volatile WeakReference<DrawnModel>? last;
 
     DecodedModel(uint version, string[] attributes, string[] bones, DecodedMesh[] meshes) {
         (Version, Attributes, Bones, Meshes) = (version, attributes, bones, meshes);
@@ -24,13 +23,7 @@ public sealed class DecodedModel : IKept {
         static long Size(string name) => 32 + 2L * name.Length;
     }
 
-    // Reuse a recent projection if it is still around. A measuring's arrays belong to that measuring alone.
-    internal DrawnModel Draw(ModelMask mask, Scratch? scratch) {
-        if (last is { } known && known.TryGetTarget(out var drawn) && drawn.Mask == mask) return drawn;
-        var made = new DrawnModel(this, mask, scratch);
-        if (scratch == null) last = new(made);
-        return made;
-    }
+    internal DrawnModel Draw(ModelMask mask, Scratch? scratch) => new(this, mask, scratch);
 
     public static DecodedModel Read(ReadOnlySpan<byte> file) {
         try { return new Decoder(file).Read(); }
@@ -71,7 +64,6 @@ public sealed class DecodedModel : IKept {
             var result = new DecodedMesh[Math.Max(0, last - first)];
             long vertices = 0, ranges = 0, replacements = 0, indices = 0, corners = 0;
             long indexBytes = Math.Max(0, file.Length - (long)indexData);
-            if (U32(52) != 0) indexBytes = Math.Min(indexBytes, U32(52));
             long indexLimit = indexBytes + 65536;
             for (int m = first; m < last; m++) {
                 int mesh = meshes + m * Mesh;
@@ -99,7 +91,9 @@ public sealed class DecodedModel : IKept {
                     pieces[i] = new(a, b - a, U32(part + 8));
                     if ((corners += b - a) > indexLimit) throw new InvalidDataException("The submeshes overlap too much.");
                 }
-                var decoded = new DecodedMesh(raw, partsWanted == 0 ? null : pieces, table < palettes.Length ? palettes[table] : [], changes);
+                var decoded = new DecodedMesh(raw, partsWanted == 0 ? null : pieces, table < palettes.Length ? palettes[table] : [], changes) {
+                    DeclaredEmpty = number == 0 || count == 0,
+                };
                 result[m - first] = decoded;
                 try {
                     if (material < materialCount) decoded.Material = Name(strings, header, U32(materials + material * 4));
@@ -119,7 +113,6 @@ public sealed class DecodedModel : IKept {
             int packed = checked(tables + count * (old ? 132 : 4));
             Require(packed <= file.Length, "bone tables");
             after = checked(packed + (old ? 0 : words * 2));
-            int end = words == 0 ? file.Length : Math.Min(after, file.Length);
             int total = 0;
             for (int i = 0; i < count; i++) {
                 int entry = tables + i * (old ? 132 : 4);
@@ -128,8 +121,8 @@ public sealed class DecodedModel : IKept {
                 if (!old) {
                     // V6 offsets count four-byte steps from the pair itself. Some writers only get the order right.
                     at = checked(entry + U16(entry) * 4);
-                    if (at < tables + count * 4 || at + 2L * length > end) at = packed;
-                    if (at + 2L * length > end) {
+                    if (at < tables + count * 4 || at + 2L * length > file.Length) at = packed;
+                    if (at + 2L * length > file.Length) {
                         palettes[i] = [];
                         continue;
                     }
@@ -139,7 +132,8 @@ public sealed class DecodedModel : IKept {
                 var palette = palettes[i] = new ushort[length];
                 for (int b = 0; b < length; b++) palette[b] = U16(at + b * 2);
             }
-            if (!old && words == 0) after = packed;
+            // The shape list cannot start inside the last readable palette.
+            if (!old) after = Math.Max(after, packed);
             return palettes;
         }
 
@@ -174,9 +168,9 @@ public sealed class DecodedModel : IKept {
             int channel = file[declaration], offset = file[declaration + 1];
             if (channel > 2) throw new InvalidDataException("A vertex element names a stream the mesh lacks.");
             int step = file[mesh + 32 + channel];
-            if (offset + width > step) throw new InvalidDataException("A vertex element is larger than its vertex.");
             long at = data + (long)U32(mesh + 20 + 4 * channel) + offset;
-            int count = at + width > file.Length ? 0 : (int)((file.Length - at - width) / step + 1);
+            // A short stride overlaps the next vertex. With a zero stride all vertices use the same bytes.
+            int count = at + width > file.Length ? 0 : step == 0 ? ushort.MaxValue : (int)((file.Length - at - width) / step + 1);
             return new(count == 0 ? 0 : (int)at, step, file[declaration + 2], count);
         }
 
@@ -244,7 +238,7 @@ public sealed class DecodedModel : IKept {
         }
 
         // Even the short layouts store individual bytes, up to eight weights or indices.
-        static int WeightWidth(byte type) => type is 7 or 10 or 16 or 17 ? 8 : 4;
+        static int WeightWidth(byte type) => type is 7 or 10 or 17 ? 8 : 4;
 
         ArraySegment<byte> Stored(Stream stream, int count, int slots) {
             var stored = new byte[count * slots];

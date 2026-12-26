@@ -11,7 +11,6 @@ sealed record DrawnMesh(string Material, ArraySegment<Vector3> Positions, ArrayS
 /// <summary>The V6 meshes used to read a body. They keep all vertices and only whole, drawn triangles.</summary>
 sealed class DrawnModel {
     readonly DecodedModel source;
-    public ModelMask Mask { get; }
     public string[] Bones => source.Bones;
     public DrawnMesh[] Meshes { get; }
     public string? Problem { get; }
@@ -22,9 +21,9 @@ sealed class DrawnModel {
     internal DrawnModel(DecodedModel model, ModelMask mask, Scratch? scratch) {
         if (model.Version == DecodedModel.V5) throw new NotSupportedException("The model has the format from before Dawntrail.");
         source = model;
-        Mask = mask;
         var drawn = new List<DrawnMesh>();
         foreach (var mesh in model.Meshes.Span) {
+            if (mesh.DeclaredEmpty) continue;
             var triangles = ArraySegment<int>.Empty;
             int count = 0;
             foreach (var (_, run) in mesh.Shown(mask, scratch)) {

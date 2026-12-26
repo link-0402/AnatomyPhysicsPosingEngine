@@ -52,6 +52,11 @@ static class ReaderTests
             body.Meshes is [{ CornerCount: 6 }, { CornerCount: 3 }, { CornerCount: 3 } last] &&
             body.Rest[last.FirstVertex] == model.Meshes.Span[0].Positions.Span[4] &&
             reader.Measure(input).Whole && reader.MeasureHits(input, true).Whole && calls == 1 && reader.FilesRead == 1);
+        var drawn = model.Draw(new(3, 0), null);
+        var measured = model.Draw(new(3, 0), new Scratch());
+        Check("a measuring has its own projection even while a full read is using the model",
+            drawn.Meshes[0].Triangles.Array != measured.Meshes[0].Triangles.Array &&
+            drawn.Meshes[0].Triangles.SequenceEqual(measured.Meshes[0].Triangles));
         Check("opaque keys are distinct and V5 can be opened beside a body", reader.OpenModel("1").Version == DecodedModel.V5 &&
             reader.OpenModel("0") == model && calls == 2 && new BodyReader(_ => old).OpenModel("0").Version == DecodedModel.V5);
 
@@ -112,10 +117,10 @@ static class ReaderTests
             int reads = 0;
             var changing = new BodyReader(_ =>
             {
-                if (Interlocked.Increment(ref reads) != 1) return old;
+                if (Interlocked.Increment(ref reads) != 1) return masked;
                 started.Set();
                 if (!resume.Wait(limit)) throw new TimeoutException();
-                return masked;
+                return old;
             });
             var first = Task.Run(() => changing.Read(one));
             if (!started.Wait(limit)) throw new TimeoutException();
@@ -124,10 +129,21 @@ static class ReaderTests
             DecodedModel replacement;
             try { replacement = changing.OpenModel("0"); }
             finally { resume.Set(); }
-            Check($"a late read after {(all ? "Forget" : "Invalidate")} cannot replace the new file",
-                !first.Result.Whole && first.Result.Problems.Single().Contains("changed") && replacement.Version == DecodedModel.V5 &&
+            Check($"a late read after {(all ? "Forget" : "Invalidate")} uses the replacement immediately",
+                first.Result is { Whole: true, Meshes: [{ CornerCount: 6 }, { CornerCount: 3 }] } && replacement.Version == DecodedModel.V6 &&
                 changing.OpenModel("0") == replacement && reads == 2);
         }
+
+        int attempts = 0;
+        BodyReader changingOften = null!;
+        changingOften = new BodyReader(key =>
+        {
+            if (++attempts <= 3) changingOften.Invalidate(key);
+            return attempts == 2 ? masked[..8] : masked;
+        });
+        var missed = changingOften.Read(one);
+        Check("a file that keeps changing has a retry limit and can be read later",
+            !missed.Whole && missed.Problems.Single().Contains("changed") && attempts == 3 && changingOften.Read(one).Whole && attempts == 4);
     }
 
     public static void Run(Action<string, bool, string> check)
@@ -206,20 +222,39 @@ static class ReaderTests
                 raw.FirstPart.Span.SequenceEqual([-1, -1, -1, -1, -1]));
         }
 
-        foreach (byte layout in new byte[] { 7, 10, 16, 17 })
+        foreach (byte layout in new byte[] { 7, 10, 17 })
         {
             var file = Model(labels, cloth with { WeightType = layout, Halves = true });
             var mesh = DecodedModel.Read(file).Meshes.Span[0];
-            Check($"reader: half positions and eight influences in layout {layout}", mesh.Positions.Span[4] == square[4] &&
+            Check($"reader: Half4 positions and eight influences in layout {layout}", file[68 + 2] == 14 && mesh.Positions.Span[4] == square[4] &&
                 mesh.Positions.Span[1].X == (float)(Half).01f && mesh.Slots == 8 &&
                 mesh.Weights.Span[8..16].SequenceEqual<byte>([65, 50, 40, 30, 25, 20, 15, 10]) &&
                 mesh.Indices.Span[8..16].SequenceEqual<byte>([0, 1, 2, 3, 4, 5, 6, 7]));
         }
+        var half = Model([], rigid with { Halves = true });
+        half[68 + 2] = 13;
+        Check("reader: a Half4 position marked as Half2 still gives all three coordinates",
+            DecodedModel.Read(half).Meshes.Span[0].Positions.Span[4] == square[4]);
+        var type16 = Model(labels, cloth with { WeightType = 16, Weights = blends });
+        var four = DecodedModel.Read(type16).Meshes.Span[0];
+        Check("reader: UShort2 takes four bytes for weights and four for indices", type16[68 + 16 + 1] == 16 &&
+            four.Slots == 4 && four.Positions.Span.SequenceEqual(square) && four.Weights.Span[4..8].SequenceEqual<byte>([128, 127, 0, 0]) &&
+            four.Indices.Span[4..8].SequenceEqual<byte>([0, 1, 0, 0]));
 
         int strings = 68 + 2 * 136 + 8;
-        int meshes = strings + BitConverter.ToInt32(current, strings - 4) + 56 + 3 * 60;
+        int header = strings + BitConverter.ToInt32(current, strings - 4);
+        int meshes = header + 56 + 3 * 60;
         int parts = meshes + 2 * 36 + labels.Length * 4;
         int tables = parts + 3 * 16 + (2 + 8) * 4;
+        byte[] undercount = [.. current];
+        BitConverter.TryWriteBytes(undercount.AsSpan(header + 44), (ushort)2);
+        var tail = DecodedModel.Read(undercount).Meshes.Span[1];
+        Check("reader: a small bone array count cannot cut off a palette", tail.Palette.Span.SequenceEqual<ushort>([1, 0, 2, 3, 4, 5, 6, 7]) &&
+            tail.View(new(3, 3)).Corners.Span[0] == 4);
+        byte[] shortSize = [.. current];
+        BitConverter.TryWriteBytes(shortSize.AsSpan(52), 6u);
+        Check("reader: indices past a small buffer size are still in the file",
+            DrawnModel.Read(shortSize, 3, 3).Meshes is [_, var rest] && rest.Triangles.SequenceEqual([4, 0, 1, 0, 2, 3]));
         byte[] packed = [.. current];
         BitConverter.TryWriteBytes(packed.AsSpan(tables + 4), ushort.MaxValue);
         var fallback = DecodedModel.Read(packed).Meshes.Span[1];
@@ -245,6 +280,20 @@ static class ReaderTests
         odd[meshes + 36 + 10] = 9;
         var lostParts = DecodedModel.Read(odd).Meshes.Span[1];
         Check("reader: a missing part list doesn't show the whole mesh", lostParts.View(new(3, 0)).Hidden && lostParts.View().Corners.Length == 6);
+        var zeroPart = DecodedModel.Read(Model(labels, rigid with { Parts = [new([], 1), new([0, 1, 2], 2)] })).Meshes.Span[0];
+        var hidden = zeroPart.View(new(1, 0));
+        Check("reader: enabling only an empty part hides the mesh", hidden.Hidden && hidden.OriginalVertices.IsEmpty &&
+            hidden.Corners.IsEmpty && !zeroPart.View(new(2, 0)).Hidden && zeroPart.View().OriginalVertices.Length == 5);
+
+        var noVertices = new Mesh("empty", [], [], [], [new([0, 1, 2])], Rigid: true);
+        var noIndices = new Mesh("unused", square, normals, [[], [], [], [], []], []);
+        foreach (var empty in new[] { noVertices, noIndices })
+        {
+            var file = Model([], rigid, empty);
+            var withEmpty = new BodyReader(_ => file).Read(new(801, [Body], [new("0", top)]));
+            Check($"reader: a mesh declared with no {(empty == noVertices ? "vertices" : "indices")} leaves the body whole",
+                withEmpty is { Whole: true, Problems.Length: 0, Meshes: [{ Material: "metal" }] });
+        }
 
         byte[] shortFile = current[..(BitConverter.ToInt32(current, 16) + 3 * 12 + 5)];
         var prefix = DecodedModel.Read(shortFile).Meshes.Span[0];
@@ -258,8 +307,12 @@ static class ReaderTests
         byte[] cramped = [.. current];
         cramped[meshes + 36 + 32] = 27; // The last index would fall into the following vertex.
         var sound = DecodedModel.Read(cramped);
-        Check("reader: a bad stride affects only its mesh", sound.Meshes.Span[0].Positions.Length == 5 &&
-            sound.Meshes.Span[1].Positions.IsEmpty && DrawnModel.Read(cramped, 3, 0).Meshes is [{ Material: "metal" }]);
+        Check("reader: an element can run into the following vertex", sound.Meshes.Span[1].Positions.Length == 5 &&
+            sound.Meshes.Span[1].Indices.Span[7] == 7 && DrawnModel.Read(cramped, 3, 0).Meshes.Length == 2);
+        cramped[meshes + 36 + 32] = 0;
+        var repeated = DecodedModel.Read(cramped).Meshes.Span[1];
+        Check("reader: a zero stride repeats the same bytes", repeated.Positions.Length == 5 &&
+            repeated.Positions.Span[4] == square[0] && repeated.Indices.Span[39] == 7);
         var faint = Model([], rigid with { Normals = [Vector3.UnitZ, new(0, .00001f, 0), Vector3.UnitX, default, default] });
         var faintMesh = DecodedModel.Read(faint);
         Check("reader: the body keeps its smaller threshold for normals", faintMesh.Meshes.Span[0].Normals.Span[1] == default &&

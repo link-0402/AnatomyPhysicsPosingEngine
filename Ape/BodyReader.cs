@@ -27,8 +27,8 @@ public sealed class BodyReader(Func<string, byte[]?> gameFile) {
     readonly record struct FileKey(string File, long Length, long Written, bool Race);
 
     // Removing the entry invalidates even a read still in progress. Only its own entry may publish a result.
-    sealed class Entry(Lazy<IKept> opening) {
-        public Lazy<IKept>? Opening = opening;
+    sealed class Entry {
+        public Lazy<IKept?>? Opening;
         public WeakReference<IKept>? Live;
         public IKept? Kept;
         public long Used;
@@ -46,15 +46,14 @@ public sealed class BodyReader(Func<string, byte[]?> gameFile) {
     /// <summary>What the files kept take, about.</summary>
     internal long Kept { get { lock (files) return files.Values.Sum(e => e.Kept?.Bytes ?? 0); } }
 
-    /// <summary>Opens a model before masks and shapes. Throws if the file is missing, unreadable or changed during the read.</summary>
+    /// <summary>Opens a model before masks and shapes. Throws if the file is missing, unreadable or keeps changing.</summary>
     public DecodedModel OpenModel(string file) => (DecodedModel)Load(file, false, null);
 
     public CharacterBody Read(CharacterInput input) => Read(input, null);
 
     /// <summary>
-    /// The body's measures without the body, for whoever keeps many people: all on the calling thread, one at a time, and
-    /// nearly without garbage. Of the files it reads only the race file is kept: it is small and most people need it, while
-    /// models are rarely shared, and somebody measured needn't be read again. The buffers stay for the next one until Release.
+    /// The body's measures without the body, on the calling thread, one person at a time. Decoded models have their own
+    /// arrays so concurrent callers can use them. Only the race file is kept. The buffers stay for the next one until Release.
     /// </summary>
     public BodyMeasures Measure(CharacterInput input) {
         lock (measuring) {
@@ -336,9 +335,17 @@ public sealed class BodyReader(Func<string, byte[]?> gameFile) {
     }
 
     IKept Load(string file, bool race, Scratch? scratch) {
+        // A redraw can overtake a read. Pick up its replacement now, before the body's next retry.
+        for (int attempt = 0; attempt < 3; attempt++)
+            if (TryLoad(file, race, scratch) is { } made) return made;
+        throw new IOException("The file changed while it was being read.");
+    }
+
+    // Null means only that this revision is gone. Other failures go back to the caller.
+    IKept? TryLoad(string file, bool race, Scratch? scratch) {
         var key = Key(file, race);
         Entry entry;
-        Lazy<IKept> opening;
+        Lazy<IKept?> opening;
         lock (files) {
             if (files.TryGetValue(key, out var known) && known.Live != null && known.Live.TryGetTarget(out var live))
                 return Use(known, live, scratch == null);
@@ -348,23 +355,21 @@ public sealed class BodyReader(Func<string, byte[]?> gameFile) {
                         if (value.Live != null && !value.Live.TryGetTarget(out _)) files.Remove(old);
                     sweepAt = Math.Max(64, files.Count * 2);
                 }
-                known = files[key] = new(new(() => Decode(file, key, scratch)));
+                known = files[key] = new();
+                known.Opening = new(() => Decode(file, key, scratch, known));
             }
             entry = known;
             opening = entry.Opening!;
         }
 
         // Neither reading the bytes nor waiting for another caller may block a different file.
-        IKept made;
-        try {
-            made = opening.Value;
-        } catch {
-            lock (files)
-                if (files.GetValueOrDefault(key) == entry) files.Remove(key);
-            throw;
-        }
+        var made = opening.Value;
         lock (files) {
-            if (files.GetValueOrDefault(key) != entry) throw Changed();
+            if (files.GetValueOrDefault(key) != entry) return null;
+            if (made == null) {
+                files.Remove(key);
+                return null;
+            }
             if (entry.Opening != null) {
                 entry.Opening = null;
                 entry.Live = new(made);
@@ -374,16 +379,23 @@ public sealed class BodyReader(Func<string, byte[]?> gameFile) {
         }
     }
 
-    static IOException Changed() => new("The file changed while it was being read.");
-
-    IKept Decode(string file, FileKey key, Scratch? scratch) {
+    IKept? Decode(string file, FileKey key, Scratch? scratch, Entry entry) {
         bool disk = Path.IsPathRooted(file);
-        int size = 0;
-        var bytes = !disk ? gameFile(file) : scratch != null ? Whole(file, scratch, out size) : File.ReadAllBytes(file);
-        if (bytes == null) throw new FileNotFoundException("the game has no such file.");
-        IKept made = key.Race ? new RaceDeformer(bytes) : DecodedModel.Read(bytes.AsSpan(0, disk && scratch != null ? size : bytes.Length));
-        if (disk && Key(file, key.Race) != key) throw Changed();
-        return made;
+        try {
+            int size = 0;
+            var bytes = !disk ? gameFile(file) : scratch != null ? Whole(file, scratch, out size) : File.ReadAllBytes(file);
+            if (bytes == null) throw new FileNotFoundException("the game has no such file.");
+            IKept made = key.Race ? new RaceDeformer(bytes) : DecodedModel.Read(bytes.AsSpan(0, disk && scratch != null ? size : bytes.Length));
+            return disk && Key(file, key.Race) != key ? null : made;
+        } catch {
+            // Even a decode error may belong to a file that has already been replaced.
+            lock (files) {
+                if (files.GetValueOrDefault(key) != entry) return null;
+                files.Remove(key);
+            }
+            if (disk && Key(file, key.Race) != key) return null;
+            throw;
+        }
     }
 
     // A measuring can use any live model, but doesn't keep it for the next person.

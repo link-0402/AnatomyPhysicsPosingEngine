@@ -122,8 +122,9 @@ direction in the file list. A key without slashes, such as `"0"`, is used as giv
 
 The reader checks a disk file's length and write time. Call `reader.Invalidate(file)` for a replacement with the same
 stamp or a change behind a game path. `reader.Forget()` drops all files. Both invalidate reads in progress and leave
-models already handed out alone. `OpenModel` throws on failure. A body can still be read without the file and reports
-the problem. The next request can try again.
+models already handed out alone. If a file changes during a read, the reader immediately tries the new revision,
+up to three attempts in all. `OpenModel` throws on failure. A body can still be read without the file and reports
+the problem. A mesh declared with no vertices or no indices leaves the body whole.
 
 For bytes already in hand use `DecodedModel.Read(bytes)` directly. `Meshes` includes hidden parts, rigid
 meshes and spare vertices. For vertex `v`, read `Slots` bytes of `Weights` and `Indices` starting at `v * Slots`.
@@ -140,6 +141,7 @@ foreach (var mesh in model.Meshes.Span) {
 ```
 
 `View()` keeps all vertices and the original corners. With a mask, a part needs every one of its attribute bits on.
+If the enabled parts show no corners, `Hidden` is true even when a part with zero length is enabled.
 Bit n names `model.Attributes.Span[n]`. The last enabled shape to replace a corner wins. `Corners` indexes the
 view's vertices in file order. `FirstPart` gives the first shown part using each vertex, or -1 without a part.
 Read its mask from `mesh.Parts.Span[part].Attributes`. A short file can leave vertices without triangles, an

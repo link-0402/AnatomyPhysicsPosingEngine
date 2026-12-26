@@ -15,6 +15,13 @@ static class MadeFiles
 
     public static byte[] Model(bool v5, string[] attributes, params Mesh[] meshes)
     {
+        static byte Width(byte type) => type switch
+        {
+            5 or 8 or 16 => 4,
+            7 or 10 or 17 => 8,
+            _ => throw new ArgumentOutOfRangeException(nameof(type)),
+        };
+
         var text = new MemoryStream();
         var offsets = new Dictionary<string, uint>();
         uint Name(string s)
@@ -41,7 +48,7 @@ static class MadeFiles
         for (int m = 0; m < meshes.Length; m++)
         {
             var mesh = meshes[m];
-            int slots = mesh.Rigid ? 0 : mesh.WeightType == 5 ? 4 : 8;
+            int slots = mesh.Rigid ? 0 : Width(mesh.WeightType);
             uint stream0 = (uint)vertices.Length;
             for (int i = 0; i < mesh.Positions.Length; i++)
             {
@@ -128,8 +135,8 @@ static class MadeFiles
         f0.Write((byte)1); f0.Write((byte)0); f0.Write((byte)0); f0.Write((byte)0);
         foreach (var mesh in meshes)
         {
-            byte type = mesh.WeightType, size = (byte)(type == 5 ? 4 : 8), at = (byte)(mesh.Halves ? 8 : 12);
-            var elements = new List<byte[]> { new byte[] { 0, 0, (byte)(mesh.Halves ? 13 : 2), 0 } };
+            byte type = mesh.WeightType, size = Width(type), at = (byte)(mesh.Halves ? 8 : 12);
+            var elements = new List<byte[]> { new byte[] { 0, 0, (byte)(mesh.Halves ? 14 : 2), 0 } };
             if (!mesh.Rigid) elements.AddRange([[0, at, type, 1], [0, (byte)(at + size), type, 2]]);
             elements.Add([1, 0, 14, 3]);
             foreach (var e in elements) { f0.Write(e); f0.Write(0); }
