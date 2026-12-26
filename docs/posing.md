@@ -210,6 +210,37 @@ For a separate shoulder check, `ArmPlacer.ShoulderOver(rest, local, limit, room)
 across twist and both swings. Pass the upper arm's rest and final turns relative to the collar, the measured `JointLimit`
 and the extra degrees allowed on each side.
 
+### Checking a placed arm against bodies
+
+Prepare each body once from the rig and, if available, its measured `BodyShape`. Keep that thickness through the reach.
+The links are tapered capsules. They estimate overlap with the body even when their thickness comes from measurements.
+
+```csharp
+var self = ObstacleBody.Prepare(rig, shape);
+var other = ObstacleBody.Prepare(otherRig);
+var buffer = new BodyLink[self.Capacity + other.Capacity];
+
+// Each frame, before moving this arm
+var count = self.Pose(1, model, Matrix4x4.Identity, buffer);
+count += other.Pose(2, otherModel, otherToSelf, buffer.AsSpan(count));
+var links = buffer.AsSpan(0, count);
+var depth = ArmPlacer.Penetration(links, 1, BodySide.Left, drawnHand, placed.Arm);
+```
+
+Supply drawn model matrices in each rig's order. Their positions already include the parent's scale on the child's offset.
+Here `otherToSelf` takes the other actor's model space into this arm's, including the two root transforms. Radii grow by
+the largest stretch. Missing bones leave gaps in the estimate. Use only the links written this frame.
+
+`drawnHand` is the hand's model turn before placement. Keep its arm in the list so each moving link has its original
+thickness and depth against each obstacle. The result is the greatest depth in metres beyond both that original depth
+and the allowed press. By default the upper arm gets 10 mm, the forearm 6 mm and the palm 7 mm. Set `allowance` to
+give them all the same room.
+
+Use `otherPending: true` while the opposite arm of the same actor awaits placement. Pose the links again with the first
+arm in place for the second. For intended contact pass `held: (link.Part, point, radius)`. Only the stretch of hand or
+forearm within that radius of the point may sink into that part. A link's `Part` identifies actor, area and side within
+this list. For a point kept outside a series of capsules, `ArmPlacer.Outside` pushes it out of each in the order given.
+
 ## Contact with bodies
 
 ```csharp

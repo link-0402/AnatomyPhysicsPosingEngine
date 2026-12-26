@@ -38,6 +38,10 @@ static class ElbowTests
         PalmAsAsked();
         PalmCorrected();
         ShoulderRange();
+        PosedLinks();
+        MeasuredLinks();
+        ArmDepth();
+        OutsideInOrder();
         PlacedBreathing();
         PlacedBadly();
         SwungHelper();
@@ -867,6 +871,136 @@ static class ElbowTests
                 MathF.Abs(Over(new(0, 0, -30 - room - 2), room) - 2) < .001f);
         }
         Check("a missing shoulder is never over its range", ArmPlacer.ShoulderOver(rest, default, limit, 0) == 0);
+    }
+
+    static void PosedLinks()
+    {
+        var body = PosingTests.Read.Value.Idle;
+        var rest = body.Rig.RestModel();
+        var model = Array.ConvertAll(rest, b => Matrix4x4.CreateFromQuaternion(b.Rotation) * Matrix4x4.CreateTranslation(b.Position));
+        var (hip, knee) = (body.At("j_asi_a_l"), body.At("j_asi_b_l"));
+        var length = Vector3.Distance(rest[hip].Position, rest[knee].Position);
+        // The leg is seated and the parent's scale has already lengthened the offset to the knee.
+        model[hip] = Matrix4x4.CreateScale(1.5f, 1, 1) * Matrix4x4.CreateTranslation(rest[hip].Position);
+        model[knee].Translation = rest[hip].Position + Vector3.UnitZ * (1.5f * length);
+        var other = Matrix4x4.CreateScale(2, .5f, 1) * Matrix4x4.CreateRotationY(.8f) * Matrix4x4.CreateTranslation(1, 0, -2);
+        var prepared = ObstacleBody.Prepare(body.Rig);
+        var links = new BodyLink[2 * prepared.Capacity];
+        int first = prepared.Pose(1, model, Matrix4x4.Identity, links);
+        int second = prepared.Pose(2, model, other, links.AsSpan(first));
+        Sweep Thigh(int actor) => links.Single(l => l.Part.Actor == actor && l.Area == BodyArea.Thigh && l.Side == BodySide.Left).Shape;
+        var (one, two) = (Thigh(1), Thigh(2));
+        Check("two bodies keep their own roots, seated thigh and drawn scale", first == prepared.Capacity && second == first &&
+            one.A == model[hip].Translation && one.B == model[knee].Translation &&
+            Vector3.Distance(two.A, Vector3.Transform(one.A, other)) < 1e-6f && Vector3.Distance(two.B, Vector3.Transform(one.B, other)) < 1e-6f &&
+            MathF.Abs(one.RadiusA - .2f * length * 1.5f) < 1e-5f && MathF.Abs(two.RadiusA - 2 * one.RadiusA) < 1e-5f &&
+            MathF.Abs(two.RadiusB - 2 * one.RadiusB) < 1e-5f);
+        Check("both sides have separate knees, shins and hands", new[] { BodyArea.Knee, BodyArea.Shin, BodyArea.Hand }
+            .All(area => links.Where(l => l.Part.Actor == 1 && l.Area == area).Select(l => l.Part).Distinct().Count() == 2));
+        var drawn = ArmTurns.Of(Arm(body, "_l"), rest);
+        Check("the arm as drawn needs no clearance", ArmPlacer.Penetration(links, 1, BodySide.Left, drawn.Hand, drawn) == 0);
+        var lacking = new PoseRig("missing", [.. body.Rig.Bones.Select(b => b.Name is "j_kubi" or "j_ude_b_r" ? b with { Name = "_" + b.Name } : b)]);
+        model[knee] = default;
+        int count = ObstacleBody.Prepare(lacking).Pose(3, model, Matrix4x4.Identity, links);
+        var left = links[..count];
+        Check("missing and undrawn bones take out only their own links", count < first && left.All(l => l.Part.Actor == 3 && l.Shape.IsValid) &&
+            !left.Any(l => l.Area is BodyArea.Head or BodyArea.Neck || l.Side == BodySide.Right && l.Area is BodyArea.UpperArm or BodyArea.Forearm ||
+                           l.Side == BodySide.Left && l.Area is BodyArea.Thigh or BodyArea.Knee) &&
+            left.Any(l => l.Area == BodyArea.Thigh) && left.Any(l => l.Area == BodyArea.Forearm));
+    }
+
+    static void MeasuredLinks()
+    {
+        var (input, files) = ShapeTests.Bare();
+        var bare = new BodyReader(files.GetValueOrDefault).Read(input);
+        var shape = bare.Shape();
+        // An extra root puts every shape bone at a different index in the pose.
+        var rig = new PoseRig("shifted", [new("extra", -1, MotionTransform.Identity), .. bare.Bones.Select(b =>
+            new RigBone(b.Name, (short)(b.Parent + 1), MotionTransform.Identity with
+            {
+                Position = b.Reference.Translation - (b.Parent < 0 ? default : bare.Bones[b.Parent].Reference.Translation)
+            }))]);
+        Matrix4x4[] model = [Matrix4x4.Identity, .. bare.Bones.Select(b => b.Reference)];
+        model[bare.BoneNamed("j_mune_l") + 1].Translation += new Vector3(.02f, .04f, -.01f);
+        var body = ObstacleBody.Prepare(rig, shape);
+        var links = new BodyLink[body.Capacity];
+        int count = body.Pose(5, model, Matrix4x4.Identity, links);
+        Sweep Find(BodyArea area, BodySide side) => links.Single(l => l.Area == area && l.Side == side).Shape;
+        var breast = Find(BodyArea.Breast, BodySide.Left);
+        var ball = shape.Breast(true)!.At(model.AsSpan(1));
+        Check("measured balls keep their weights in another bone order", count == body.Capacity && breast.A == breast.B &&
+            Vector3.Distance(breast.A, ball.At) < 1e-6f && MathF.Abs(breast.RadiusA - ball.Radius) < 1e-6f &&
+            Vector3.Distance(Find(BodyArea.Butt, BodySide.Right).A, shape.Butt(false)!.Middle.Rest) < 1e-5f);
+        var cuts = shape.Limbs.Single(l => l.Area == BodyArea.UpperArm && l.Side == BodySide.Left).Cuts;
+        var upper = Find(BodyArea.UpperArm, BodySide.Left);
+        static float Radius(BodyCut cut) => (cut.Width + cut.Depth) / 4;
+        Check("measured cuts set the taper, waist and neck", MathF.Abs(upper.RadiusA - Radius(cuts[0])) < 1e-6f &&
+            MathF.Abs(upper.RadiusB - Radius(cuts[^1])) < 1e-6f &&
+            MathF.Abs(Find(BodyArea.Belly, BodySide.Middle).RadiusB - Radius(shape.Waist!)) < 1e-6f &&
+            MathF.Abs(Find(BodyArea.Neck, BodySide.Middle).RadiusA - Radius(shape.Neck!)) < 1e-6f);
+
+        var turn = Quaternion.Identity;
+        ArmTurns crossing = new(turn, upper.A, turn, new(0, 1.2f, 0), turn, new(-.2f, 1, 0), turn);
+        float depth = ArmPlacer.Penetration(links, 5, BodySide.Left, turn, crossing);
+        long bytes = GC.GetAllocatedBytesForCurrentThread();
+        for (int i = 0; i < 100; i++)
+        {
+            body.Pose(5, model, Matrix4x4.Identity, links);
+            ArmPlacer.Penetration(links, 5, BodySide.Left, turn, crossing);
+        }
+        bytes = GC.GetAllocatedBytesForCurrentThread() - bytes;
+        Check("posing measured links and checking a crossing arm allocate nothing", depth > .01f && bytes == 0, $"{bytes} B, {depth * 1000:F1} mm in");
+    }
+
+    static void ArmDepth()
+    {
+        var turn = Quaternion.Identity;
+        ArmTurns placed = new(turn, new(-.2f, 0, 0), turn, default, turn, new(.3f, 0, 0), turn);
+        BodyLink Fore(float y) => new(1, BodyArea.Forearm, BodySide.Left, new(new(0, y, 0), new(.3f, y, 0), .03f, .03f));
+        BodyLink Ball(float x, float y) => new(2, BodyArea.Thigh, BodySide.Left, Sweep.Ball(new(x, y, 0), .03f));
+        float Depth(ReadOnlySpan<BodyLink> links, bool pending = false, (Part, Vector3, float)? held = null, float? allowance = null) =>
+            ArmPlacer.Penetration(links, 1, BodySide.Left, turn, placed, pending, held, allowance);
+        var fore = Fore(.2f);
+        var close = Ball(.15f, .05f);
+        Check("ordinary forearm press is free and the allowance can be set",
+            Depth([fore, Ball(.15f, .055f)]) == 0 && MathF.Abs(Depth([fore, close]) - .004f) < 1e-6f && Depth([fore, close], allowance: .011f) == 0);
+        Check("only depth beyond the game's own counts, separately against each link",
+            Depth([Fore(.08f), close]) == 0 && MathF.Abs(Depth([Fore(.04f), Ball(.15f, .015f)]) - .01f) < 1e-6f &&
+            MathF.Abs(Depth([Fore(.08f), close, Ball(.25f, .01f)]) - .044f) < 1e-6f);
+        BodyLink other = new(1, BodyArea.Hand, BodySide.Right, close.Shape);
+        BodyLink theirs = new(2, BodyArea.Hand, BodySide.Left, close.Shape);
+        Check("only a pending arm of one's own is left out", Depth([fore]) == 0 && Depth([fore, other], true) == 0 &&
+            Depth([fore, other]) > 0 && Depth([fore, theirs], true) > 0);
+
+        var at = Ball(.3f, 0);
+        var held = (at.Part, placed.Wrist, .08f);
+        var along = at with { Shape = at.Shape with { A = new(.1f, 0, 0) } };
+        Check("the held spot leaves the rest of the same thigh and other bodies in play", Depth([fore, at]) > .05f &&
+            Depth([fore, at], held: held) == 0 && Depth([fore, along], held: held) > .05f &&
+            Depth([fore, new(3, at.Area, at.Side, at.Shape)], held: held) > .05f);
+        BodyLink palm = new(1, BodyArea.Hand, BodySide.Left, new(placed.Wrist, new(.4f, 0, 0), .02f, .02f));
+        var turned = placed with { Hand = Quaternion.CreateFromAxisAngle(Vector3.UnitZ, MathF.PI / 2) };
+        Check("a turned hand carries its knuckle with it", MathF.Abs(ArmPlacer.Penetration([palm, Ball(.3f, .1f)],
+            1, BodySide.Left, turn, turned) - .043f) < 1e-5f);
+        var taper = fore with { Shape = fore.Shape with { RadiusA = .01f, RadiusB = .06f } };
+        var parallel = at with { Shape = new(new(0, .06f, 0), new(.3f, .06f, 0), .02f, .02f) };
+        Check("parallel tapered links meet at the thick end only", Depth([taper, parallel]) is > .0139f and < .0141f &&
+            Depth([taper, Ball(0, .06f)]) == 0);
+    }
+
+    static void OutsideInOrder()
+    {
+        var a = Sweep.Ball(default, 1);
+        var b = Sweep.Ball(new(1.5f, 0, 0), 1);
+        var point = .25f * Vector3.UnitX;
+        Check("a point is pushed out in the order given", ArmPlacer.Outside(point, Vector3.UnitZ, [a, b]) == .5f * Vector3.UnitX &&
+            ArmPlacer.Outside(point, Vector3.UnitZ, [b, a]) == Vector3.UnitX);
+        Sweep line = new(default, Vector3.UnitX, .2f, .2f);
+        Check("right on the line a point goes out the way given", ArmPlacer.Outside(point, Vector3.UnitZ, [line]) == point + .2f * Vector3.UnitZ &&
+            ArmPlacer.Outside(Vector3.UnitY, Vector3.UnitZ, [line]) == Vector3.UnitY);
+        var tapered = ArmPlacer.Outside(new(.5f, .15f, 0), Vector3.UnitY, [line with { RadiusA = .1f, RadiusB = .3f }]);
+        Check("a point on a taper reaches the tangent of the two end balls",
+            MathF.Abs(tapered.Y * MathF.Sqrt(1 - .2f * .2f) - tapered.X * .2f - .1f) < 1e-6f);
     }
 
     /// <summary>A still arm on a breathing body, its elbow swung by hand: it breathes too, and doesn't wave.</summary>

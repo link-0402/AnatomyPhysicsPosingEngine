@@ -28,6 +28,12 @@ public sealed class BodySpot {
     /// <summary>One of them, an index into the body's bones. -1: that body lacks it.</summary>
     public int BoneAt(int i) => holds[i].Index;
 
+    // The same weights on a pose with the bones in a different order.
+    internal BodySpot? OnBones(IReadOnlyDictionary<string, int> bones) {
+        var moved = Array.ConvertAll(holds, h => h with { Index = bones.GetValueOrDefault(h.Bone, -1) });
+        return moved.Any(h => h.Index < 0) ? null : new(Area, Side, Cover, Rest, RestFacing, moved) { Inside = Inside };
+    }
+
     BodySpot(BodyArea area, BodySide side, Cover cover, Vector3 rest, Vector3 facing, Hold[] holds) =>
         (Area, Side, Cover, Rest, RestFacing, this.holds) = (area, side, cover, rest, facing, holds);
 
