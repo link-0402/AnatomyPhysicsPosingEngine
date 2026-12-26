@@ -59,6 +59,21 @@ static class ReaderTests
         Check("reader: a part whose attribute is off isn't drawn", DrawnModel.Read(flat, 1, 0).Meshes[0].Triangles.SequenceEqual([0, 1, 2]));
         Check("reader: an enabled shape swaps its vertex", DrawnModel.Read(flat, uint.MaxValue, 1).Meshes[0].Triangles.SequenceEqual([0, 1, 4, 0, 2, 3]));
 
+        // The real outfits have no shapes on. Here a shape replaces one use of a shared vertex.
+        // A missing bone leaves seven shares to round.
+        (string, byte)[] eight = [("j_kosi", 65), ("j_te_l", 50), ("j_sebo_c", 40), ("j_kao", 30),
+            ("n_root", 25), ("my_ring_l", 20), ("j_f_eye_l", 15), ("gone", 10)];
+        var masked = Model(["atr_a", "atr_b"],
+            new Mesh("/mt_c0801b0001_a.mtrl", square, [.. Enumerable.Repeat(new Vector3(1, 2, -3), 5)],
+                [blends[0], eight, blends[2], blends[3], blends[4]], [new([2, 0, 1], 1), new([0, 2, 3], 2)], [(0, 4)], Wide: true),
+            new Mesh("/mt_c0801e0001_top_a.mtrl", square, normals, [], [new([3, 1, 2], 2)], Rigid: true));
+        byte[] damaged = [.. masked];
+        damaged[68 + 136 + 2] = 255; // Unknown position type in the hidden mesh's declaration.
+        const string top = "c0801e0001_top.mdl";
+        ReaderReference.Check(check, "masks and shapes", new(801, [Body, Face],
+            [new("0", top, 3), new("0", top, 1, 1), new("0", top, 0), new("1", top, 1, 1)]),
+            file => file == "0" ? masked : damaged, 0xE7ACAF3B46E63569, 0xC951E24266035A47, 0xBD78BF5B4FEAE3B2);
+
         byte[] old = [.. flat];
         old[0] = 5;
         string refused = "";

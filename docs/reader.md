@@ -268,7 +268,12 @@ float half = parts.Front!.HalfWidth(model, at, way);          // how far its sid
 
 ## Tests
 
-`readertests` runs on made-up files, damaged ones included. `reader <folder>` reads real characters kept outside the
+`readertests` runs on made-up files, damaged ones included. It checks the exact output for a model worn with
+different masks and shapes, including a broken mesh hidden by its attribute. `readertests <root>` also checks the
+54 outfits in `reader`, `reader-builds` and `reader-tops` under that folder. It compares the drawn meshes, the
+body and both ways of measuring it to the bit against the results from before the reader was split.
+
+`reader <folder>` reads real characters kept outside the
 repository, as they hold game meshes: all 18 races in smallclothes, in men's gloves
 and shoes, and one modded character. It checks the labels and the solid, and measures how well the wrists of separate
 models meet (0.02 mm at most in vanilla) and how well the race file takes one race's bones onto another's (under 1 mm).

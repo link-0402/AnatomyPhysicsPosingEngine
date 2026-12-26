@@ -45,6 +45,7 @@ if (args.Contains("pointtests")) {
 
 if (args.Contains("readertests")) {
     ReaderTests.Run(Check);
+    if (args.Length >= 2 && args[0] == "readertests") ReaderReference.Real(args[1], Check);
     Console.WriteLine(failed == 0 ? "all passed" : $"{failed} failed");
     return failed;
 }
