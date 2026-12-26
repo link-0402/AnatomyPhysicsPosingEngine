@@ -310,9 +310,11 @@ float half = parts.Front!.HalfWidth(model, at, way);          // how far its sid
 `readertests` runs on made-up files, damaged ones included. It checks the exact output for a model worn with
 different masks and shapes, including a broken mesh hidden by its attribute. It also checks concurrent reads, retries
 and replacing a file while it is being read. `crowdtests` covers eviction and which files stay alive.
-`readertests <root>` also checks the
-54 outfits in `reader`, `reader-builds` and `reader-tops` under that folder. It compares the drawn meshes, the
-body and both ways of measuring it to the bit against the results from before the reader was split.
+
+`readertests <root>` adds the 54 outfits in `reader`, `reader-builds` and `reader-tops` under that folder. The drawn
+meshes, body and both ways of measuring it must match the results from before the reader was split to the bit.
+For these outfits and three made-up cases it also checks the exact hit surface and the first touch on 120 paths
+from the front. It makes the surface from the body, together with the measures and on its own after measuring.
 
 `reader <folder>` reads real characters kept outside the
 repository, as they hold game meshes: all 18 races in smallclothes, in men's gloves

@@ -180,7 +180,14 @@ static class ReaderTests
         const string top = "c0801e0001_top.mdl";
         ReaderReference.Check(check, "masks and shapes", new(801, [Body, Face],
             [new("0", top, 3), new("0", top, 1, 1), new("0", top, 0), new("1", top, 1, 1)]),
-            file => file == "0" ? masked : damaged, 0xE7ACAF3B46E63569, 0xC951E24266035A47, 0xBD78BF5B4FEAE3B2);
+            file => file == "0" ? masked : damaged, 0xE7ACAF3B46E63569, 0xC951E24266035A47, 0xBD78BF5B4FEAE3B2, 0x78F9374E136C578F);
+
+        var shape = ShapeTests.Bare();
+        ReaderReference.Check(check, "shape", shape.Input, file => shape.Files[file],
+            0x3D57D8F396F0C0B7, 0x5C48DE9EC4C27FC3, 0x7AAB01BAED933EBF, 0x46FD241B57F5F1AC);
+        var details = PartsTests.Everything();
+        ReaderReference.Check(check, "parts", details.Input, file => details.Files[file],
+            0xB1FF913B482B5CF8, 0x0C96975C1986EDB7, 0xE20E7F7FB1C6F9EF, 0x06645D292DFE7F44);
 
         var partial = new BodyReader(_ => damaged).Read(new(801, [Body, Face], [new("0", top, 3)]));
         Check("reader: a broken visible mesh is reported and the other one stands", !partial.Whole &&
