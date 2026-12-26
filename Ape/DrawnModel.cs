@@ -6,25 +6,23 @@ namespace Ape;
 /// One mesh of a model file. Vertex v has Slots bones from v * Slots on, indices into the model's bones or -1,
 /// with weights out of 255. Slots is 0 for a mesh no bone moves. Triangles are the drawn ones only.
 /// </summary>
-sealed record DrawnMesh(string Material, ArraySegment<Vector3> Positions, ArraySegment<Vector3> Normals, int Slots, ArraySegment<int> Bones, ArraySegment<byte> Weights, ArraySegment<int> Triangles) {
-    public long Bytes => 24L * Positions.Count + 5L * Bones.Count + 4L * Triangles.Count;
-}
+sealed record DrawnMesh(string Material, ArraySegment<Vector3> Positions, ArraySegment<Vector3> Normals, int Slots, ArraySegment<int> Bones, ArraySegment<byte> Weights, ArraySegment<int> Triangles);
 
 /// <summary>The V6 meshes used to read a body. They keep all vertices and only whole, drawn triangles.</summary>
-sealed class DrawnModel : IKept {
-    public string[] Bones { get; }
+sealed class DrawnModel {
+    readonly DecodedModel source;
+    public ModelMask Mask { get; }
+    public string[] Bones => source.Bones;
     public DrawnMesh[] Meshes { get; }
     public string? Problem { get; }
-    public long Bytes => Meshes.Sum(m => m.Bytes) + 64L * Bones.Length;
 
-    public static DrawnModel Read(byte[] file, uint attributes, uint shapes, int size = -1, Scratch? scratch = null) {
-        var model = DecodedModel.Read(file.AsSpan(0, size < 0 ? file.Length : size), scratch);
-        return new(model, new(attributes, shapes), scratch);
-    }
+    public static DrawnModel Read(byte[] file, uint attributes, uint shapes) =>
+        new(DecodedModel.Read(file), new(attributes, shapes), null);
 
     internal DrawnModel(DecodedModel model, ModelMask mask, Scratch? scratch) {
         if (model.Version == DecodedModel.V5) throw new NotSupportedException("The model has the format from before Dawntrail.");
-        Bones = model.Bones;
+        source = model;
+        Mask = mask;
         var drawn = new List<DrawnMesh>();
         foreach (var mesh in model.Meshes.Span) {
             var triangles = ArraySegment<int>.Empty;

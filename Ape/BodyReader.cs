@@ -24,8 +24,18 @@ public sealed class BodyReader(Func<string, byte[]?> gameFile) {
     /// <summary>Metres from the character's root. What lies further off at rest is a broken vertex.</summary>
     const float Far = 20;
 
-    readonly record struct FileKey(string File, long Length, long Written, uint Attributes, uint Shapes);
-    readonly Dictionary<FileKey, (IKept Value, long Used)> kept = [];
+    readonly record struct FileKey(string File, long Length, long Written, bool Race);
+
+    // Removing the entry invalidates even a read still in progress. Only its own entry may publish a result.
+    sealed class Entry(Lazy<IKept> opening) {
+        public Lazy<IKept>? Opening = opening;
+        public WeakReference<IKept>? Live;
+        public IKept? Kept;
+        public long Used;
+    }
+
+    readonly Dictionary<FileKey, Entry> files = [];
+    int sweepAt = 64;
     long clock;
     readonly Lock measuring = new();
     Scratch scratch = new();
@@ -34,7 +44,10 @@ public sealed class BodyReader(Func<string, byte[]?> gameFile) {
     public int FilesRead { get; private set; }
 
     /// <summary>What the files kept take, about.</summary>
-    internal long Kept { get { lock (kept) return kept.Values.Sum(k => k.Value.Bytes); } }
+    internal long Kept { get { lock (files) return files.Values.Sum(e => e.Kept?.Bytes ?? 0); } }
+
+    /// <summary>Opens a model before masks and shapes. Throws if the file is missing, unreadable or changed during the read.</summary>
+    public DecodedModel OpenModel(string file) => (DecodedModel)Load(file, false, null);
 
     public CharacterBody Read(CharacterInput input) => Read(input, null);
 
@@ -79,8 +92,16 @@ public sealed class BodyReader(Func<string, byte[]?> gameFile) {
 
         var shown = input.Models.Where(m => !m.Hidden).ToArray();
         var loads = new (DrawnModel? Model, string? Problem)[shown.Length];
-        void Open(int i) => loads[i] = Load(shown[i].File, shown[i].Attributes, shown[i].Shapes, scratch,
-            (bytes, size) => DrawnModel.Read(bytes, shown[i].Attributes, shown[i].Shapes, size, scratch));
+        void Open(int i) {
+            var part = shown[i];
+            try {
+                var model = (DecodedModel)Load(part.File, false, scratch);
+                loads[i] = (model.Draw(new(part.Attributes, part.Shapes), scratch), null);
+            } catch (Exception e) {
+                // Whatever is wrong with one file, or with the caller's way to it, the rest of the body stands.
+                loads[i] = (null, e.Message);
+            }
+        }
         Each(shown.Length, Open);
 
         // Lay the meshes out one after the other, then fill them side by side.
@@ -111,11 +132,12 @@ public sealed class BodyReader(Func<string, byte[]?> gameFile) {
             if (made == null) problems.Add($"{name}: its name doesn't say which race it is made for, so it isn't reshaped.");
             else if (made.Value.Race != input.Race) {
                 if (races == null) {
-                    (races, var problem) = Load(input.RaceFile ?? RaceDeformer.GamePath, 0, 0, null, (bytes, _) => new RaceDeformer(bytes));
-                    if (problem != null) problems.Add($"The race file: {problem}");
-                    whole &= problem == null;
-                    // Without one nothing is reshaped, and saying so once is enough.
-                    races ??= RaceDeformer.None;
+                    try { races = (RaceDeformer)Load(input.RaceFile ?? RaceDeformer.GamePath, true, null); }
+                    catch (Exception e) {
+                        problems.Add($"The race file: {e.Message}");
+                        whole = false;
+                        races = RaceDeformer.None;
+                    }
                 }
                 if (races != RaceDeformer.None)
                     foreach (int race in new[] { input.Race, made.Value.Race })
@@ -148,6 +170,7 @@ public sealed class BodyReader(Func<string, byte[]?> gameFile) {
 
         var body = new CharacterBody(bones, byName, [.. meshes], vertices, corners, [.. problems], scratch) { Whole = whole, Race = input.Race };
         Each(plans.Count, i => Fill(body, body.Meshes[i], plans[i], labels));
+        GC.KeepAlive(loads);
         return body;
 
         // A reading beside the game with many people in it stays on its one thread.
@@ -157,9 +180,17 @@ public sealed class BodyReader(Func<string, byte[]?> gameFile) {
         }
     }
 
-    /// <summary>Forgets the files read, so the next body reads them again.</summary>
+    /// <summary>Forgets one file, including a read in progress. A model already in use stays valid.</summary>
+    public void Invalidate(string file) {
+        var name = Canonical(file);
+        lock (files)
+            foreach (var key in files.Keys)
+                if (key.File == name) files.Remove(key);
+    }
+
+    /// <summary>Forgets all files, including reads in progress.</summary>
     public void Forget() {
-        lock (kept) kept.Clear();
+        lock (files) files.Clear();
     }
 
     /// <summary>Used is per vertex of the mesh its place among the drawn ones, from 1, or 0.</summary>
@@ -287,43 +318,92 @@ public sealed class BodyReader(Func<string, byte[]?> gameFile) {
         return labels;
     }
 
-    // The decoded file, kept by what identifies it. A file on disk is read again when it has changed. With scratch it is read
-    // into that and not kept.
-    (T? Value, string? Problem) Load<T>(string file, uint attributes, uint shapes, Scratch? scratch, Func<byte[], int, T> decode) where T : class, IKept {
-        try {
-            bool disk = Path.IsPathRooted(file);
-            var info = disk ? new FileInfo(file) : null;
-            if (info is { Exists: false }) return (null, "the file isn't there.");
-            var key = new FileKey(file, info?.Length ?? 0, info?.LastWriteTimeUtc.Ticks ?? 0, attributes, shapes);
-            lock (kept)
-                if (kept.TryGetValue(key, out var known) && known.Value is T value) {
-                    kept[key] = (value, ++clock);
-                    return (value, null);
+    static string Canonical(string file) {
+        if (Path.IsPathRooted(file)) {
+            string path = Path.GetFullPath(file);
+            return OperatingSystem.IsWindows() ? path.ToUpperInvariant() : path;
+        }
+        // A caller can also give us an opaque key instead of a game path.
+        return file.Contains('/') || file.Contains('\\') ? file.Replace('\\', '/').ToLowerInvariant() : file;
+    }
+
+    static FileKey Key(string file, bool race) {
+        string name = Canonical(file);
+        if (!Path.IsPathRooted(file)) return new(name, 0, 0, race);
+        var info = new FileInfo(file);
+        if (!info.Exists) throw new FileNotFoundException("the file isn't there.");
+        return new(name, info.Length, info.LastWriteTimeUtc.Ticks, race);
+    }
+
+    IKept Load(string file, bool race, Scratch? scratch) {
+        var key = Key(file, race);
+        Entry entry;
+        Lazy<IKept> opening;
+        lock (files) {
+            if (files.TryGetValue(key, out var known) && known.Live != null && known.Live.TryGetTarget(out var live))
+                return Use(known, live, scratch == null);
+            if (known?.Opening == null) {
+                if (files.Count >= sweepAt) {
+                    foreach (var (old, value) in files)
+                        if (value.Live != null && !value.Live.TryGetTarget(out _)) files.Remove(old);
+                    sweepAt = Math.Max(64, files.Count * 2);
                 }
-            int size = 0;
-            var bytes = !disk ? gameFile(file) : scratch != null ? Whole(file, scratch, out size) : File.ReadAllBytes(file);
-            if (bytes == null) return (null, "the game has no such file.");
-            var made = decode(bytes, disk && scratch != null ? size : bytes.Length);
-            lock (kept) {
-                FilesRead++;
-                if (scratch != null) return (made, null);
-                kept[key] = (made, ++clock);
-                Trim(MostRaces, k => k is RaceDeformer);
-                Trim(Most, _ => true);
+                known = files[key] = new(new(() => Decode(file, key, scratch)));
             }
-            return (made, null);
-        } catch (Exception e) {
-            // Whatever is wrong with one file, or with the caller's way to it, the rest of the body stands.
-            return (null, e.Message);
+            entry = known;
+            opening = entry.Opening!;
+        }
+
+        // Neither reading the bytes nor waiting for another caller may block a different file.
+        IKept made;
+        try {
+            made = opening.Value;
+        } catch {
+            lock (files)
+                if (files.GetValueOrDefault(key) == entry) files.Remove(key);
+            throw;
+        }
+        lock (files) {
+            if (files.GetValueOrDefault(key) != entry) throw Changed();
+            if (entry.Opening != null) {
+                entry.Opening = null;
+                entry.Live = new(made);
+                FilesRead++;
+            }
+            return Use(entry, made, scratch == null);
         }
     }
 
-    // Until these take no more than that, the longest unused first.
-    void Trim(long most, Func<IKept, bool> which) {
-        for (long over = kept.Values.Where(k => which(k.Value)).Sum(k => k.Value.Bytes) - most; over > 0;) {
-            var (oldest, (value, _)) = kept.Where(k => which(k.Value.Value)).MinBy(k => k.Value.Used);
-            over -= value.Bytes;
-            kept.Remove(oldest);
+    static IOException Changed() => new("The file changed while it was being read.");
+
+    IKept Decode(string file, FileKey key, Scratch? scratch) {
+        bool disk = Path.IsPathRooted(file);
+        int size = 0;
+        var bytes = !disk ? gameFile(file) : scratch != null ? Whole(file, scratch, out size) : File.ReadAllBytes(file);
+        if (bytes == null) throw new FileNotFoundException("the game has no such file.");
+        IKept made = key.Race ? new RaceDeformer(bytes) : DecodedModel.Read(bytes.AsSpan(0, disk && scratch != null ? size : bytes.Length));
+        if (disk && Key(file, key.Race) != key) throw Changed();
+        return made;
+    }
+
+    // A measuring can use any live model, but doesn't keep it for the next person.
+    IKept Use(Entry entry, IKept value, bool keep) {
+        entry.Used = ++clock;
+        if (keep && entry.Kept == null && value.Bytes <= (value is RaceDeformer ? MostRaces : Most)) {
+            entry.Kept = value;
+            if (value is RaceDeformer) Trim(MostRaces, true);
+            Trim(Most, false);
+        }
+        return value;
+    }
+
+    // Eviction drops just the reader's reference. A caller may still have the same file.
+    void Trim(long most, bool races) {
+        var kept = files.Values.Where(e => e.Kept != null && (!races || e.Kept is RaceDeformer));
+        for (long over = kept.Sum(e => e.Kept!.Bytes) - most; over > 0;) {
+            var oldest = kept.MinBy(e => e.Used)!;
+            over -= oldest.Kept!.Bytes;
+            oldest.Kept = null;
         }
     }
 

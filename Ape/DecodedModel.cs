@@ -5,7 +5,7 @@ using System.Text;
 namespace Ape;
 
 /// <summary>A model's highest detail, before choosing attributes or shapes. The arrays follow the file's order.</summary>
-public sealed class DecodedModel {
+public sealed class DecodedModel : IKept {
     internal const uint V5 = 0x01000005, V6 = 0x01000006;
 
     public uint Version { get; }
@@ -13,20 +13,32 @@ public sealed class DecodedModel {
     public ReadOnlyMemory<string> AllBones => Bones;
     public ReadOnlyMemory<DecodedMesh> Meshes { get; }
     internal string[] Bones { get; }
+    readonly long bytes;
+    long IKept.Bytes => bytes;
+    volatile WeakReference<DrawnModel>? last;
 
-    DecodedModel(uint version, string[] attributes, string[] bones, DecodedMesh[] meshes) =>
+    DecodedModel(uint version, string[] attributes, string[] bones, DecodedMesh[] meshes) {
         (Version, Attributes, Bones, Meshes) = (version, attributes, bones, meshes);
+        bytes = 128 + meshes.Sum(m => m.Bytes) + attributes.Sum(Size) + bones.Sum(Size);
 
-    public static DecodedModel Read(ReadOnlySpan<byte> file) => Read(file, null);
+        static long Size(string name) => 32 + 2L * name.Length;
+    }
 
-    // Scratch belongs to a single measuring. Nothing made from it may go into the file list.
-    internal static DecodedModel Read(ReadOnlySpan<byte> file, Scratch? scratch) {
-        try { return new Decoder(file, scratch).Read(); }
+    // Reuse a recent projection if it is still around. A measuring's arrays belong to that measuring alone.
+    internal DrawnModel Draw(ModelMask mask, Scratch? scratch) {
+        if (last is { } known && known.TryGetTarget(out var drawn) && drawn.Mask == mask) return drawn;
+        var made = new DrawnModel(this, mask, scratch);
+        if (scratch == null) last = new(made);
+        return made;
+    }
+
+    public static DecodedModel Read(ReadOnlySpan<byte> file) {
+        try { return new Decoder(file).Read(); }
         catch (OverflowException) { throw new InvalidDataException("A place in the model lies outside the file."); }
     }
 
     // Came from Instant Edit's ModelMeshReader by way of Instant Pose's MdlReader and ContactModel.
-    readonly ref struct Decoder(ReadOnlySpan<byte> bytes, Scratch? scratch) {
+    readonly ref struct Decoder(ReadOnlySpan<byte> bytes) {
         readonly ReadOnlySpan<byte> file = bytes;
         const int Header = 68, Declaration = 136, Mesh = 36, Part = 16;
         // A small file can describe much more than fits in it by repeating or overlapping ranges.
@@ -76,7 +88,7 @@ public sealed class DecodedModel {
                 long at = indexData + 2L * start;
                 int available = (int)Math.Min(count, Math.Max(0, indexBytes / 2 - start));
                 if ((indices += available) > indexLimit) throw new InvalidDataException("The meshes overlap too much.");
-                var raw = Take<ushort>(available);
+                var raw = new ushort[available];
                 for (int i = 0; i < available; i++) raw[i] = U16((int)at + i * 2);
                 var pieces = new ModelPart[length];
                 for (int i = 0; i < length; i++) {
@@ -192,8 +204,8 @@ public sealed class DecodedModel {
                 output.Indices = Stored(indices, count, output.Slots).AsMemory();
             }
 
-            var places = Take<Vector3>(count);
-            var normals = Take<Vector3>(count);
+            var places = new Vector3[count];
+            var normals = new Vector3[count];
             for (int v = 0; v < count; v++) places[v] = Vector(p, v);
             output.Places = places;
             output.Facing = normals;
@@ -210,10 +222,7 @@ public sealed class DecodedModel {
                     facing[v] = normals[v] = Vector3.Normalize(value);
                 } else if (MathF.Sqrt(squared) > 1e-6f) {
                     // The body reader takes even these tiny normals. Only then does it need its own copy.
-                    if (facing == normals) {
-                        facing = Take<Vector3>(count);
-                        normals.CopyTo(facing);
-                    }
+                    if (facing == normals) facing = (Vector3[])normals.Clone();
                     facing[v] = Vector3.Normalize(value);
                 }
             }
@@ -238,7 +247,7 @@ public sealed class DecodedModel {
         static int WeightWidth(byte type) => type is 7 or 10 or 16 or 17 ? 8 : 4;
 
         ArraySegment<byte> Stored(Stream stream, int count, int slots) {
-            var stored = Take<byte>(count * slots);
+            var stored = new byte[count * slots];
             for (int v = 0; v < count; v++)
                 file.Slice(stream.At + v * stream.Step, slots).CopyTo(stored.AsSpan(v * slots));
             return stored;
@@ -258,8 +267,6 @@ public sealed class DecodedModel {
             Require(length >= 0, "name");
             return Encoding.UTF8.GetString(name[..length]);
         }
-
-        ArraySegment<T> Take<T>(int length) => scratch != null ? scratch.Piece<T>(length) : new T[length];
 
         ushort U16(int at) {
             Require((uint)at <= file.Length - 2L, "model data");

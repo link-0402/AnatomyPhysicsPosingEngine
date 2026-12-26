@@ -17,9 +17,10 @@ spot = spot.Rebind(newBody);                                  // after a change 
 ```
 
 `Read` may run on any thread but not the game's own. It takes 2 to 5 ms for a vanilla outfit and about 20 ms for a modded
-one with 200,000 vertices; surface and clearance take 15 ms and about 300 ms. A second read with one changed glove reads
-one file: a reader keeps 32 MB of decoded files, of these 2 MB of race files. `Measure` keeps only race files. A mod's file is read
-again once its size or write time has changed.
+one with 200,000 vertices. Surface and clearance take 15 ms and about 300 ms. A second read with one changed glove reads
+one file. A reader keeps up to 32 MiB of decoded files, including up to 2 MiB of race files, dropping the longest unused
+first. A file still held by a caller can be reused even then. `Measure` keeps only race files. It reuses buffers for disk
+reads, the drawn triangles, mapping bones and measuring. Decoded models have their own arrays so other callers can use them.
 
 ## In the game
 
@@ -90,9 +91,9 @@ if (crowd.Pose(address) is { Measures: { } body } person) {
   array over, kept, to read fewer. All others in `Pose.Bones` hold anything, also ones a caller looks up by name.
 - **`Times`** has the milliseconds of the last frame, with Penumbra's answers apart.
 - **A surface to hit** ([surface.md](surface.md#something-flying-against-a-body)) is made only for whom it is asked, with `WantHits(address)` each frame after
-  `Update`, and is then in `LivePerson.Hits`. Somebody not measured yet gets both from one reading. For somebody measured the files are read once more for the
-  surface alone: `Measures` stays the same object, and whoever isn't measured yet goes first. Everybody in the same clothes has the same one. Ten seconds after
-  the last call it is let go of.
+  `Update`, and is then in `LivePerson.Hits`. Somebody not measured yet gets both from one reading. For somebody measured the body is built again for the
+  surface alone, reusing any models still alive. `Measures` stays the same object, and whoever isn't measured yet goes first. Everybody in the same clothes
+  has the same one. Ten seconds after the last call it is let go of.
 - **`Hits` always fits `Measures`**: the same bones in the same order. In a change of clothes both old ones stay until the new ones are there, and known clothes
   whose surface isn't made yet have none for a moment. `Pose` reads the measures' bones only: hand it those and `Hits.Bones` in one array, kept for as long as
   both objects are the same.
@@ -106,20 +107,31 @@ if (crowd.Pose(address, bones) is { Hits: { } surface } person) {  // bones: per
 }
 ```
 
-Measured with `crowd` on 48 of the real characters outside the game, the modded ones first: 7 MB kept with every pose, 2 of
-them race files; 0.11 ms a frame for the bones and 827 spots, without garbage; about 6 MB of garbage a reading, a quarter of
-it the game's own files, and 3 to 9 s until all are known. While it reads the buffers take 5 to 25 MB for one person, 80 for a
-crowd with the largest. A copy from the game and Penumbra's answers come on top.
+In one run of `crowd` on 48 real characters outside the game, the modded ones first, the reader took 5.7 s to measure
+everyone. It allocated 10.7 MiB per person on average, up from about 6 MiB before decoded models had their own arrays.
+After releasing the buffers, all the measures and poses together with the reader took 7.3 MiB, including 1.93 MiB of
+race files. Reading the bones needed and 827 spots took 0.12 ms a frame at the median, with no allocations in 2,000
+frames. A copy from the game and Penumbra's answers come on top.
 
 ## A model before it is worn
 
-`DecodedModel.Read(bytes)` reads the highest detail of a V5 or V6 file. `Meshes` includes hidden parts, rigid
+`reader.OpenModel(file)` opens the highest detail of a V5 or V6 file. `Read`, `Measure` and `OpenModel` share one
+decode per live file, even when they start together or ask for different masks. A rooted path names a disk file.
+For other names the reader calls the game's file delegate with the original name. Game paths ignore case and slash
+direction in the file list. A key without slashes, such as `"0"`, is used as given.
+
+The reader checks a disk file's length and write time. Call `reader.Invalidate(file)` for a replacement with the same
+stamp or a change behind a game path. `reader.Forget()` drops all files. Both invalidate reads in progress and leave
+models already handed out alone. `OpenModel` throws on failure. A body can still be read without the file and reports
+the problem. The next request can try again.
+
+For bytes already in hand use `DecodedModel.Read(bytes)` directly. `Meshes` includes hidden parts, rigid
 meshes and spare vertices. For vertex `v`, read `Slots` bytes of `Weights` and `Indices` starting at `v * Slots`.
 Weights are out of 255. Indices go through the mesh's `Palette` into the model's `AllBones`. A rigid mesh has
 zero slots and may still have a palette. Allow for missing bones and short palettes on damaged files.
 
 ```csharp
-var model = DecodedModel.Read(bytes);
+var model = reader.OpenModel(file);
 foreach (var mesh in model.Meshes.Span) {
     var view = mesh.View(new ModelMask(attributes, shapes));
     if (view.Hidden) continue;
@@ -294,7 +306,9 @@ float half = parts.Front!.HalfWidth(model, at, way);          // how far its sid
 ## Tests
 
 `readertests` runs on made-up files, damaged ones included. It checks the exact output for a model worn with
-different masks and shapes, including a broken mesh hidden by its attribute. `readertests <root>` also checks the
+different masks and shapes, including a broken mesh hidden by its attribute. It also checks concurrent reads, retries
+and replacing a file while it is being read. `crowdtests` covers eviction and which files stay alive.
+`readertests <root>` also checks the
 54 outfits in `reader`, `reader-builds` and `reader-tops` under that folder. It compares the drawn meshes, the
 body and both ways of measuring it to the bit against the results from before the reader was split.
 

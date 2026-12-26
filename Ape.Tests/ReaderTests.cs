@@ -38,6 +38,98 @@ static class ReaderTests
         return new(material, [.. positions.Select(p => at + p * radius)], [.. positions], On(positions.Count, bone), [new([.. triangles])]);
     }
 
+    static void Sharing(Action<string, bool, string> check, byte[] masked, byte[] old)
+    {
+        void Check(string name, bool ok) => check("reader: " + name, ok, "");
+        const string top = "c0801e0001_top.mdl";
+        var input = new CharacterInput(801, [Body, Face], [new("0", top, 3), new("0", top, 1, 1), new("0", top, 0)]);
+        var one = input with { Models = [input.Models[0]] };
+        int calls = 0;
+        var reader = new BodyReader(key => { Interlocked.Increment(ref calls); return key == "0" ? masked : old; });
+        var body = reader.Read(input);
+        var model = reader.OpenModel("0");
+        Check("one file in several slots keeps each mask and shape", body.Whole &&
+            body.Meshes is [{ CornerCount: 6 }, { CornerCount: 3 }, { CornerCount: 3 } last] &&
+            body.Rest[last.FirstVertex] == model.Meshes.Span[0].Positions.Span[4] &&
+            reader.Measure(input).Whole && reader.MeasureHits(input, true).Whole && calls == 1 && reader.FilesRead == 1);
+        Check("opaque keys are distinct and V5 can be opened beside a body", reader.OpenModel("1").Version == DecodedModel.V5 &&
+            reader.OpenModel("0") == model && calls == 2 && new BodyReader(_ => old).OpenModel("0").Version == DecodedModel.V5);
+
+        const string path = "chara/equipment/" + top;
+        var game = reader.OpenModel(path);
+        string alias = path.ToUpperInvariant().Replace('/', '\\');
+        bool same = reader.OpenModel(alias) == game;
+        reader.Invalidate(alias);
+        Check("game paths share spelling and invalidation, other files stay", same && reader.OpenModel(path) != game &&
+            reader.OpenModel("0") == model && calls == 4);
+
+        int tries = 0;
+        var retry = new BodyReader(_ => ++tries switch { 1 => null, 2 => masked[..8], _ => masked });
+        Check("missing and broken files can be tried again", !retry.Read(one).Whole && !retry.Read(one).Whole &&
+            retry.Read(one).Whole && tries == 3 && retry.FilesRead == 1);
+
+        // Hold the first caller inside the delegate. The other callers must join before opening any bytes.
+        using var started = new ManualResetEventSlim();
+        using var resume = new ManualResetEventSlim();
+        var limit = TimeSpan.FromSeconds(15);
+        int opens = 0;
+        var together = new BodyReader(key =>
+        {
+            if (key != "0") return old;
+            Interlocked.Increment(ref opens);
+            started.Set();
+            if (!resume.Wait(limit)) throw new TimeoutException();
+            return masked;
+        });
+        var measuring = Task.Run(() => together.Measure(input));
+        if (!started.Wait(limit)) throw new TimeoutException();
+        using var ready = new CountdownEvent(4);
+        var callers = Enumerable.Range(0, ready.InitialCount).Select(_ => Task.Factory.StartNew(() =>
+        {
+            ready.Signal();
+            return together.OpenModel("0");
+        }, TaskCreationOptions.LongRunning)).ToArray();
+        try
+        {
+            if (!ready.Wait(limit)) throw new TimeoutException();
+            Check("a different file can finish first", together.OpenModel("1").Version == DecodedModel.V5 && !measuring.IsCompleted);
+        }
+        finally { resume.Set(); }
+        Task.WaitAll(callers);
+        var shared = callers[0].Result;
+        Check("simultaneous opens and a measuring read and decode once", measuring.Result.Whole && opens == 1 &&
+            together.FilesRead == 2 && callers.All(t => t.Result == shared));
+        together.Measure(one with { Models = [new("2", top)] });
+        together.Release();
+        Check("a shared model outlives the measuring buffers", together.OpenModel("0") == shared &&
+            shared.Meshes.Span[0].Weights.Span.SequenceEqual(model.Meshes.Span[0].Weights.Span) &&
+            shared.Meshes.Span[0].View().Corners.Span.SequenceEqual([2, 0, 1, 0, 2, 3]));
+
+        foreach (bool all in new[] { false, true })
+        {
+            started.Reset();
+            resume.Reset();
+            int reads = 0;
+            var changing = new BodyReader(_ =>
+            {
+                if (Interlocked.Increment(ref reads) != 1) return old;
+                started.Set();
+                if (!resume.Wait(limit)) throw new TimeoutException();
+                return masked;
+            });
+            var first = Task.Run(() => changing.Read(one));
+            if (!started.Wait(limit)) throw new TimeoutException();
+            if (all) changing.Forget();
+            else changing.Invalidate("0");
+            DecodedModel replacement;
+            try { replacement = changing.OpenModel("0"); }
+            finally { resume.Set(); }
+            Check($"a late read after {(all ? "Forget" : "Invalidate")} cannot replace the new file",
+                !first.Result.Whole && first.Result.Problems.Single().Contains("changed") && replacement.Version == DecodedModel.V5 &&
+                changing.OpenModel("0") == replacement && reads == 2);
+        }
+    }
+
     public static void Run(Action<string, bool, string> check)
     {
         void Check(string name, bool ok, string detail = "") => check(name, ok, detail);
@@ -83,6 +175,7 @@ static class ReaderTests
             [new([2, 0, 1], 3), new([0, 2, 3], 2)], [[(0, 3), (2, 9), (33, 1)], [(0, 4)]], WeightType: 17);
         string[] labels = ["atr_a", "裾"];
         byte[] old = Model(true, labels, rigid, cloth);
+        Sharing(check, masked, old);
         string refused = "";
         try { DrawnModel.Read(old, 1, 0); } catch (NotSupportedException e) { refused = e.Message; }
         var oldBody = new BodyReader(_ => old).Read(new(801, [Body], [new("0", top)]));
@@ -274,6 +367,10 @@ static class ReaderTests
         int read = reader.FilesRead;
         reader.Read(Wearing(Drawn("c0801e0001_top.mdl"), Drawn("c0801e0002_top.mdl")));
         Check("reader: a file read once is kept", reader.FilesRead == read);
+        reader.Invalidate(RaceDeformer.GamePath);
+        var gloveOnly = Wearing(Drawn("c0101e0001_glv.mdl"));
+        Check("reader: the race file has its own revision and is kept after measuring", reader.Measure(gloveOnly).Whole &&
+            reader.Read(gloveOnly).Rest[0] == dressed.Rest[glove] && reader.FilesRead == read + 1);
 
         var lame = reader.Read(Wearing(Drawn("c0801e0003_top.mdl"), Drawn("nothing.mdl"), Drawn("c0801e0004_top.mdl")));
         Check("reader: a lost bone's share goes to the others", lame.SkinWeights[0] == 255 && lame.SkinBones[0] == 2 &&
@@ -294,6 +391,11 @@ static class ReaderTests
             File.WriteAllBytes(disk, files["c0801e0001_top.mdl"]);
             var mod = new ModelInput(disk, "chara/equipment/e0001/model/c0801e0001_top.mdl");
             int before = reader.Read(Wearing(mod)).Meshes.Length;
+            var first = reader.OpenModel(disk);
+            var alias = Path.Combine(Path.GetDirectoryName(disk)!, ".", Path.GetFileName(disk));
+            bool same = reader.OpenModel(alias) == first;
+            File.SetLastWriteTimeUtc(disk, File.GetLastWriteTimeUtc(disk).AddMinutes(-1));
+            Check("reader: equivalent disk paths share a file until even just its write time changes", same && reader.OpenModel(alias) != first);
             File.WriteAllBytes(disk, files["c0801e0002_top.mdl"]);
             Check("reader: a mod's file is read again once it has changed", before == 1 && reader.Read(Wearing(mod)).Meshes.Length == 2);
         }

@@ -37,6 +37,16 @@ static class CrowdTests
         return (body.Measures(), new(body), new(body.Rest));
     }
 
+    // Let the unused files go even when the compiler keeps locals alive until the end of the method.
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    static void Fill(BodyReader reader, int fit)
+    {
+        for (int i = 1; i < fit; i++) reader.OpenModel(i.ToString());
+        reader.OpenModel("1");
+        reader.OpenModel(fit.ToString());
+        reader.OpenModel((fit + 1).ToString());
+    }
+
     /// <summary>Everything a thing holds on to.</summary>
     static HashSet<object> Held(object root)
     {
@@ -105,7 +115,12 @@ static class CrowdTests
                 same &= CrowdBench.Digest(again.Shape) == CrowdBench.Digest(full.Shape()) && CrowdBench.Digest(again.Parts) == CrowdBench.Digest(full.Parts()) && again.Bones.SequenceEqual(full.Bones);
             }
         Check("crowd: a light reading measures the same, whoever was in the buffers before", same);
-        Check("crowd: and keeps nothing it needn't", new BodyReader(files.GetValueOrDefault) is var fresh && fresh.Measure(whole) != null && fresh.Kept == 0 && fresh.FilesRead > 0);
+        var fresh = new BodyReader(files.GetValueOrDefault);
+        fresh.Measure(whole);
+        int decoded = fresh.FilesRead;
+        GC.Collect();
+        fresh.Measure(whole);
+        Check("crowd: and keeps nothing it needn't", decoded > 0 && fresh.Kept == 0 && fresh.FilesRead == 2 * decoded);
         long made = GC.GetAllocatedBytesForCurrentThread();
         reader.Measure(whole);
         made = GC.GetAllocatedBytesForCurrentThread() - made;
@@ -113,27 +128,30 @@ static class CrowdTests
         var broken = new BodyReader(_ => throw new InvalidOperationException("no game"));
         Check("crowd: a light reading survives lost files too", broken.Measure(whole) is { Whole: false, Problems.Length: > 0 } && reader.Measure(bare).Whole);
 
-        // Files are kept by their size: more of them than fit, and the first is read again.
+        // Of the first three files, the caller still has 0 and the reader used 1 again. Only 2 needs another read.
+        var fileBytes = bareFiles.Values.First();
+        var few = new BodyReader(_ => fileBytes);
+        var inUse = few.OpenModel("0");
+        long size = few.Kept;
+        int fit = (int)(BodyReader.Most / size);
+        Fill(few, fit);
+        GC.Collect();
+        Check("crowd: a reader's files stay within their bytes", size > 10_000 && few.Kept == fit * size, $"{few.Kept / 1048576.0:F1} MB, {fit} files");
+        int read = few.FilesRead;
+        few.OpenModel("1");
+        bool stays = few.FilesRead == read;
+        few.OpenModel("2");
+        Check("crowd: and the longest unused goes first", stays && few.FilesRead == read + 1);
+        Check("crowd: a file still in use survives eviction", few.OpenModel("0") == inUse && few.FilesRead == read + 1 && few.Kept <= BodyReader.Most);
+
         string folder = Path.Combine(Path.GetTempPath(), $"ape-{Guid.NewGuid():N}");
         Directory.CreateDirectory(folder);
         try
         {
             string disk = Path.Combine(folder, "c0801e0001_top.mdl");
-            File.WriteAllBytes(disk, bareFiles.Values.First());
+            File.WriteAllBytes(disk, fileBytes);
             var one = new CharacterInput(801, bare.Skeletons, [new(disk, "c0801e0001_top.mdl")]);
-            var few = new BodyReader(_ => null);
-            few.Read(one);
-            long size = few.Kept;
-            // The same model under other attribute masks counts as another file.
-            int fit = (int)(BodyReader.Most / size);
-            for (int i = 1; i <= Math.Min(fit, 3000); i++) few.Read(one with { Models = [one.Models[0] with { Attributes = (uint)i }] });
-            Check("crowd: a reader's files stay within their bytes", size > 10_000 && few.Kept <= BodyReader.Most && few.Kept > BodyReader.Most - 2 * size, $"{few.Kept / 1048576.0:F1} MB, {fit} files");
-            int read = few.FilesRead;
-            few.Read(one with { Models = [one.Models[0] with { Attributes = (uint)fit }] });
-            bool stays = few.FilesRead == read;
-            few.Read(one);
-            Check("crowd: and the longest unused goes first", stays && few.FilesRead == read + 1);
-            Check("crowd: a mod's file measures as the game's own", CrowdBench.Digest(few.Measure(one with { Models = [one.Models[0] with { Shapes = 1 }] }).Shape) == CrowdBench.Digest(few.Read(one).Shape()));
+            Check("crowd: a mod's file measures as the game's own", CrowdBench.Digest(few.Measure(one).Shape) == CrowdBench.Digest(few.Read(one).Shape()));
         }
         finally { Directory.Delete(folder, true); }
 

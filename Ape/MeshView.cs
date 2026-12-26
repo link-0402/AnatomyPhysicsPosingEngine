@@ -30,6 +30,9 @@ public sealed class DecodedMesh {
     internal ArraySegment<byte> WeightData { get; set; } = ArraySegment<byte>.Empty;
     internal string? Problem { get; set; }
     internal int PartCorners { get; }
+    internal long Bytes => 512 + 2L * Material.Length + 12L * (Positions.Length + Normals.Length)
+        + (Normals.Equals(Facing.AsMemory()) ? 0 : 12L * Facing.Count) + Indices.Length + Weights.Length
+        + 2L * (corners.Count + Palette.Length) + 12L * Parts.Length + 8L * (swaps?.Capacity ?? 0);
 
     internal DecodedMesh(ArraySegment<ushort> corners, ModelPart[]? parts, ushort[] palette, List<ShapeSwap>? swaps) {
         this.corners = corners;
