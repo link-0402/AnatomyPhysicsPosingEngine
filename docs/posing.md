@@ -10,6 +10,10 @@ of it, use `ArmSolver` ([arm.md](arm.md)), which may refuse.
 | Type | What it does | Used by |
 | --- | --- | --- |
 | `PoseRig`, `RigBone` | The skeleton: bone names, parents, rest pose. | both |
+| `ReachRig`, `ReachFrame`, `ReachPoint` | A live body's joints, pose and world transform for reaching. | new |
+| `BodyReach`, `FootTarget`, `KneelTarget` | Position the hips, squat, rise on tiptoe or kneel on both knees. | new |
+| `ReachGoal`, `BackJoint`, `ReachMiss` | Bend the back toward a point on the head or bring targets within reach of the hands. | new |
+| `ReachBounds`, `ReachPosture`, `ReachState` | Choose and keep a stance for a live reach. | new |
 | `MotionTransform`, `MotionMath` | A bone's transform; local and model space, interpolation, the wrist helper's roll. | both |
 | `PinChains` | Which bones bend for a dragged or held bone, and up to where. | both |
 | `PinSolver` | A hand or foot to an aim with its two-bone limb; any other bone with its strand; a tongue that slides out. | both |
@@ -40,13 +44,236 @@ of it, use `ArmSolver` ([arm.md](arm.md)), which may refuse.
 
 - Metres. Angles are degrees, but for the quaternions.
 - `local` is each bone under its parent, `model` each bone in the character's own space (x left, y up, z forward). Both
-  arrays follow `PoseRig.Bones`, parents before children. Nothing checks that order.
-- A solve changes `local` and `model` in place and keeps them in step: pass copies, and matching ones.
-- A child's place is its parent's place plus its own offset turned by the parent. **A parent's scale doesn't stretch the
-  offset**, so a product of matrices gives another pose on a scaled body. The solvers never change a scale.
+  arrays follow `PoseRig.Bones`, parents before children.
+- Editor solves change `local` and `model` in place and keep them in step. Pass matching copies.
+- In `MotionMath` a child's place is its parent's place plus its own offset turned by the parent. **A parent's scale
+  doesn't stretch the offset** in an editor pose. The solvers never change a scale.
 - The rest pose is the skeleton's own, without Customize+. Joint ranges count from it.
-- Bones go by the game's names (`j_te_l`). Solves for a missing bone throw `InvalidDataException`, or return null where
+- Bones go by the game's names (`j_te_l`). Editor solves for a missing bone throw `InvalidDataException`, or return null where
   their comment says so.
+
+### A live body
+
+Prepare a `ReachRig` once per skeleton with `ReachRig.Prepare(rig)`. Keep the local rest scales. In the game's pose
+each parent stretches its child's offset along its own axes before turning it. The two legs can have different lengths.
+Either knee can have a calf link (`j_asi_c`) between it and the ankle.
+Turn the body toward the target before solving. Forward is model +Z. Both knees share one floor height in world space.
+
+Each frame, `new ReachFrame(reachRig, model, root, unit)` borrows the current model transforms read-only. Their
+positions already include bone scale. Only `root` takes them to world metres, scaling along the model axes before
+turning and translating. Plane normals use the reciprocal scale before the turn. `unit` sizes prescribed distances
+in model space and defaults to 1.
+
+`MissingBone` on the rig names the first unusable bone between the body and either ankle. The frame's `Valid`
+requires both legs, a matching pose and invertible transforms. A missing toe turns off `CanTiptoe` alone.
+`ValidFor(ReachPoint.HeadPoint)` also needs the back, neck and head. For `LeftHand` or `RightHand` it needs
+the back to the chest and that side's shoulder.
+
+If a result is nonfinite or a rotation cannot be replayed, the solve leaves the output buffers untouched.
+On `Found == false` (or zero moves from `BendBack`), keep the current animation and leave the previous state alone.
+
+### Hips and planted feet
+
+```csharp
+Span<ReachMove> moves = stackalloc ReachMove[BodyReach.LegMoves];
+var frame = new ReachFrame(reachRig, model, root, unit);
+var result = BodyReach.Squat(frame, drop, straight, moves, previous);
+```
+
+- `Squat` lowers the body from the given pose by `drop * unit` model metres and moves it back by 30% of that.
+  With `straight`, the hips go straight down until the shins would tip forward past 50°, then go back as needed.
+- `BodyReach.PlaceHips(frame, target, moves, previous)` takes a world target for `n_hara`, which carries both the
+  pelvis and the back. The pose may already include a turn or a shift. Each leg sets a minimum and maximum
+  distance from its ankle. The hips go to the closest place in model space that satisfies both legs.
+- Both feet keep their position and orientation by default. To put one elsewhere, set `Left` or `Right` on
+  the frame to a `FootTarget` with a world ankle position and an absolute world rotation. The knee bends
+  toward the toes as the body goes down. A world direction in `Pole` overrides that. `Swing` adds a turn
+  about the thigh-to-ankle line in radians, mirrored on the right. The calf link keeps its animated bend.
+- Apply `moves[..result.MoveCount]` in order. For each bone translate the whole branch by `Translation`,
+  then rotate it by `Rotation` about the joint's new position. Both changes use model axes.
+  `Hips` gives the achieved position, `Remaining` the requested position minus that, and `SupportError`
+  the larger support miss, all in world metres. Start `previous` at `default` and keep `result.Next` only
+  for the pose shown. As the thigh comes off the hip-to-ankle line, the animated knee direction takes over
+  from the remembered one between 1.5° and 4.5°.
+- If the feet cannot both be held, a leg has no length, the pose is invalid or the buffer is too short,
+  `Found` is false and the buffer stays untouched.
+
+### Tiptoe and kneeling
+
+Give each solve the original pose and vary the amount on the way up or down. The caller sets the pace.
+
+- `BodyReach.Tiptoe(frame, rise, moves, previous)` needs `BodyReach.TiptoeMoves` slots and a toe on each foot.
+  Each ankle rises by `rise * unit` up to the top of its own arc about the ball. A counter-turn keeps the toe
+  facing the same way. An explicit foot pin sets the starting place and turn, including any heel lift.
+- `BodyReach.Kneel(frame, target, moves, previous)` needs `BodyReach.LegMoves` slots. In `KneelTarget` give the
+  actual floor's world `GroundY`, even when shoes have raised the root. Give distances at size one, including
+  knee and ankle heights above that floor (defaults 0.055 and 0.045). The shins lie back with room for the toes.
+- `Sit` is the thigh angle back from upright in radians. A negative angle puts the hips ahead of the knees.
+  During a transfer to a negative angle the thighs first come upright, then the hips ease forward.
+  Reversing `Transfer` follows the same path back.
+  `KneeAhead` sets the forward limit from the root. Leave it out to keep the depth of a straight squat at `Drop`.
+  `Spread` sets how far to each side the knees go. At zero they part a little as the body sits back.
+  The longer thigh can go farther out so both knees reach the floor.
+- For a handover set `Drop` to the squat depth and `HipY` to the squat result's world `Hips.Y`. This height
+  overrides `Sit`. Vary `Transfer` from 0 (straight squat) through 0.5 (both knees down, feet still pinned)
+  to 1 (kneeling, the default). The knees stay at support height while the feet turn back. Raise `HipY` to rise
+  on the knees. The shorter reach sets the highest position and `Remaining.Y` gives any shortfall.
+  Incompatible supports leave the moves untouched.
+
+### Back, neck and head
+
+```csharp
+Span<ReachMove> moves = stackalloc ReachMove[BodyReach.BackMoves];
+Span<ReachMiss> misses = stackalloc ReachMiss[2];
+int count = BodyReach.BendBack(frame, [
+    new(ReachPoint.LeftHand, leftTarget, Radius: leftReach),
+    new(ReachPoint.RightHand, rightTarget, Radius: rightReach),
+], moves, misses);
+```
+
+Give `BendBack` the pose with the hips where they should stay. It writes one turn per joint, bottom up,
+leaving hips and feet alone. Apply `moves[..count]` as above. Zero means an invalid request, a missing chain
+or too little space. Both buffers then stay untouched.
+
+- Use at most one goal each for `HeadPoint`, `LeftHand` and `RightHand`. All targets are world points.
+  The misses come back in the same order. `At` is the point reached and `Remaining` the vector from there
+  to the target, both in world metres.
+- For a head point give `Offset` in the head bone's local axes, already sized. `Facing` is the world direction
+  to look in, or zero to leave it free. The face looks along model +Z at rest. After the reach the head turns
+  toward that direction, then applies the optional world rotation `Turn`. If the point has an offset,
+  the back and neck reach again with that head turn in place. Turning about the head joint leaves
+  the joint itself where it was. `FacingError` measures the angle left in radians after all turns.
+  As a target comes close to the waist the back spends more of its bend on a forward bow. This keeps it
+  from folding the other way as a target crosses under a joint. When the target and the head point are
+  nearly opposite about a joint, the solver shares its correction across the passes of both reaches.
+  In a deep bow the head lifts the chin to look forward and the back uses less of its extra room for the
+  second reach.
+- For each hand give its available `Radius` in model metres from the upper arm joint. The two shoulders
+  move together, each with its own distance to cover. A hand's `At` is the nearest point to the target within
+  that radius. The arm solver still places the hand. A head goal reserves the back. Any hand goals then
+  measure the reach left in that pose.
+- By default each back joint has 32° for a head goal, the neck 40° and the head 36°. Facing allows 35° more
+  at the head and 10° more at each joint below. For hands alone the three back joints have 30° each.
+  If the head is present it turns three quarters of the way back up, up to 55°.
+  For one hand the back bows forward up to 45°, shared 40%, 35% and 25% from the bottom up.
+  This keeps the bend on one side when a low target passes under the shoulder. If the hand still falls
+  short, the shoulder can dip or twist up to 35° within the remaining room at each joint. Both turns
+  ease off where turning barely improves the reach. Check `Remaining` even at the chosen stance.
+  For two hands the back starts with the average of the forward bends each arm needs. The shoulders
+  then reach together with the room left. Corrections ease off for low goals and near each joint's limit.
+- To prescribe the shape and room to bend, supply five `BackJoint` values from `j_sebo_a` through `j_kao`.
+  For hands alone you can give just the three back joints to leave the neck and head to the caller.
+  `Bias` turns each branch about its moved pivot in model axes before reaching. `Limit` gives the radians
+  of bend left from there. Zero holds that joint. `Extra` gives the head's facing allowance or the additional
+  room for the second reach below it. With both neck and head held, the base reaches first and the upper
+  back helps with what remains. The caller supplies any motion over time.
+
+For forward pitch alone, `BodyReach.PitchForReach` takes the starting pivots from the bottom up, their shares
+of the bend, the pitch axis, shoulder, target, reach radius and maximum pitch in radians. Use one space
+throughout. It returns zero within reach and up to the maximum otherwise.
+
+### Choosing a stance
+
+```csharp
+Span<ReachMove> moves = stackalloc ReachMove[BodyReach.MaxMoves];
+Span<ReachMiss> misses = stackalloc ReachMiss[1];
+var bounds = new ReachBounds(groundY, Rise: .055f);
+var result = BodyReach.Solve(frame, [new(ReachPoint.HeadPoint, target, offset)], bounds, moves, misses, previous);
+```
+
+Use the goals of `BendBack`, or a single `Hips` goal to compare hip positions. Give the original pose and any
+foot pins. A successful solve returns both legs and any back turns in one list. Apply only `moves[..result.MoveCount]`.
+The world misses follow the goals in order. `Remaining` on the result is for the head if present, otherwise
+the first goal. Failure leaves both output spans alone.
+
+- `new ReachBounds(groundY)` allows squatting up to 0.28 and kneeling up to 68°. Set `Drop` or `Rise` to zero
+  to disable that movement and `Sit` to null to forbid kneeling. Distances are at size one, angles in radians.
+  The ground height and optional `Surface` plane are in world space. Both knees must stay on the positive side
+  of the plane. Automatic tiptoe needs both toes and a head or hip goal.
+- `KneeStop` measures forward from the root. By default the stop is 0.02 short of the target, at most 0.60.
+  A standing knee closer than 0.10 to the stop adds cost. Kneeling normally puts the knees up to 0.12 ahead.
+  A kept kneel allows 0.03 of sway at the inferred stop. An explicit stop still applies in full.
+  For spread knees, a larger `KneeAhead` lets them advance to fit the prescribed back shape, still respecting
+  an explicit stop. `PreferredSit` centres the sitting cost around an angle and `FromBelow` penalizes reaching
+  down from above a head target. `SitForHeight` converts a hip joint height to an angle for a given spread.
+- The cost includes the bend needed from the hips, the amount of leg movement and the predicted shortfall.
+  For one hand or a head point with the usual back and no knee spread, compare stances in side view
+  on the resting skeleton. This keeps the idle's sway and a shoulder's sideways reach out of the price.
+  The estimate for a heel rise brings the hips forward by 30% of the rise and measures the knee from the
+  standing ankle. The live pose still pivots about the ball of the foot.
+  On a new search, check contact in the live pose. If the cheapest stance misses and another reaches,
+  take the cheapest one that reaches. Allow 0.002 beyond a hand's radius and 0.03 for a head point at size one.
+  For two hands it charges the shared bend once and both shortfalls separately. The live back reaches from
+  the first back joint. On the knees, `Hinge` reports the forward turn already applied at `n_hara`. It carries
+  the pelvis and back together. For one hand the pelvis takes a share of the forward reach based on
+  how far the shoulder falls short. For a low, close head goal the pelvis tips forward even when bending
+  back would cost about the same. As the pelvis tips, the hips stay within reach of both planted feet until
+  the knees take the weight. Supplying `BackJoint` values prescribes the starting shape and slack and
+  disables the automatic hinge.
+- Keep `result.Next` only when accepting the pose. `Next.Posture` gives the chosen distances and angle.
+  The same stance is tried first while the targets stay within 0.06 of where it was chosen. Beyond that,
+  a different stance must improve the cost by `Margin` (default 0.05). A forbidden or blocked stance loses
+  immediately. Pass `default` for a new interaction or after a break in posing.
+
+### Gliding to a chosen stance
+
+Keep the choice and the glide separately for each body. Start both at `default`. The choice tells you
+where to go. The glide remembers what is on screen, including the last goals and any authored joints.
+
+```csharp
+var previous = default(ReachState);
+var shown = default(ReachGlide);
+ReachPosture destination = default;
+```
+
+On each frame give the original animation and foot pins. Set `choose` for the first request and whenever
+you want a fresh choice. Give an empty `goals` span as soon as the goal disappears. Here a full glide
+takes 200 steps. Pass zero for the first frame if it should show just the animation.
+
+```csharp
+Span<ReachMove> moves = stackalloc ReachMove[BodyReach.MaxMoves];
+Span<ReachMiss> misses = stackalloc ReachMiss[3];
+if (choose && !goals.IsEmpty)
+{
+    var choice = BodyReach.Solve(frame, goals, bounds, moves, misses, previous);
+    if (choice.Next.Posture is not { } wanted)
+        return;
+    destination = wanted;
+    previous = choice.Next;
+}
+if (goals.IsEmpty && shown.Progress == 0)
+    return;
+var step = BodyReach.Glide(frame, goals, bounds, destination, firstFrame ? 0 : .005f, moves, misses, ref shown);
+if (!step.Found)
+    return;
+// Apply moves[..step.MoveCount] to this frame.
+```
+
+Apply only the glide's moves. The search is a preview. The `step` argument is the **increment per frame**
+from zero to one. Keep it small and positive in both directions. Passing one takes the whole remaining
+distance in a single frame. If you prescribe `joints`, give them to both calls.
+
+- **A different stance, halfway or at full reach.** Pass the new destination and goals straight away.
+  Keep calling with the latest request. `Glide` returns along the old path all the way to zero before
+  starting the latest one. Changing the number or order of reaching points or the joint count does the
+  same. This gives up contact during the change. Switching to `SolvePosture` partway can snap the back.
+- **Lost goals.** Keep passing empty goals until `shown.Progress` reaches zero. The glide keeps the last
+  goals and joint settings by value. While `shown.Releasing` is true, including the frame at zero,
+  `shown.Posture` and `misses[..shown.GoalCount]` still describe that reach in its original goal order.
+- **Moving goals.** With the same posture and reaching points, the glide follows the live targets. Move
+  them and any authored turns continuously. For an abrupt replacement with the same posture and points,
+  pass empty goals for one step to start releasing, then pass the replacement.
+
+At zero the animation holds, subject to the foot pins. The pelvis, back, neck and head turns come in
+together. The legs ease into the squat or heel rise. On a kneel the knees take the weight halfway through,
+then the feet can turn back. Keep the current bounds valid for the returning pose too. A blocked support
+or invalid solve leaves the glide and both buffers untouched. For a trial, pass a copy of `shown` and
+keep it only if you apply the moves.
+
+Use `SolvePosture` for a prescribed pose. Its `transfer` puts a kneel between the squat at `Drop` and
+the full sit. The back reaches at full strength even at zero transfer. Omit `hinge` to follow the goal's
+bend times `transfer`, or supply the pelvis turn to show in radians. Both prescribed calls return zero
+cost and keep only the knee directions in `Next`.
 
 ## Threads
 
@@ -582,6 +809,32 @@ Each guard's `PosedSurface` shares the surface it was given: a second limb costs
 
 `dotnet run --project Ape.Tests/Ape.Tests.csproj -c Debug -- posingtests` runs only these. They cover drags on a made
 body and on a real Miqo'te rig.
+
+`-- bodytests` checks live poses on the recorded rig and on uneven legs, including missing joints and scaled roots.
+It replays the moves through full extension, deep squats, a toe rise and a transfer onto both knees, and checks
+the hips and knees against 24 side views.
+It checks three recorded head reaches, turns about a prescribed pose, separate arm lengths and bounded pitch.
+It also replays 75 stance choices on three body shapes, compares each with the same prescribed stance,
+and checks the pelvis turn, knee stop, a blocking plane and retention.
+On the recorded skeleton, 110 targets for each hand, both hands together and a head point with and without
+a facing are checked at rest and in the idle. For a single goal a different stance must recover a miss in
+the original one. For a pair both hands must reach for the target to count.
+
+`-- bodytests <reader folder> <idle recording> [more idle recordings]` runs each idle's local turns and body
+shift on all 18 vanilla skeletons. For each joint from the hips down to the toes and up to the shoulders and
+head it compares consecutive positions against the same joint's step in the idle. The extra step allowed is
+2 mm for shallow squats, tiny drops from zero and tiptoe, and 10 mm for a held kneel and for a head or one
+or two hands reaching from a fixed stance. Targets stand still or move 3 mm per frame. The kneel uses 2 mm of sway.
+In a separate upright kneel at rest and during the idle, low targets move sideways, up or forward by 2 or
+3 mm per frame. For the head bone and an offset point, each with and without a facing, and both hands together,
+the head must move at most ten times the target step per frame.
+For glides in 200 steps the bound is 20 mm above the idle. With a head goal, one hand and both hands,
+each test goes from the animation to a standing reach, squat, tiptoe or kneel and back, then reverses
+halfway. The same bound covers replacing a kneel halfway with a squat, asking for the kneel again at
+full reach and dropping the goals. The kneels include upright and both extremes of `Sit`. For glides to and past upright, both
+`Glide` and `SolvePosture` also run with staggered foot pins from random frames of the idle. The tests
+check the foot or toe pins until the knees take the weight, then both knees against the floor. They also
+cover transfers from a squat and opposite knee directions at touchdown and at the end of the sit.
 
 `-- elbowtests` covers the placed arm, palm and collar, capsule clearance, swing repairs and choice of grip.
 
