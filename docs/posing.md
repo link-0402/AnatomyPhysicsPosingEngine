@@ -264,9 +264,11 @@ a second both ways. Even if the links or collar option go away, apply the remain
 With the option omitted the last pivot still applies.
 
 For small movements `Place` paces the automatic swing at 120 degrees a second. It tries slowing the elbow first
-to keep the hand on its spot. It also paces sudden changes in the wrist correction near a limit. Larger moves
-of the requested wrist give the arm proportionally more room. `got.Depth` measures the pose returned, so it
-can still be positive on the way out. `AskedDistance` stays that of the first wrist request before repair.
+to keep the hand on its spot. Larger moves of the requested wrist give the arm proportionally more room.
+When changing grips it keeps aiming for the requested hand turn and paces the wrist's roll and bend.
+The shortest turn between the two hands can run into the wrist's roll limit.
+`got.Depth` measures the pose returned, so it can still be positive on the way out. `AskedDistance` stays
+that of the first wrist request before repair.
 
 For two ways round, start with the one you'd normally pick and keep its identity as the target moves.
 Judge both from `default` history so the way the hand turned last frame cannot favour one over the other.
@@ -284,8 +286,10 @@ if (shown.Pose.Found)
 
 `Prefer` compares the palm miss, turn and strain before pacing. The measures on `shown` describe this frame.
 A clear hold within `Keep` stays while it reaches the point and turn. Otherwise a clear alternative can win on
-palm miss, then hand turn left, then clearance and strain. Differences within 1 mm, 1 degree and .05 of a
-joint's range count as ties.
+palm miss, then hand turn left, then clearance and strain. Changing sides takes a gain of more than 1 mm,
+5 degrees or .05 of a joint's range. A smaller gain needs help from a later measure. Lower strain alone
+can't win at the expense of the turn. Near a half turn a small sway can move the correction from one end
+of the wrist's roll to the other. The margin on palm miss includes the distance between those two spots.
 
 ## Contact with bodies
 

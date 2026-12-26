@@ -82,7 +82,8 @@ public static partial class ArmPlacer
         return placed;
     }
 
-    internal static PlacedArm Trial(ArmBones arm, in ArmHang hang, in ArmAsked asked, in ArmPlaceHistory previous, float seconds, out ArmPlaceHistory state)
+    internal static PlacedArm Trial(ArmBones arm, in ArmHang hang, in ArmAsked asked, in ArmPlaceHistory previous, float seconds, out ArmPlaceHistory state,
+        bool followTurn = true)
     {
         state = previous;
         if (!Usable(hang, asked.Wrist, asked.Elbow, asked.Hand))
@@ -124,7 +125,10 @@ public static partial class ArmPlacer
         // Past those ends the nearest turn a wrist has can lie far from the last one: there it goes over at its own pace, not at once.
         if (state.Wrist is { } last)
         {
-            var most = TurnPace * seconds * ArmRig.Degree + 2 * MathF.Acos(Math.Clamp(MathF.Abs(Quaternion.Dot(turned, last.Asked)), 0, 1)) * 1.5f;
+            var most = TurnPace * seconds * ArmRig.Degree;
+            // A paced change of grip already has its share of the frame. Don't add the whole jump again.
+            if (followTurn)
+                most += 2 * MathF.Acos(Math.Clamp(MathF.Abs(Quaternion.Dot(turned, last.Asked)), 0, 1)) * 1.5f;
             var (roll, aside) = (wrist.X - last.Shown.X, (wrist - last.Shown) with { X = 0 });
             if (MathF.Abs(roll) > most)
                 wrist.X = last.Shown.X + most * MathF.Sign(roll);

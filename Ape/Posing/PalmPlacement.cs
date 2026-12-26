@@ -21,6 +21,7 @@ public readonly record struct PalmPlacement(PlacedArm Pose, ArmStrain Take, Vect
     public Quaternion CollarDelta { get; init; } = Quaternion.Identity;
 
     // Prefer compares where each way will end up. The public measures belong to the arm shown this frame.
+    internal float RollGap { get; init; }
     internal (float Miss, float Turn, float Keep, float Take)? Unpaced { get; init; }
     internal (float Miss, float Turn, float Keep, float Take) Settled => Unpaced ?? (Miss, TurnMiss, Pose.Strain.Most, Take.Most);
 }
@@ -46,6 +47,7 @@ public static partial class ArmPlacer
         var wanted = Quaternion.Normalize(goal.Hand);
         var best = new PalmPlacement { AskedDistance = distance };
         var bestWrist = wrist;
+        float rollGap = 0;
         // Pacing each guess from the last corrected wrist can make two corrections trade places every frame.
         for (int pass = 0; pass < 4; pass++)
         {
@@ -54,6 +56,12 @@ public static partial class ArmPlacer
             if (!pose.Found)
                 break;
             var offset = Vector3.Transform(goal.InHand, pose.Arm.Hand);
+            // Near a half turn the correction can land on either roll stop. Allow the distance between the two spots.
+            if (tried.Wrist is { } joint && MathF.Abs(joint.Shown.X) == MostRoll)
+            {
+                var radius = Vector3.Cross(offset, Vector3.Transform(Vector3.UnitX, pose.Arm.Fore)).Length();
+                rollGap = MathF.Max(rollGap, 2 * radius * MathF.Sin(MostRoll));
+            }
             var actual = pose.Arm.Wrist + offset;
             var miss = Vector3.Distance(goal.Point, actual);
             if (!float.IsFinite(miss))
@@ -79,7 +87,7 @@ public static partial class ArmPlacer
         }
         if (!best.Pose.Found)
             return best;
-        best = best with { Take = ArmLimits.Take(arm.Angles(best.Pose.Arm) with { Aside = 0 }) };
+        best = best with { Take = ArmLimits.Take(arm.Angles(best.Pose.Arm) with { Aside = 0 }), RollGap = rollGap };
         if (start == default)
             return best;
 
@@ -90,7 +98,7 @@ public static partial class ArmPlacer
             return best with { Pose = shown };
         var point = shown.Arm.Wrist + Vector3.Transform(goal.InHand, shown.Arm.Hand);
         return new(shown, ArmLimits.Take(arm.Angles(shown.Arm) with { Aside = 0 }), point, Vector3.Distance(goal.Point, point),
-            TurnMiss(wanted, shown.Arm.Hand), distance) { Unpaced = best.Settled };
+            TurnMiss(wanted, shown.Arm.Hand), distance) { Unpaced = best.Settled, RollGap = rollGap };
     }
 
     private static float TurnMiss(Quaternion wanted, Quaternion got)

@@ -51,6 +51,8 @@ static class ElbowTests
         PlacedHolds();
         KeptWay();
         StillPalms();
+        JumpingPalms();
+        SwayingWays();
         PlacedBreathing();
         PlacedBadly();
         SwungHelper();
@@ -1426,6 +1428,9 @@ static class ElbowTests
         PalmPlacement Bent(float degrees) => ArmPlacer.Trial(arm, hang, goal with { Point = current.Pose.Arm.Wrist, InHand = default,
             Hand = goal.Hand * Quaternion.CreateFromAxisAngle(Vector3.UnitZ, degrees * Degree) }, default, 0, out _);
         var (near, far) = (Bent(110), Bent(140));
+        var close = Bent(114);
+        Check("four degrees alone don't change sides and a worse turn can't win on strain",
+            close.TurnMiss > near.TurnMiss + 3 && !ArmPlacer.Prefer(close, near) && !ArmPlacer.Prefer(near, close with { Take = default }));
         Check("tied at the wrist limit the smaller turn left wins, and a palm miss comes first",
             MathF.Abs(near.Pose.Strain.Most - far.Pose.Strain.Most) < .001f && ArmPlacer.Prefer(far, near) && !ArmPlacer.Prefer(near, far) &&
             ArmPlacer.Prefer(near with { Miss = .004f }, far) && !ArmPlacer.Prefer(far, near with { Miss = .004f }));
@@ -1511,6 +1516,107 @@ static class ElbowTests
             $"{switched} chose the second way, {flipped} of {pairs} changed again");
         Check("a still palm past its turn keeps its corrected arm", limited > 1000 && moved > 500 && wrist < .00001f && elbow < .00001f && hand < .01f,
             $"{limited} limited, wrist {wrist * 1000:F3} mm, elbow {elbow * 1000:F3} mm, hand {hand:F3} degrees");
+    }
+
+    static void JumpingPalms()
+    {
+        const int fps = 60, limit = 3 * fps;
+        var body = PosingTests.Read.Value.Idle;
+        var random = new Random(87);
+        float Signed() => 2 * random.NextSingle() - 1;
+        Vector3 Unit() => Vector3.Normalize(new Vector3(Signed(), Signed(), Signed()));
+        foreach (int degrees in new[] { 180, 90, 40 })
+        {
+            int tried = 0, arrived = 0, latest = 0, moved = 0;
+            long bytes = 0;
+            float worst = 0;
+            foreach (var side in new[] { "_l", "_r" })
+            {
+                var arm = Arm(body, side);
+                var hang = Hang(body, arm);
+                var drawn = body.Pose[arm.Hand].Rotation;
+                int count = 0;
+                for (int i = 0; i < 4000 && count < 500; i++)
+                {
+                    var way = Vector3.Normalize(new Vector3(Signed(), Signed() - .3f, random.NextSingle()));
+                    var wrist = hang.Shoulder + way * (hang.Upper + hang.Fore) * (.4f + .5f * random.NextSingle());
+                    var fore = ArmPlacer.Bend(arm, hang, wrist, default, arm.Zero.HandRest).Arm.Fore;
+                    var turn = ArmPose.Jointed(arm.Zero.HandRest, fore, new(2.9f * Signed(), .4f * Signed(), .4f * Signed()));
+                    var offset = i % 2 == 0 ? new Vector3(.075f, -.01f, 0) : default;
+                    PalmGoal goal = new(wrist + Vector3.Transform(offset, turn), turn, offset, default, 0);
+                    var target = ArmPlacer.Trial(arm, hang, goal, default, 0, out _);
+                    if (!target.Pose.Found || target.Pose.Strain.Most > 1 || target.TurnMiss > .001f || target.Miss > 1e-5f) continue;
+                    count++;
+                    tried++;
+                    // Half the reversals are the two ways round a grip. The rest turn about arbitrary axes.
+                    var axis = degrees == 180 && count <= 250 ? Vector3.UnitY : Unit();
+                    var from = goal with
+                    {
+                        Hand = turn * Quaternion.CreateFromAxisAngle(axis, degrees * Degree),
+                        Point = degrees == 40 ? goal.Point + .05f * Unit() : goal.Point
+                    };
+                    var last = ArmPlacer.Place(arm, hang, from, default, 0, out var history, [], 1, drawn);
+                    int at = 0;
+                    long before = GC.GetAllocatedBytesForCurrentThread();
+                    for (int frame = 1; frame <= limit + 5; frame++)
+                    {
+                        var now = ArmPlacer.Place(arm, hang, goal, history, 1f / fps, out history, [], 1, drawn);
+                        worst = MathF.Max(worst, Degrees(last.Pose.Arm.Hand, now.Pose.Arm.Hand));
+                        if (at == 0 && now.Pose.Arm == target.Pose.Arm)
+                            at = frame;
+                        if (at > 0 && now.Pose.Arm != target.Pose.Arm)
+                            moved++;
+                        if (at > 0 && frame == at + 5) break;
+                        last = now;
+                    }
+                    bytes += GC.GetAllocatedBytesForCurrentThread() - before;
+                    if (at > 0 && at <= limit) arrived++;
+                    latest = Math.Max(latest, at);
+                }
+            }
+            Check($"after a jump of {degrees} degrees{(degrees == 40 ? " and 5 cm" : "")} a comfortable palm arrives and stays",
+                tried == 1000 && arrived == tried && moved == 0 && worst <= 15 && bytes == 0,
+                $"{arrived} of {tried} in {latest} frames, {moved} moved again, fastest turn {worst:F1} degrees a frame, {bytes} B");
+        }
+    }
+
+    static void SwayingWays()
+    {
+        var body = PosingTests.Read.Value.Idle;
+        var random = new Random(53);
+        float Signed() => 2 * random.NextSingle() - 1;
+        Vector3 Unit() => Vector3.Normalize(new Vector3(Signed(), Signed(), Signed()));
+        int pairs = 0, switched = 0, flipped = 0;
+        foreach (var side in new[] { "_l", "_r" })
+        {
+            var arm = Arm(body, side);
+            var hang = Hang(body, arm);
+            for (int i = 0; i < 10000; i++)
+            {
+                var way = Vector3.Normalize(new Vector3(Signed(), Signed() - .3f, random.NextSingle()));
+                var point = hang.Shoulder + way * (hang.Upper + hang.Fore) * (.4f + .5f * random.NextSingle());
+                var turn = Quaternion.CreateFromYawPitchRoll(Signed() * MathF.PI, Signed() * MathF.PI, Signed() * MathF.PI);
+                var offset = i % 2 == 0 ? new Vector3(.075f, -.01f, 0) : default;
+                var drift = .002f * Unit();
+                var axis = Unit();
+                // If each can displace the other somewhere in the cycle, repeating it flips the hand back and forth.
+                bool first = false, second = false;
+                for (int by = -1; by <= 1; by++)
+                {
+                    PalmGoal ask = new(point + by * drift, Quaternion.CreateFromAxisAngle(axis, by * Degree) * turn, offset, default, 0);
+                    var other = ask with { Hand = ask.Hand * new Quaternion(0, 1, 0, 0) };
+                    var a = ArmPlacer.Trial(arm, hang, ask, default, 0, out _);
+                    var b = ArmPlacer.Trial(arm, hang, other, default, 0, out _);
+                    first |= ArmPlacer.Prefer(b, a);
+                    second |= ArmPlacer.Prefer(a, b);
+                }
+                pairs++;
+                if (second) switched++;
+                if (first && second) flipped++;
+            }
+        }
+        Check("two ways round keep their side on a sway of 1 degree and 2 mm", pairs == 20000 && switched > 4000 && flipped == 0,
+            $"{switched} chose the second way, {flipped} of {pairs} changed back");
     }
 
     /// <summary>A still arm on a breathing body, its elbow swung by hand: it breathes too, and doesn't wave.</summary>

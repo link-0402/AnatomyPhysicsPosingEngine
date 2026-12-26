@@ -5,7 +5,7 @@ namespace Ape.Posing;
 public static partial class ArmPlacer
 {
     // Differences worth changing the way round for, in metres, degrees and shares of a joint's range.
-    private const float MissMargin = .001f, TurnMargin = 1, StrainMargin = .05f;
+    private const float MissMargin = .001f, TurnMargin = 5, StrainMargin = .05f;
 
     /// <summary>
     /// Whether to leave the current way round for another. Start with the caller's usual pick and keep its identity
@@ -22,10 +22,15 @@ public static partial class ArmPlacer
         if (current.Depth <= LimbClear.Sinks && a.Miss <= MissMargin && a.Turn <= TurnMargin && a.Keep <= 1)
             return false;
         var b = other.Settled;
-        if (MathF.Abs(a.Miss - b.Miss) > MissMargin)
-            return b.Miss < a.Miss;
-        if (MathF.Abs(a.Turn - b.Turn) > TurnMargin)
-            return b.Turn < a.Turn;
+        // A smaller gain needs help from the next measure. Don't trade a worse turn for less strain.
+        if (a.Miss - b.Miss > MissMargin + current.RollGap + other.RollGap)
+            return true;
+        if (b.Miss > a.Miss + 1e-5f)
+            return false;
+        if (a.Turn - b.Turn > TurnMargin)
+            return true;
+        if (b.Turn > a.Turn + .001f)
+            return false;
         if (other.Depth + LimbClear.Sinks < current.Depth)
             return true;
         return MathF.Abs(a.Take - b.Take) > StrainMargin && b.Take < a.Take;
@@ -154,6 +159,7 @@ public static partial class ArmPlacer
             var last = previous.Shown;
             var wanted = shown.Pose.Arm;
             float time = MathF.Max(elapsed, Vector3.Distance(previous.Aim, Wrist(goal)) / WristSpeed);
+            float turn = MathF.Min(time * HandSpeed, elapsed * TurnPace);
             float share = 1;
             var pose = shown.Pose;
             var state = next;
@@ -162,18 +168,21 @@ public static partial class ArmPlacer
             for (int i = 0; i < 6; i++)
             {
                 var at = pose.Arm;
-                float handTime = MathF.Max(Vector3.Distance(last.Wrist, at.Wrist) / WristSpeed, TurnMiss(last.Hand, at.Hand) / HandSpeed);
+                float handTime = Vector3.Distance(last.Wrist, at.Wrist) / WristSpeed;
+                float angle = TurnMiss(last.Hand, at.Hand);
                 float elbowTime = MathF.Max(Vector3.Distance(last.Elbow, at.Elbow) / ElbowSpeed, MathF.Abs(pose.Swing - lastSwing) / SwingSpeed);
                 float need = MathF.Max(handTime, elbowTime);
-                if (need <= time + 1e-5f)
+                if (need <= time + 1e-5f && angle <= turn + .001f)
                     break;
                 // Give the hand priority. If its travel plus the swing is too much, halve just the swing first.
-                keep &= handTime <= time + 1e-5f && i < 2;
-                share *= keep && i > 0 ? .5f : time / need;
+                keep &= handTime <= time + 1e-5f && angle <= turn + .001f && i < 2;
+                float travel = need > time ? time / need : 1;
+                float rotation = angle > turn ? turn / angle : 1;
+                share *= keep && i > 0 ? .5f : MathF.Min(travel, rotation);
                 var wrist = keep ? wanted.Wrist : Vector3.Lerp(last.Wrist, wanted.Wrist, share);
-                var hand = keep ? wanted.Hand : Quaternion.Slerp(last.Hand, wanted.Hand, share);
-                ArmAsked step = new(wrist, hand, goal.Elbow, float.Lerp(lastSwing, shown.Pose.Swing, share));
-                pose = Trial(arm, Turn(hang, pivot, shown.CollarDelta), step, previous, elapsed * share, out state);
+                // The short arc between hands can go through the roll stop. Pace the wrist in its own axes.
+                ArmAsked step = new(wrist, goal.Hand, goal.Elbow, float.Lerp(lastSwing, shown.Pose.Swing, share));
+                pose = Trial(arm, Turn(hang, pivot, shown.CollarDelta), step, previous, elapsed * share, out state, followTurn: false);
             }
             if (share == 1)
                 return shown;
