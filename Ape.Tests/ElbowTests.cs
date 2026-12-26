@@ -54,6 +54,7 @@ static class ElbowTests
         KeptWay();
         StillPalms();
         SwitchedPalms();
+        TurningPalms();
         JumpingPalms();
         SwayingWays();
         PlacedBreathing();
@@ -1752,6 +1753,46 @@ static class ElbowTests
         }
         Check("a switch at the roll limit reaches the better palm in Trial and Place", tried > 100 && stuck == 0 && bytes == 0,
             $"{stuck} stuck in {tried} switches, {latest} frames, {worst * 1000:F2} mm and {angle:F2} degrees extra, {bytes} B");
+    }
+
+    static void TurningPalms()
+    {
+        var body = PosingTests.Read.Value.Idle;
+        foreach (int fps in new[] { 30, 60, 144 })
+        foreach (float hz in new[] { 1f, 2, 3.3f })
+        {
+            float trial = 0, shown = 0, apart = 0;
+            bool found = true;
+            long bytes = 0;
+            foreach (var side in new[] { "_l", "_r" })
+            {
+                var arm = Arm(body, side);
+                var hang = Hang(body, arm);
+                var start = ArmTurns.Of(arm, body.Pose);
+                var rest = ArmPlacer.Bend(arm, hang, start.Wrist, start.Off, arm.Zero.HandRest).Arm.Hand;
+                foreach (var axis in new[] { Vector3.UnitX, Vector3.UnitZ })
+                {
+                    ArmPlaceHistory plain = default, placed = default;
+                    long before = GC.GetAllocatedBytesForCurrentThread();
+                    for (int i = 0; i <= 2 * fps; i++)
+                    {
+                        float turn = 40 * Degree * MathF.Sin(MathF.Tau * hz * i / fps);
+                        var hand = Quaternion.Normalize(rest * Quaternion.CreateFromAxisAngle(axis, turn));
+                        PalmGoal goal = new(start.Wrist, hand, default, start.Off, 0);
+                        var a = ArmPlacer.Trial(arm, hang, goal, plain, 1f / fps, out plain);
+                        var b = ArmPlacer.Place(arm, hang, goal, placed, 1f / fps, out placed, [], 1, start.Hand);
+                        found &= a.Pose.Found && b.Pose.Found;
+                        trial = MathF.Max(trial, Degrees(hand, a.Pose.Arm.Hand));
+                        shown = MathF.Max(shown, Degrees(hand, b.Pose.Arm.Hand));
+                        apart = MathF.Max(apart, Degrees(a.Pose.Arm.Hand, b.Pose.Arm.Hand));
+                    }
+                    bytes += GC.GetAllocatedBytesForCurrentThread() - before;
+                }
+            }
+            Check($"a hand turning 40 degrees either way at {hz} Hz keeps up at {fps} fps with the wrist still",
+                found && trial < .001f && apart < .001f && bytes == 0,
+                $"Trial {trial:F4}, Place {shown:F4} degrees off, {bytes} B");
+        }
     }
 
     static void JumpingPalms()

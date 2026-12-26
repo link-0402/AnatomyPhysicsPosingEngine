@@ -96,7 +96,7 @@ public static partial class ArmPlacer
                 shown = Pace(shown, pivot, ref next);
             next.Clearing = repair.Pose.Found && (next.Fit != default || next.Swing != 0);
             next.Blocked = blocked;
-            next.Aim = Wrist(goal);
+            next.Aim = (Wrist(goal), goal.Hand);
             return shown;
         }
 
@@ -194,8 +194,12 @@ public static partial class ArmPlacer
         {
             var last = previous.Shown;
             var wanted = shown.Pose.Arm;
-            float time = MathF.Max(elapsed, Vector3.Distance(previous.Aim, Wrist(goal)) / WristSpeed);
+            float time = MathF.Max(elapsed, Vector3.Distance(previous.Aim.Wrist, Wrist(goal)) / WristSpeed);
             float turn = MathF.Min(time * HandSpeed, elapsed * TurnPace);
+            // A hand can turn quickly on the spot. Beyond both rates together, treat it as a change of grip.
+            float asked = TurnMiss(previous.Aim.Hand, goal.Hand);
+            if (asked <= elapsed * (TurnPace + HandSpeed))
+                turn = MathF.Max(turn, asked);
             float share = 1;
             var pose = shown.Pose;
             var state = next;

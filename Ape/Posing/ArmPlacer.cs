@@ -28,8 +28,8 @@ public record struct ArmPlaceHistory
     // Only an automatic repair should stay when the arm is just touching.
     internal bool Clearing { get; set; }
     internal int? Blocked { get; set; }
-    // The wrist requested and the joints actually shown, for pacing a repair.
-    internal Vector3 Aim { get; set; }
+    // The wrist and hand requested and the joints actually shown, for pacing a repair.
+    internal (Vector3 Wrist, Quaternion Hand) Aim { get; set; }
     internal (Vector3 Wrist, Vector3 Elbow, Quaternion Hand) Shown { get; set; }
     /// <summary>The upper arm's roll as the shoulder's helper goes by it, radians: on from the last, not starting anew at a half turn.</summary>
     internal float? Roll { get; set; }
@@ -159,7 +159,7 @@ public static partial class ArmPlacer
             upperRoll = rolled + Math.Clamp(to - rolled, -TurnPace * seconds * ArmRig.Degree, TurnPace * seconds * ArmRig.Degree);
         }
         state.Roll = upperRoll;
-        state.Aim = asked.Wrist;
+        state.Aim = (asked.Wrist, asked.Hand);
         state.Shown = (bent.Wrist, bent.Elbow, bent.Hand);
         return Whole(arm, bent, hinged, upperRoll, wrist.X, swing, room);
     }

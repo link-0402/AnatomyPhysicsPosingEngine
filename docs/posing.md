@@ -276,7 +276,8 @@ With the option omitted the last pivot still applies.
 
 For small movements `Place` paces the automatic swing at 120 degrees a second. It tries slowing the elbow first
 to keep the hand on its spot. Larger moves of the requested wrist give the arm proportionally more room.
-When changing grips it keeps aiming for the requested hand turn and paces the wrist's roll and bend.
+Even with the wrist still, the hand can follow a requested turn of up to 900 degrees a second.
+A faster change counts as a grip switch. The arm keeps aiming for the requested hand turn and paces the wrist's roll and bend.
 The shortest turn between the two hands can run into the wrist's roll limit.
 `got.Depth` measures the pose returned, so it can still be positive on the way out. `AskedDistance` stays
 that of the first wrist request before repair.
