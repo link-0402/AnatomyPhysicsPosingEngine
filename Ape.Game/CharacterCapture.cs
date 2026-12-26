@@ -136,17 +136,17 @@ public sealed unsafe class CharacterCapture {
 
     /// <summary>
     /// For a LivePose prepared with this outfit and its snapshot. False leaves the last pose intact, including
-    /// when a redraw has replaced the character or one of its skeletons. No first-frame allocation or animation gate.
+    /// when a redraw has replaced the character or one of its skeletons. Call once a frame, after animation.
     /// </summary>
     public bool Pose(nint character, Outfit outfit, LivePose into, int[]? only = null) {
-        var drawn = DrawnBase(character);
-        if (drawn == null || !into.Matches(outfit, Scan(drawn, character, false).Signature)) return false;
+        var drawn = Animated(character);
+        if (!into.Matches(outfit, drawn == null ? 0 : Scan(drawn, character, false).Signature)) return false;
         return Pose(drawn->Skeleton, outfit.Map!, into, only);
     }
 
-    internal static bool Pose(nint character, OutfitMap map, LivePose into, int[] only) {
-        var drawn = DrawnBase(character);
-        return drawn != null && Pose(drawn->Skeleton, map, into, only);
+    internal static bool Pose(nint character, ulong draw, OutfitMap map, LivePose into, int[] only) {
+        var drawn = Animated(character);
+        return into.Ready(drawn == null ? 0 : draw) && Pose(drawn->Skeleton, map, into, only);
     }
 
     static bool Pose(Skeleton* skeleton, OutfitMap map, LivePose into, int[]? only) {
@@ -164,15 +164,7 @@ public sealed unsafe class CharacterCapture {
 
     bool Pose(nint character, Bone[] body, int[]? only, LivePose into) {
         var human = Drawn(character);
-        if (human == null) {
-            into.Drawn = 0;
-            return false;
-        }
-        // The first frame can still be the bind pose.
-        if (into.Drawn != (nint)human) {
-            into.Drawn = (nint)human;
-            return false;
-        }
+        if (!into.Ready((ulong)human)) return false;
         var skeleton = human->Skeleton;
         int count = Partials(skeleton);
         bool same = into.Body == body && into.Partials.Count == count;
@@ -225,12 +217,16 @@ public sealed unsafe class CharacterCapture {
     // The game makes the object first, then loads into it, and gives the body its first animation
     // in the frame it shows it or the next.
     static Human* Drawn(nint character) {
+        var drawn = Animated(character);
+        return drawn != null && drawn->GetModelType() == CharacterBase.ModelType.Human ? (Human*)drawn : null;
+    }
+
+    static CharacterBase* Animated(nint character) {
         var drawn = DrawnBase(character);
-        if (drawn == null || drawn->GetModelType() != CharacterBase.ModelType.Human) return null;
-        var human = (Human*)drawn;
-        var body = &human->Skeleton->PartialSkeletons[0];
+        if (drawn == null) return null;
+        var body = &drawn->Skeleton->PartialSkeletons[0];
         var animated = body->GetHavokAnimatedSkeleton(0);
-        return animated != null && animated->AnimationControls.Length > 0 && Readable(body->GetHavokPose(0)) != null ? human : null;
+        return animated != null && animated->AnimationControls.Length > 0 && Readable(body->GetHavokPose(0)) != null ? drawn : null;
     }
 
     static int Partials(Skeleton* skeleton) =>

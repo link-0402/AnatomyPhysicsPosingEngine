@@ -112,7 +112,8 @@ if (capture.Pose(address, outfit, pose))
 It distinguishes occupants, draw objects, model handles and partial skeletons. A file overwritten in place
 still needs explicit invalidation. Two copies of a character can share an outfit. Give each its own pose.
 Preparing it checks the slots, partial numbers and local references against the binding. Each update checks
-the draw and the live skeleton before writing. A failed update leaves the last matrices intact.
+the draw and the live skeleton before writing. Call once a frame. Pose waits for animation controls and
+skips the first frame with them, which can still show the bind pose. A failed update leaves the last matrices intact.
 
 ## Many people
 
@@ -176,24 +177,27 @@ Use `new LiveCrowd(capture, source)` when the plugin already follows outfits. Im
 two immediate calls on the frame thread. The crowd uses the same worker, priority and expiry as above.
 It never copies models or asks for paths in this mode.
 
-- `Current(address)` looks up an `OutfitVersion`. Give each occupant and draw a nonzero signature even
-  before anyone has asked for it. Change it on a redraw, replacement or change of resolved paths or files.
-  Return zero while undrawn. The revision is zero before binding and for measures alone. Once bound, use
-  `outfit.Revision`. Keep the version available after letting the geometry go.
+- `Current(address)` looks up an `OutfitVersion(Draw, Content)`. Give each occupant and draw its own
+  nonzero `Draw`, changing it even on a redraw at the same address. Return zero while undrawn.
+  Give equal resolved outfits the same `Content` across draws. Include race, partial skeletons and their
+  references, ordered slots, masks, hidden gear, resolved paths and file changes, including the race file.
+  While resolving, use a temporary value unique to that request. Binding and letting go of the skin
+  leave both numbers alone.
 - `Acquire(address, hits)` requests a measurement, with a surface if `hits` is true. Return
   `OutfitAnswer.Pending` while preparing. The next person can go first and this one can be asked again
   next frame. `OutfitAnswer.Failed(version, reason)` uses the ordinary retry delay.
-- For a skin in use, return `OutfitAnswer.Ready(signature, outfit)`. The job keeps its own reference.
+- For a skin in use, return `OutfitAnswer.Ready(version, outfit)`. The job keeps its own reference.
   Measures, late hits and an inspector using `outfit.Body` share that binding and projection.
-- For measures alone, make the answer once on a worker with `capture.Reader.PrepareMeasures(signature, input)`.
+- For measures alone, make the answer once on a worker with `capture.Reader.PrepareMeasures(version, input)`.
   This copies the resolved slots and skeletons. Keep that answer for a later request. The reading thread uses
   an existing binding if one is alive, otherwise it binds in temporary buffers. After measuring, only the
   measures and pose map stay in the crowd. Later hits can bind again from the same copy.
 
-Publish the answer's `Version` with it. The crowd checks the version on acquisition and again before giving
-out a result. A new draw starts without the old measures. `ReadAgain` discards a pending result. The source
-owns file invalidation. Disposing the crowd drops queued and completed jobs. A running job finishes unseen
-and lets go of its buffers.
+Publish the answer's `Version` with it. A mismatch on acquisition shows in `Failure`. The crowd checks
+both numbers again before giving out a result. Draws in known clothes get the measures immediately.
+On the same draw the old measures, pose map and requested surface stay until replaced, including during
+`ReadAgain`. The source owns file invalidation. Disposing the crowd drops queued and completed jobs.
+A running job finishes unseen and lets go of its buffers.
 
 ## A model before it is worn
 
@@ -414,7 +418,7 @@ off the mesh or faces in. A grown body needs a neck, and nipples have to be ther
 A third has one body in six of the game's tops.
 
 `crowdtests` measures made-up bodies the light way and runs `LiveCrowd`'s rules on a made-up game. It checks
-pending requests, failure and retry, late surfaces, redraw during a job, revision changes and disposal.
+pending requests, failure and retry, late surfaces, shared clothes, redraw during a job, file changes and disposal.
 `crowd <folder>...` compares both
 ways on the real ones to the bit and measures a crowd. `crowddigest <folder>...` prints a number for everything read, to compare
 two versions of the library.

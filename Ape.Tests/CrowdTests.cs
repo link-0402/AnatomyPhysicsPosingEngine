@@ -460,9 +460,9 @@ static class CrowdTests
             if (!SpinWait.SpinUntil(() => crowd.Finished, 10_000)) throw new TimeoutException();
             Update(who);
         }
-        source.Versions[1] = new(1, 0);
+        source.Versions[1] = new(1, 1);
         source.Answers[1] = OutfitAnswer.Pending;
-        source.Set(2, OutfitAnswer.Ready(2, outfit));
+        source.Set(2, OutfitAnswer.Ready(new(2, 2), outfit));
         Update(1, 2);
         now += 150;
         Update(1, 2);
@@ -474,7 +474,7 @@ static class CrowdTests
         for (int i = 0; i < 30; i++) Update(1, 2);
         bool quiet = GC.GetAllocatedBytesForCurrentThread() == bytes;
         Check("pending polls make no garbage and cost no retry", quiet && source.Requests > asks);
-        source.Set(1, OutfitAnswer.Ready(1, outfit));
+        source.Set(1, OutfitAnswer.Ready(new(1, 1), outfit));
         crowd.WantHits(1, now);
         Update(1, 2);
         Finish(1, 2);
@@ -494,7 +494,52 @@ static class CrowdTests
         Update(1, 2);
         Check("the hit expires before the outfit", crowd.Find(2)!.Hits == null && crowd.Find(2)!.Measures == outfit.Measures);
 
-        source.Set(3, OutfitAnswer.Failed(new(3, 0), "unavailable"));
+        var empty = new BodyReader(files.GetValueOrDefault);
+        source.Answers[2] = empty.PrepareMeasures(new(22, 2), input);
+        crowd.WantHits(2, now);
+        Update(2);
+        Check("late hits for another draw report the mismatch without losing measures",
+            crowd.Find(2) is { Hits: null, Failure: not null } mismatch && mismatch.Measures == outfit.Measures && !crowd.Reading);
+        source.Answers[2] = empty.PrepareMeasures(new(2, 2), input);
+        Update(2);
+        Finish(2);
+        Check("late hits after eviction can use a copy", crowd.Find(2) is { Hits: not null, Failure: null } again &&
+            again.Measures == outfit.Measures && empty.FilesRead > 0);
+        source.Set(2, OutfitAnswer.Ready(new(20, 2), outfit));
+        asks = source.Requests;
+        room.Guests[2] = new(2, 202, 99);
+        Update(2);
+        Check("the same clothes are ready on the first frame of a redraw", crowd.Find(2) is { Hits: not null } redrawn &&
+            redrawn.Measures == outfit.Measures && redrawn.Pose != b && source.Requests == asks);
+        crowd.ReadAgain(2);
+        Update(2);
+        Check("asking again keeps the measures and hits until replaced", crowd.Find(2) is { Hits: not null } waiting &&
+            waiting.Measures == outfit.Measures && waiting.Map == outfit.Map);
+
+        nint[] group = [10, 11, 12, 13, 14, 15, 16, 17, 18, 19];
+        foreach (int i in group)
+        {
+            room.Guests[i] = new((uint)i, 100 + i, 99);
+            source.Set(i, OutfitAnswer.Ready(new((ulong)i, 10), outfit));
+        }
+        Update(group);
+        crowd.WantHits(19, now);
+        now += 150;
+        Update(group);
+        Finish(group);
+        Check("ten draws share one reading including the last one's hits", source.Requests == asks + 1 &&
+            group.All(i => crowd.Find(i)!.Measures == outfit.Measures) && crowd.Find(19)!.Hits != null);
+        source.Versions[19] = new(19, 11);
+        source.Answers[19] = OutfitAnswer.Pending;
+        Update(group);
+        Check("different files on the same draw keep the old pose map and surface while waiting",
+            crowd.Find(19) is { Hits: not null } changing && changing.Map == outfit.Map && changing.Measures == outfit.Measures);
+        source.Versions[19] = new(119, 11);
+        Update(group);
+        Check("another draw at the same address cannot borrow those measures",
+            crowd.Find(19) is { Measures: null, Map: null, Hits: null });
+
+        source.Set(3, OutfitAnswer.Failed(new(3, 3), "unavailable"));
         Update(3);
         now += 150;
         Update(3);
@@ -503,7 +548,7 @@ static class CrowdTests
         Update(3);
         Check("failure gives a reason and waits to retry", source.Requests == asks && crowd.Find(3) is { Failure: "unavailable" });
         var light = input.Copy();
-        source.Set(3, reader.PrepareMeasures(3, light));
+        source.Set(3, reader.PrepareMeasures(new(3, 3), light));
         light.Partials[0].Skeleton.Bones[0] = "changed";
         now += 1100;
         Update(3);
@@ -511,25 +556,28 @@ static class CrowdTests
         Check("a copied request finds an active skin even if the caller changed the input", crowd.Find(3) is { Failure: null } third &&
             third.Measures == outfit.Measures && third.Pose.Map == outfit.Map.Indices);
 
-        // Change the revision without changing what the draw is called, between completion and collection.
-        source.Set(4, OutfitAnswer.Ready(4, outfit));
+        // Change a file on the same draw between completion and collection.
+        source.Set(4, OutfitAnswer.Ready(new(4, 4), outfit));
         Update(4);
         now += 150;
         Update(4);
         int known = crowd.Known;
         reader.Invalidate(input.Slots[0].Model.File);
         var replacement = Task.Run(() => reader.Open(input)).Result;
-        source.Versions[4] = new(4, replacement.Revision);
+        source.Versions[4] = new(4, 44);
         Finish(4);
-        Check("a finished job and a late answer for the previous revision are both refused",
+        Check("a finished job for the previous files is refused",
             replacement != outfit && crowd.Find(4)!.Measures == null && !crowd.Reading && crowd.Known == known);
-        source.Set(4, OutfitAnswer.Ready(4, replacement));
         now += 150;
         Update(4);
+        Check("a mismatched answer explains why the crowd cannot read", crowd.Find(4)!.Failure?.Contains("version") == true);
+        source.Set(4, OutfitAnswer.Ready(new(4, 44), replacement));
+        Update(4);
         Finish(4);
-        Check("the new revision can publish", crowd.Find(4)!.Measures == replacement.Measures);
+        Check("the new files can publish without a retry delay", crowd.Find(4) is { Failure: null } fourth &&
+            fourth.Measures == replacement.Measures);
 
-        source.Set(5, reader.PrepareMeasures(5, input with { Partials = [] }));
+        source.Set(5, reader.PrepareMeasures(new(5, 5), input with { Partials = [] }));
         Update(5);
         now += 150;
         Update(5);
@@ -539,23 +587,27 @@ static class CrowdTests
         reader.Forget();
         started.Reset();
         resume.Reset();
-        source.Set(5, reader.PrepareMeasures(5, input));
+        source.Set(5, reader.PrepareMeasures(new(5, 5), input));
         Update(5);
         now += 150;
         Update(5);
         bool running = started.Wait(5000);
         known = crowd.Known;
-        room.Guests[5] = new(5, 205, 99);
-        source.Versions[5] = new(6, 0);
+        source.Versions[5] = new(6, 5);
         Update(5);
         resume.Set();
         Finish(5);
         Check("a draw that changed during a reading leaves no result", running && !onFrame &&
             crowd.Find(5)!.Measures == null && crowd.Known == known);
-        source.Set(5, reader.PrepareMeasures(6, input));
+        source.Set(5, reader.PrepareMeasures(new(6, 5), input));
         now += 150;
         Update(5);
+        source.Set(5, OutfitAnswer.Ready(new(6, 5), replacement));
         Finish(5);
+        Check("binding during a measure keeps its answer", crowd.Find(5)!.Measures != null && !crowd.Reading);
+        source.Set(5, reader.PrepareMeasures(new(6, 5), input));
+        Update(5);
+        Check("evicting a binding keeps the measures", crowd.Find(5)!.Measures != null);
         var measured = crowd.Find(5)!;
         var kept = measured.Measures;
         Check("measuring alone keeps the pose map but no files, body or binding", kept != null && measured.Pose.Map != null &&

@@ -71,7 +71,7 @@ public sealed class BodyReader(Func<string, byte[]?> gameFile) {
     /// Copy the resolved input once on a worker for an outfit nobody needs to keep. The crowd can ask for hits
     /// later from this same copy. If the skin is wanted too, give it OutfitAnswer.Ready with the shared outfit.
     /// </summary>
-    public OutfitAnswer PrepareMeasures(ulong signature, OutfitInput input) => new(signature, this, input.Copy());
+    public OutfitAnswer PrepareMeasures(OutfitVersion version, OutfitInput input) => new(version, this, input.Copy());
 
     internal HitReading Measure(OutfitInput input, Make what, bool drawn) {
         lock (measuring) {

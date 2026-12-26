@@ -10,6 +10,7 @@ readonly record struct PartialIdentity(nint Skeleton, int Bones, uint Resource);
 public sealed class LivePose {
     readonly ReadOnlyMemory<Bone> prepared;
     readonly ulong signature;
+    ulong lastDraw;
 
     /// <summary>For a CharacterBody or BodyMeasures.</summary>
     public LivePose() { }
@@ -34,7 +35,14 @@ public sealed class LivePose {
     }
 
     internal bool Matches(Outfit outfit, ulong current) =>
-        Body == null && current != 0 && current == signature && prepared.Equals(outfit.Bones);
+        Ready(current == signature ? current : 0) && Body == null && prepared.Equals(outfit.Bones);
+
+    // The first frame with animation controls can still be the bind pose.
+    internal bool Ready(ulong draw) {
+        bool ready = draw != 0 && draw == lastDraw;
+        lastDraw = draw;
+        return ready;
+    }
 
     // Check the local reference, including the anchors repeated by an extra partial.
     internal static bool SameBone(SkeletonInput expected, int bone, ReadOnlySpan<byte> name, int parent, in BoneTransform rest) {
@@ -55,8 +63,6 @@ public sealed class LivePose {
     /// <summary>Model space to world: scale, turn, place.</summary>
     public Matrix4x4 World { get; internal set; } = Matrix4x4.Identity;
 
-    /// <summary>The draw object of the last call, 0 when it wasn't drawn. Compared, never followed.</summary>
-    internal nint Drawn { get; set; }
     /// <summary>The bones of the body it was last asked for, the body's own array.</summary>
     internal Bone[]? Body { get; private set; }
     internal List<PartialIdentity> Partials { get; } = [];

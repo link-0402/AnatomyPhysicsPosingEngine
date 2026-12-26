@@ -52,16 +52,17 @@ public abstract class CrowdPerson {
     internal long SeenAt, LookAt;
     /// <summary>What it wears since when, null before the first look, and what was read of that.</summary>
     internal Worn? Worn;
+    internal OutfitVersion Version;
+    /// <summary>The map of Measures, even while a replacement is being read.</summary>
+    internal OutfitMap? Map;
     internal long Since;
     internal Reading? Reading;
 
     internal virtual void PreparePose(BodyMeasures measures, OutfitMap map) { }
 }
 
-/// <summary>The capture and race file, or the version published by the outfit owner.</summary>
-readonly record struct Worn(ulong Signature, string? RaceFile, long Revision = 0) {
-    public Worn(OutfitVersion version) : this(version.Signature, null, version.Revision) { }
-}
+/// <summary>The capture and race file, or the resolved content published by the outfit owner.</summary>
+readonly record struct Worn(ulong Signature, string? RaceFile);
 
 /// <summary>A surface and the measures it was made for. Without Surface: there is none for them.</summary>
 sealed record Hittable(BodyMeasures Of, HitSurface? Surface);
@@ -140,6 +141,7 @@ sealed class Crowd<TPerson>(ICrowdGame game, Func<CharacterInput, BodyMeasures> 
     Worn reading;
     bool answered, outdated, disposed;
     nint readingAt;
+    ulong readingDraw;
     TPerson? owner;
 
     public int Known => known.Count;
@@ -162,7 +164,8 @@ sealed class Crowd<TPerson>(ICrowdGame game, Func<CharacterInput, BodyMeasures> 
                 var current = person.Drawn == 0 ? default : source.Current(character);
                 Observe(person, current, now);
             }
-            if (owner != null && (!characters.Contains(readingAt) || Find(readingAt) != owner || owner.Worn != reading))
+            if (owner != null && (!characters.Contains(readingAt) || Find(readingAt) != owner ||
+                owner.Version.Draw != readingDraw || owner.Worn != reading))
                 outdated = true;
         }
         if (measurer.Take(out var result)) {
@@ -236,8 +239,10 @@ sealed class Crowd<TPerson>(ICrowdGame game, Func<CharacterInput, BodyMeasures> 
         nint drawn = game.Drawn(character);
         var person = people.GetValueOrDefault(character);
         // Somebody else at the same address starts over. A redraw is looked at right away.
-        if (person == null || person.Who != who || (who == Nobody || source != null) && person.Drawn != drawn)
+        if (person == null || person.Who != who || who == Nobody && person.Drawn != drawn)
             people[character] = person = new() { Who = who };
+        else if (source != null && person.Drawn != drawn)
+            people[character] = person = new() { Who = who, HitsUntil = person.HitsUntil };
         else if (person.Drawn != drawn) (person.LookAt, person.Redrawn) = (0, true);
         (person.Drawn, person.SeenAt) = (drawn, now);
         return person;
@@ -259,25 +264,29 @@ sealed class Crowd<TPerson>(ICrowdGame game, Func<CharacterInput, BodyMeasures> 
     }
 
     void Observe(TPerson person, OutfitVersion version, long now) {
-        Worn? worn = version.Signature == 0 ? null : new Worn(version);
-        if (person.Worn == worn) {
+        Worn? worn = version.Draw == 0 ? null : new Worn(version.Content, null);
+        if (person.Version == version && person.Worn == worn) {
             if (person.Reading != null) person.Reading.UsedAt = now;
             return;
         }
-        // Finishing preparation can supply the revision of an already settled draw.
-        if (person.Worn?.Signature != version.Signature) person.Since = now;
-        person.Worn = worn;
-        person.Measures = null;
-        person.Hittable = null;
+        // A new draw can use known clothes immediately. Only the same draw can keep its old measures meanwhile.
+        if (person.Version.Draw != version.Draw)
+            (person.Measures, person.Map, person.Hittable) = (null, null, null);
+        (person.Version, person.Worn, person.Since) = (version, worn, now);
         Give(person, worn is { } key ? known.GetValueOrDefault(key) : null, now);
     }
 
     // Pending costs no retry and leaves the worker free for the next person in order.
     bool Acquire(TPerson person, nint character, long now, bool alone) {
         var worn = person.Worn!.Value;
-        bool skin = alone || now < person.HitsUntil;
+        bool skin = alone || WantsSurface(worn, now);
         var answer = source!.Acquire(character, skin);
-        if (answer.State == OutfitState.Pending || new Worn(answer.Version) != worn) return false;
+        if (answer.State == OutfitState.Pending) return false;
+        if (answer.Version != person.Version) {
+            person.Failure = "The outfit answer doesn't match the current version.";
+            return false;
+        }
+        person.Failure = person.Reading?.Failure;
         reading = worn;
         answered = true;
         if (alone) person.Reading!.HitsRetry.Started();
@@ -287,7 +296,7 @@ sealed class Crowd<TPerson>(ICrowdGame game, Func<CharacterInput, BodyMeasures> 
             Finish(new(what, [], 0, 0, null, default, answer.Failure, 0), now);
             return false;
         }
-        (owner, readingAt) = (person, character);
+        (owner, readingAt, readingDraw) = (person, character, person.Version.Draw);
         measurer.Start(new(null, [], 0, what, answer));
         return true;
     }
@@ -413,7 +422,7 @@ sealed class Crowd<TPerson>(ICrowdGame game, Func<CharacterInput, BodyMeasures> 
         if (kept == null) return;
         kept.UsedAt = now;
         if (kept.Measures != null) {
-            person.Measures = kept.Measures;
+            (person.Measures, person.Map) = (kept.Measures, kept.Map);
             if (kept.Map != null) person.PreparePose(kept.Measures, kept.Map);
         }
         HandHits(person, now);

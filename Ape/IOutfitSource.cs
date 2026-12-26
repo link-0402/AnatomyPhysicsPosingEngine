@@ -1,10 +1,10 @@
 namespace Ape;
 
 /// <summary>
-/// Signature identifies one occupant, draw and set of resolved files. Change it on replacement, even under
-/// the same paths. Zero while undrawn. Revision is Outfit.Revision, zero before binding or for measures alone.
+/// Draw identifies one occupant and draw, zero while undrawn. Content identifies the resolved outfit across
+/// draws. Change it when files change, even under the same paths. Binding and eviction change neither number.
 /// </summary>
-public readonly record struct OutfitVersion(ulong Signature, long Revision);
+public readonly record struct OutfitVersion(ulong Draw, ulong Content);
 
 public enum OutfitState : byte { Pending, Ready, Failed }
 
@@ -31,12 +31,12 @@ public readonly struct OutfitAnswer {
 
     public static OutfitAnswer Pending => default;
     public static OutfitAnswer Failed(OutfitVersion version, string reason) => new(version, reason);
-    public static OutfitAnswer Ready(ulong signature, Outfit outfit) => new(signature, outfit);
+    public static OutfitAnswer Ready(OutfitVersion version, Outfit outfit) => new(version, outfit);
 
     OutfitAnswer(OutfitVersion version, string reason) => (Version, Failure) = (version, reason);
-    OutfitAnswer(ulong signature, Outfit outfit) => (Version, this.outfit) = (new(signature, outfit.Revision), outfit);
-    internal OutfitAnswer(ulong signature, BodyReader reader, OutfitInput input) =>
-        (Version, this.reader, this.input) = (new(signature, 0), reader, input);
+    OutfitAnswer(OutfitVersion version, Outfit outfit) => (Version, this.outfit) = (version, outfit);
+    internal OutfitAnswer(OutfitVersion version, BodyReader reader, OutfitInput input) =>
+        (Version, this.reader, this.input) = (version, reader, input);
 
     internal HitReading Read(Make what) {
         if (outfit != null) return outfit.Read(what);
