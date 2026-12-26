@@ -10,6 +10,7 @@ of it, use `ArmSolver` ([arm.md](arm.md)), which may refuse.
 | Type | What it does | Used by |
 | --- | --- | --- |
 | `PoseRig`, `RigBone` | The skeleton: bone names, parents, rest pose. | both |
+| `ReachRig`, `ReachFrame`, `ReachPoint` | A live body's joints, pose and world transform for reaching. | new |
 | `MotionTransform`, `MotionMath` | A bone's transform; local and model space, interpolation, the wrist helper's roll. | both |
 | `PinChains` | Which bones bend for a dragged or held bone, and up to where. | both |
 | `PinSolver` | A hand or foot to an aim with its two-bone limb; any other bone with its strand; a tongue that slides out. | both |
@@ -40,13 +41,29 @@ of it, use `ArmSolver` ([arm.md](arm.md)), which may refuse.
 
 - Metres. Angles are degrees, but for the quaternions.
 - `local` is each bone under its parent, `model` each bone in the character's own space (x left, y up, z forward). Both
-  arrays follow `PoseRig.Bones`, parents before children. Nothing checks that order.
-- A solve changes `local` and `model` in place and keeps them in step: pass copies, and matching ones.
-- A child's place is its parent's place plus its own offset turned by the parent. **A parent's scale doesn't stretch the
-  offset**, so a product of matrices gives another pose on a scaled body. The solvers never change a scale.
+  arrays follow `PoseRig.Bones`, parents before children.
+- Editor solves change `local` and `model` in place and keep them in step. Pass matching copies.
+- In `MotionMath` a child's place is its parent's place plus its own offset turned by the parent. **A parent's scale
+  doesn't stretch the offset** in an editor pose. The solvers never change a scale.
 - The rest pose is the skeleton's own, without Customize+. Joint ranges count from it.
-- Bones go by the game's names (`j_te_l`). Solves for a missing bone throw `InvalidDataException`, or return null where
+- Bones go by the game's names (`j_te_l`). Editor solves for a missing bone throw `InvalidDataException`, or return null where
   their comment says so.
+
+### A live body
+
+Prepare a `ReachRig` once per skeleton with `ReachRig.Prepare(rig)`. Keep the local rest scales. In the game's pose
+each parent stretches its child's offset along its own axes before turning it. The two legs can have different lengths.
+Either knee can have a calf link (`j_asi_c`) between it and the ankle.
+
+Each frame, `new ReachFrame(reachRig, model, root, unit)` borrows the current model transforms read-only. Their
+positions already include bone scale. Only `root` takes them to world metres, scaling along the model axes before
+turning and translating. Plane normals use the reciprocal scale before the turn. `unit` sizes prescribed distances
+in model space and defaults to 1.
+
+`MissingBone` on the rig names the first unusable bone between the body and either ankle. The frame's `Valid`
+requires both legs, a matching pose and invertible transforms. A missing toe turns off `CanTiptoe` alone.
+`ValidFor(ReachPoint.HeadPoint)` also needs the back, neck and head. For `LeftHand` or `RightHand` it needs
+the back to the chest and that side's shoulder.
 
 ## Threads
 
@@ -333,6 +350,8 @@ Each guard's `PosedSurface` shares the surface it was given: a second limb costs
 
 `dotnet run --project Ape.Tests/Ape.Tests.csproj -c Debug -- posingtests` runs only these. They cover drags on a made
 body and on a real Miqo'te rig.
+
+`-- bodytests` checks live poses on the recorded rig and on uneven legs, including missing joints and scaled roots.
 
 `-- steadytests` runs what a swing has to be worth and when the one kept is left: a body whose depth is told by how far the knee has swung.
 
