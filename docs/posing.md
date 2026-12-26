@@ -718,8 +718,10 @@ head it compares consecutive positions against the same joint's step in the idle
 or two hands reaching from a fixed stance. Targets stand still or move 3 mm per frame. The kneel uses 2 mm of sway.
 For glides in 200 steps the bound is 20 mm above the idle. With a head goal, one hand and both hands,
 each test goes from the animation to a standing reach, squat, tiptoe or kneel and back, then reverses
-halfway. The kneels include upright and both extremes of `Sit`. The tests check the foot or toe pins
-until the knees take the weight, then both knees against the floor. They also cover transfers from a squat.
+halfway. The kneels include upright and both extremes of `Sit`. For glides to and past upright, both
+`Glide` and `SolvePosture` also run with staggered foot pins from random frames of the idle. The tests
+check the foot or toe pins until the knees take the weight, then both knees against the floor. They also
+cover transfers from a squat and opposite knee directions at touchdown and at the end of the sit.
 
 `-- elbowtests` covers the placed arm, palm and collar, capsule clearance, swing repairs and choice of grip.
 

@@ -109,6 +109,7 @@ static class BodyReachTests
         Extension(Check, shortRig, shortLegs);
         Tiptoes(Check, idle, rig);
         Transfer(Check);
+        Upright(Check);
         Staggered(Check, idle.Rig, rig, model);
         Back(Check);
         BackOnRig(Check, idle, rig, lost, one);
@@ -380,6 +381,64 @@ static class BodyReachTests
                 BodyReach.Tiptoe(frame, .04f, moves).Found;
         long bytes = GC.GetAllocatedBytesForCurrentThread() - before;
         check("changing supports allocates nothing", ok && bytes == 0, $"{bytes} B");
+    }
+
+    static void Upright(Action<string, bool, string> check)
+    {
+        var skeleton = ShortRig();
+        var rig = ReachRig.Prepare(skeleton);
+        var model = rig.Rest.ToArray();
+        foreach (var (leg, x) in new[] { (rig.Left, .1f), (rig.Right, -.1f) })
+        {
+            model[leg.Thigh] = model[leg.Thigh] with { Position = new(x, .965f, 0) };
+            model[leg.Knee] = model[leg.Knee] with { Position = new(x, .58f, .01f) };
+            model[leg.Ankle] = model[leg.Ankle] with { Position = new(x, .075f, 0) };
+            model[leg.Toe] = model[leg.Toe] with { Position = new(x, .02f, .1f) };
+        }
+        // Only the hinge changes on this still body. An upright thigh can round either side of vertical.
+        Settle(200, .04f, 0, .6f);
+        Settle(1600, .04f, 0, .6f);
+
+        // At touchdown the right hip is half a flat shin length ahead of its ankle.
+        // Set the left foot back so its knee points out, then ask it to turn in.
+        float shin = Vector3.Distance(model[rig.Left.Knee].Position, model[rig.Left.Ankle].Position);
+        Settle(200, MathF.Sqrt(shin * shin - .02f * .02f) * (MathF.Sqrt(.75f) - .5f), .03f, 0);
+
+        void Settle(int steps, float stagger, float spread, float hinge)
+        {
+            var ankle = model[rig.Left.Ankle];
+            var frame = new ReachFrame(rig, model, MotionTransform.Identity) {
+                Left = new FootTarget(ankle.Position - stagger * Vector3.UnitZ, ankle.Rotation),
+            };
+            Span<ReachMove> moves = stackalloc ReachMove[BodyReach.LegMoves];
+            Span<ReachMiss> misses = stackalloc ReachMiss[1];
+            var goal = new ReachGoal(ReachPoint.Hips, model[rig.Body].Position);
+            var stance = new ReachPosture(Sit: 0, KneeAhead: .12f, Spread: spread);
+            bool held = true;
+            float worst = 0, forward = 0;
+            Vector3 last = default, from = default, to = default;
+            for (int i = steps / 2; i <= steps; i++)
+            {
+                float t = (float)i / steps;
+                var result = BodyReach.SolvePosture(frame, [goal], new(0, Spread: spread), stance,
+                    moves, misses, transfer: t, hinge: hinge * t);
+                var pose = Apply(skeleton, model, moves[..result.MoveCount]);
+                var knee = pose[rig.Left.Knee].Position;
+                held &= result.Found && MathF.Abs(knee.Y - .055f) < 1e-5f;
+                to = (knee - pose[rig.Left.Thigh].Position) with { Y = 0 };
+                forward = MathF.Max(forward, to.Z);
+                if (i == steps / 2)
+                    from = to;
+                else
+                    worst = MathF.Max(worst, Vector3.Distance(last, knee));
+                last = knee;
+            }
+            bool end = spread == 0 ? to.Length() < 1e-5f :
+                Vector3.Dot(Vector3.Normalize(from), Vector3.Normalize(to)) < -.999f && forward > .1f;
+            float limit = spread == 0 ? .008f : .02f;
+            check($"settle to {(spread == 0 ? "upright" : "opposite knee offsets")} in {steps} steps",
+                held && end && worst < limit * 200 / steps, $"held {held}, {from} to {to}, step {worst * 1000:F2} mm");
+        }
     }
 
     static void Staggered(Action<string, bool, string> check, PoseRig skeleton, ReachRig rig, MotionTransform[] model)

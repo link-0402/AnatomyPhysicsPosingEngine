@@ -127,9 +127,11 @@ public static partial class BodyReach
         }
 
         Span<ReachMove> start = stackalloc ReachMove[LegMoves];
+        ReachResult standing = default;
         if (t < 1 || target.KneeAhead == null)
         {
-            if (!Squat(frame, target.Drop, straight, start, previous).Found)
+            standing = Squat(frame, target.Drop, straight, start, previous);
+            if (!standing.Found)
                 return default;
         }
 
@@ -150,14 +152,17 @@ public static partial class BodyReach
         float want = target.HipY is { } y ? (y - frame.ToWorld(body).Y) / floor.Scale :
             MathF.Min(l + a * cosine, r + b * cosine);
         float height = Math.Clamp(want, low, high);
-        float ahead = MathF.Min(Flat(a, height - l), Flat(b, height - r));
+        // Adding the hip offset and taking it away can leave a small bend at full height.
+        float leftHeight = height == l + a ? a : height - l;
+        float rightHeight = height == r + b ? b : height - r;
+        float ahead = MathF.Min(Flat(a, leftHeight), Flat(b, rightHeight));
         if (target.HipY == null && sit < 0)
             ahead = -ahead;
         float depth = target.KneeAhead is { } z ? z * frame.Unit - ahead - MathF.Max(floor.Depth(left.Hip), floor.Depth(right.Hip)) :
             floor.Depth(start[0].Translation);
         var shift = floor.Up * height + floor.Forward * depth;
-        var lk = left.Kneeling(floor, height - l, ahead, spread, false);
-        var rk = right.Kneeling(floor, height - r, ahead, spread, true);
+        var lk = left.Kneeling(floor, leftHeight, ahead, spread, false);
+        var rk = right.Kneeling(floor, rightHeight, ahead, spread, true);
 
         Turns first, second;
         Vector3 lc = default, rc = default;
@@ -172,7 +177,14 @@ public static partial class BodyReach
             // can carry the back past a low goal and leaves a vertical thigh with no direction to follow.
             float land = straight ? high : MathF.Min(l + left.ContactHeight(floor, .5f), r + right.ContactHeight(floor, .5f));
             float contact = Math.Clamp(MathF.Min(floor.Height(squat), land), least, high);
-            float forward = MathF.Max(left.TouchDepth(floor, contact), right.TouchDepth(floor, contact));
+            float leftDepth = left.TouchDepth(floor, contact), rightDepth = right.TouchDepth(floor, contact);
+            float forward = MathF.Max(leftDepth, rightDepth);
+            // Where the feet trade the lead, the knee circles can touch at just one point.
+            // Round the maximum by at most a millimetre so the knee can turn out gradually.
+            float width = .004f * frame.Unit;
+            float overlap = width - MathF.Abs(leftDepth - rightDepth);
+            if (!straight && overlap > 0)
+                forward += overlap * overlap / (4 * width);
             // With one foot behind the other, an upright thigh may have to bend to meet the farther ankle.
             float ceiling = MathF.Min(l + left.TouchHeight(floor, forward), r + right.TouchHeight(floor, forward));
             if (contact > ceiling)
@@ -189,8 +201,8 @@ public static partial class BodyReach
                 shift = Vector3.Lerp(squat, touch, down);
                 if (!left.Fits(shift) || !right.Fits(shift))
                     return default;
-                first = left.Lower(frame, shift, squat, start[1].Rotation, touch, lc, down, false);
-                second = right.Lower(frame, shift, squat, start[4].Rotation, touch, rc, down, true);
+                first = left.Lower(frame, shift, squat, start[1].Rotation, standing.Next.LeftPole, touch, lc, down, false);
+                second = right.Lower(frame, shift, squat, start[4].Rotation, standing.Next.RightPole, touch, rc, down, true);
                 return Supported(frame, moves, shift, first, second, null, hinge);
             }
             t = MotionMath.SmoothStep(t);
@@ -282,7 +294,7 @@ public static partial class BodyReach
             return true;
         }
 
-        public Turns Lower(in ReachFrame frame, Vector3 shift, Vector3 squat, Quaternion start,
+        public Turns Lower(in ReachFrame frame, Vector3 shift, Vector3 squat, Quaternion start, Vector3 startPole,
             Vector3 touch, Vector3 knee, float t, bool right)
         {
             var toward = Unit(Across(knee, Unit(Centre - touch, -Vector3.UnitY)), Vector3.UnitZ);
@@ -290,7 +302,11 @@ public static partial class BodyReach
             var leg = right ? frame.Rig.Right : frame.Rig.Left;
             var at = frame.Model[leg.Thigh].Position;
             var bent = Vector3.Transform(frame.Model[leg.Knee].Position - at, start);
-            var from = Unit(Across(bent, Unit(pin - at - squat, -Vector3.UnitY)), toward);
+            // A pin can straighten the starting leg. The squat still knows which way it bends.
+            var axis = Unit(pin - at - squat, -Vector3.UnitY);
+            if (swing != 0)
+                startPole = Vector3.Transform(startPole, Quaternion.CreateFromAxisAngle(axis, right ? -swing : swing));
+            var from = Unit(Across(bent, axis), startPole);
             return Bend(frame, shift, toward, right, Vector3.Lerp(from, toward, t));
         }
 
@@ -300,11 +316,20 @@ public static partial class BodyReach
             var knee = goal;
             if (t < 1)
             {
-                var from = Unit(Across(contact, floor.Up), floor.Forward);
-                var to = Unit(Across(goal, floor.Up), from);
-                float angle = MathF.Atan2(floor.Height(Vector3.Cross(from, to)), Vector3.Dot(from, to));
-                var way = Vector3.Transform(from, Quaternion.CreateFromAxisAngle(floor.Up, angle * t));
-                knee = way * Flat(thigh, high) - floor.Up * high;
+                // A nearly upright thigh has little say in the direction. Keep the lengths until after the blend.
+                var from = Across(contact, floor.Up);
+                var to = Across(goal, floor.Up);
+                var way = Vector3.Lerp(from, to, t);
+                float opposed = -Vector3.Dot(from, to);
+                if (opposed > 0)
+                {
+                    // Opposite offsets would cancel. Take the knee round the front.
+                    var via = Vector3.Cross(from - to, floor.Up);
+                    if (floor.Depth(via) < 0)
+                        via = -via;
+                    way += Unit(via, floor.Forward) * (2 * t * (1 - t) * MathF.Sqrt(opposed));
+                }
+                knee = Unit(way, Unit(from, floor.Forward)) * Flat(thigh, high) - floor.Up * high;
             }
 
             var foot = turn;
