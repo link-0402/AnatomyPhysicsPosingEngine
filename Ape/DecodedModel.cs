@@ -99,7 +99,7 @@ public sealed class DecodedModel : IKept {
                     if (material < materialCount) decoded.Material = Name(strings, header, U32(materials + material * 4));
                     Vertices(decoded, vertexData, mesh, number, Header + m * Declaration);
                     if (available < count || decoded.Positions.Length < number) decoded.Problem = "The mesh ends early.";
-                    else if (decoded.Slots > 0 && decoded.Palette.IsEmpty) decoded.Problem = "A mesh names a bone table the model lacks.";
+                    else if (decoded.Slots > 0 && table >= palettes.Length) decoded.Problem = "A mesh names a bone table the model lacks.";
                 } catch (Exception e) when (e is InvalidDataException or NotSupportedException) {
                     // Its place, parts and palette still count, even if none of its vertices can be used.
                     decoded.Problem = e.Message;

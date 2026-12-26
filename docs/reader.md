@@ -222,6 +222,7 @@ For bytes already in hand use `DecodedModel.Read(bytes)` directly. `Meshes` incl
 meshes and spare vertices. For vertex `v`, read `Slots` bytes of `Weights` and `Indices` starting at `v * Slots`.
 Weights are out of 255. Indices go through the mesh's `Palette` into the model's `AllBones`. A rigid mesh has
 zero slots and may still have a palette. Allow for missing bones and short palettes on damaged files.
+An empty bone table leaves the body whole. Weighted triangles that follow no bone still drop out.
 
 ```csharp
 var model = reader.OpenModel(file);
