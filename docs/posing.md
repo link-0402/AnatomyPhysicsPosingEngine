@@ -163,6 +163,25 @@ var got = ArmPlacer.Solve(arm, hang, new(wrist, hand, elbowWay, swing), state, s
 - `ArmPlacer.Bend` only bends the arm to a spot and leaves the hand on the forearm as it is.
 - For an arm the game's animation has, `ElbowSolver.Follow` keeps a swing on it from frame to frame and `ElbowSolver.Swung` gives the turns, in model space.
 
+### Letting the collarbone follow the hand
+
+Start with the collar and shoulder as drawn in this frame. Keep the last turn per arm, starting at `Quaternion.Identity`.
+
+```csharp
+var rule = new CollarRule(bodyUp, share, DropShare: .2f, TurnMost: 10, RiseFrom: 60, RiseMost: 40);
+var blend = 1 - MathF.Exp(-Math.Clamp(seconds, 0, .1f) * speed);
+var delta = ArmPlacer.Follow(hang, pivot, goal, rule, previous, blend);
+var moved = ArmPlacer.Turn(hang, pivot, delta);
+```
+
+`pivot` is the collarbone's position and `goal` the place the hand is reaching for, both in model space. Here the collar follows a fifth of
+the drop in model Y before taking its share of the turn, up to 10 degrees. From 60 degrees above hanging down it rises another degree for
+every three the arm rises, up to 40 more. This rise follows the body's own up direction. A share of zero leaves the collar alone.
+
+Use `moved.Shoulder` when choosing the elbow's direction and pass `moved` to `Solve`. An animated elbow goes to
+`pivot + Vector3.Transform(elbow - pivot, delta)`. Apply the same turn to the collar before writing the arm. Keep `delta` only for
+the pose shown. For a turn already chosen, use `Turn` alone.
+
 ## Contact with bodies
 
 ```csharp

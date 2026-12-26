@@ -34,7 +34,8 @@ public sealed class ArmBones
     internal Quaternion UpperRest { get; }
     /// <summary>The hand's rest offset from the forearm: the way the forearm goes, in its own frame.</summary>
     internal Vector3 HandAt { get; }
-    private readonly Quaternion chestRest;
+    private readonly Quaternion chestRest, collarRest;
+    private readonly Vector3 collarWay;
 
     private ArmBones(PoseRig rig, Dictionary<string, int> index, MotionTransform[] rest, int chest, int hand, string side)
     {
@@ -49,7 +50,9 @@ public sealed class ArmBones
         Turned = [.. new[] { Upper, Hand, ShoulderHelper, WristHelper }.Where(bone => bone >= 0).Order()];
         var upper = Quaternion.Normalize(rest[Upper].Rotation);
         chestRest = Quaternion.Normalize(rest[chest].Rotation);
-        UpperRest = Quaternion.Inverse(Quaternion.Normalize(rest[Collar].Rotation)) * upper;
+        collarRest = Quaternion.Normalize(rest[Collar].Rotation);
+        collarWay = Vector3.Transform(Vector3.UnitX, collarRest);
+        UpperRest = Quaternion.Inverse(collarRest) * upper;
         Zero = new(Left ? 1 : -1, Vector3.Transform(Vector3.UnitX, upper), Vector3.Transform(Vector3.UnitZ, upper),
             Quaternion.Inverse(Quaternion.Normalize(rest[Fore].Rotation)) * Quaternion.Normalize(rest[hand].Rotation));
 
@@ -97,6 +100,15 @@ public sealed class ArmBones
         var own = Vector3.Transform(line, Quaternion.Inverse(body)) / length;
         var way = ArmPose.NaturalElbow(own with { X = own.X * Out });
         return Vector3.Transform(way with { X = way.X * Out }, body);
+    }
+
+    /// <summary>The turn from this collar to the one fitted to the wrist in the game's clips, in model space.</summary>
+    internal Quaternion FittedCollar(in ArmHang hang, Vector3 pivot, Vector3 wrist)
+    {
+        var body = Quaternion.Normalize(hang.Chest * Quaternion.Inverse(chestRest));
+        var own = Vector3.Transform(wrist - pivot, Quaternion.Inverse(body));
+        var fitted = ArmPose.Collared(Out, collarWay, collarRest, own, hang.Upper + hang.Fore, default);
+        return Quaternion.Normalize(body * fitted * Quaternion.Inverse(hang.Collar));
     }
 
     /// <summary>The upper arm's roll from rest on a collarbone turned so, radians: the shoulder's helper takes its share of it. It starts anew at a half turn.</summary>

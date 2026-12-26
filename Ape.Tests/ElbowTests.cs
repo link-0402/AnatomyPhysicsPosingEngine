@@ -25,6 +25,7 @@ static class ElbowTests
         BadAims();
         PlacedAsBefore();
         PlacedScaled();
+        PlacedCollar();
         PlacedLikeTheGame();
         PlacedWhereAsked();
         PlacedSwingStops();
@@ -422,6 +423,64 @@ static class ElbowTests
         var rig = new PoseRig("no helpers", [.. body.Rig.Bones.Select(b => b.Name is "n_hkata_l" or "n_hhiji_l" or "n_hte_l" ? b with { Name = "_" + b.Name } : b)]);
         Check("the same arm without helper bones", ArmBones.For(rig, "j_te_l") is { ShoulderHelper: -1, ElbowHelper: -1, WristHelper: -1 } bare &&
             ArmPlacer.Solve(bare, hang, ask, new(), 0) == got);
+    }
+
+    static void PlacedCollar()
+    {
+        var idle = PosingTests.Read.Value.Idle;
+        var rest = idle.Rig.RestModel();
+        var pivot = new Vector3(.25f, 1.5f, -.5f);
+        var rule = new CollarRule(Vector3.UnitY, .5f, .2f, 10, 60, 40);
+        foreach (var side in new[] { "_l", "_r" })
+        {
+            var arm = Arm(idle, side);
+            var outward = Vector3.UnitX * arm.Out;
+            var axis = Vector3.Cross(outward, Vector3.UnitY);
+            var chest = Quaternion.CreateFromYawPitchRoll(.6f, .3f, -.2f);
+            var hang = new ArmHang(chest * rest[arm.Chest].Rotation, idle.Pose[arm.Collar].Rotation, pivot + outward * .125f, .3f, .4f);
+
+            // A 3-4-5 triangle down becomes 3 to .8 before taking half the angle.
+            var low = pivot + outward * .375f - Vector3.UnitY * .5f;
+            var drop = ArmPlacer.Follow(hang, pivot, low, rule, Quaternion.Identity, 1);
+            Check($"a low reach drops the collar only a little {side}", Degrees(drop, Quaternion.CreateFromAxisAngle(axis, -MathF.Atan2(.8f, 3) / 2)) < .001f);
+
+            // Level: ten degrees toward the hand, then ten up about a different axis.
+            var level = hang.Shoulder + Vector3.UnitZ * .5f;
+            var forward = Quaternion.CreateFromAxisAngle(Vector3.Cross(outward, Vector3.UnitZ), 10 * Degree);
+            var wanted = Quaternion.CreateFromAxisAngle(axis, 10 * Degree) * forward;
+            var eased = ArmPlacer.Follow(hang, pivot, level, rule, drop, .3f);
+            Check($"the rise comes after the capped turn and both ease together {side}", Degrees(eased, Quaternion.Slerp(drop, wanted, .3f)) < .001f);
+
+            var up = new Vector3(0, .8f, .6f);
+            var high = hang.Shoulder + up * .5f;
+            var raised = ArmPlacer.Follow(hang, pivot, high, rule with { Up = up }, eased, 1);
+            Check($"overhead the collar rises with the body {side}", Degrees(raised, Quaternion.CreateFromAxisAngle(Vector3.Cross(outward, up), 50 * Degree)) < .001f);
+            var off = ArmPlacer.Follow(hang, pivot, high, rule with { Share = 0 }, raised, .2f);
+            Check($"zero help leaves the whole arm alone {side}", off == Quaternion.Identity && ArmPlacer.Turn(hang, pivot, off) == hang);
+
+            var quarter = Quaternion.CreateFromAxisAngle(axis, MathF.PI / 2);
+            var moved = ArmPlacer.Turn(hang, pivot, quarter);
+            Check($"an authored turn carries the shoulder about the pivot {side}", Vector3.Distance(moved.Shoulder, pivot + Vector3.UnitY * .125f) < 1e-6f &&
+                Degrees(moved.Collar, quarter * hang.Collar) < .001f && moved.Chest == hang.Chest && moved.Upper == hang.Upper && moved.Fore == hang.Fore);
+
+            // Half an arm length out, down and ahead gives 4.435 degrees up and 6.075 forward in the clip fit.
+            var wrist = pivot + Vector3.Transform(new Vector3(arm.Out, -1, 1) * .35f, chest);
+            var fit = ArmPlacer.Turn(hang, pivot, arm.FittedCollar(hang, pivot, wrist));
+            var (sinR, cosR) = MathF.SinCos(4.435f * Degree);
+            var (sinF, cosF) = MathF.SinCos(6.075f * Degree);
+            var way = Vector3.Transform(new Vector3(arm.Out * cosR * cosF, sinR, cosR * sinF), chest);
+            Check($"the fitted collar follows the turned chest {side}", Vector3.Distance(Vector3.Transform(Vector3.UnitX, fit.Collar), way) < 1e-5f);
+
+            long bytes = GC.GetAllocatedBytesForCurrentThread();
+            for (int i = 0; i < 100; i++)
+            {
+                var delta = ArmPlacer.Follow(hang, pivot, level, rule, eased, .3f);
+                var at = ArmPlacer.Turn(hang, pivot, delta);
+                eased = arm.FittedCollar(at, pivot, wrist);
+            }
+            bytes = GC.GetAllocatedBytesForCurrentThread() - bytes;
+            Check($"following and fitting the collar allocate nothing {side}", bytes == 0, $"{bytes} B");
+        }
     }
 
     static void PlacedLikeTheGame()

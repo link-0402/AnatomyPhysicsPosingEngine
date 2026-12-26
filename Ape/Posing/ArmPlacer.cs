@@ -44,7 +44,7 @@ public readonly record struct PlacedArm(ArmTurns Arm, Quaternion ShoulderHelper,
 /// its range too if it is turned so; what the user swings the elbow on top stops where the shoulder or the wrist would leave theirs. For a hand on
 /// skin, which may be refused, use <see cref="ArmSolver"/>. Pure.
 /// </summary>
-public static class ArmPlacer
+public static partial class ArmPlacer
 {
     /// <summary>How far the hand rolls about the forearm and how far the forearm then rolls with it, degrees. The game's own never does; a hand asked further round has to.</summary>
     public const float HandRoll = 98, ForeRoll = 70;
@@ -160,9 +160,9 @@ public static class ArmPlacer
 
     private static bool Usable(in ArmHang hang, Vector3 wrist, Vector3 elbow, Quaternion hand) => hang.Upper > Tiny && hang.Fore > Tiny &&
         float.IsFinite(hang.Upper + hang.Fore + hang.Shoulder.LengthSquared() + wrist.LengthSquared() + elbow.LengthSquared()) &&
-        Turn(hang.Chest) && Turn(hang.Collar) && Turn(hand);
+        ValidTurn(hang.Chest) && ValidTurn(hang.Collar) && ValidTurn(hand);
 
-    private static bool Turn(Quaternion q) => q.LengthSquared() is > 1e-6f and < float.PositiveInfinity;
+    private static bool ValidTurn(Quaternion q) => q.LengthSquared() is > 1e-6f and < float.PositiveInfinity;
 
     /// <summary>The arm with its helper bones as the game's clips have them, for an upper arm and a hand rolled so (radians).</summary>
     private static PlacedArm Whole(ArmBones arm, in ArmTurns bent, Quaternion hinged, float upperRoll, float handRoll, float swing, ElbowRoom room)
