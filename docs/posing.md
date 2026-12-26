@@ -208,33 +208,38 @@ the first goal. Failure leaves both output spans alone.
 
 ### Gliding to a chosen stance
 
-`Solve` gives the destination in one step. The caller sets the pace. Use `SolvePosture` on each frame's
-original pose to solve the legs and back together at an intermediate stance. Keep the choice's `Next` for
-the next search. Separately keep the displayed pose's `Next` for its knee directions. A prescribed pose has
-no price or retained choice.
-
-On the feet, ease `Drop - Rise` through zero, putting positive values in `Drop` and the magnitude of negative
-ones in `Rise`. For a kneel first come down off tiptoe. Start from standing or a squat, keep its depth in
-`Drop` and take `t` from zero to one. Reverse the same path to get up.
+Choose once from the standing animation. Save the destination and keep `choice.Next` for the next search.
+Leave the preview moves unapplied. Start a separate state for the knee directions in the pose on screen.
 
 ```csharp
-// choice is the accepted result of Solve. shown is the ReachState from the last displayed pose.
-if (choice.Next.Posture is { Sit: not null } kneel)
-{
-    var step = BodyReach.SolvePosture(frame, goals, bounds, kneel with { Drop = squatDepth },
-        moves, misses, shown, transfer: t, hinge: t * choice.Hinge);
-    if (step.Found)
-        shown = step.Next;
-}
+var choice = BodyReach.Solve(frame, goals, bounds, moves, misses);
+if (choice.Next.Posture is not { } destination)
+    return;
+var shown = default(ReachState);
 ```
 
-At zero the feet hold the squat. At half transfer the hips come over the shins, the knees take the weight
-and the feet can turn back.
-The usual first back joint limit for a head goal grows from 32 to 45 degrees over the transfer. Omit
-`hinge` to follow the current goal's bend times `t`, or supply the actual angle to show in radians
-(zero on the feet, up to π/2 on the way down). Use the same `joints` as in the search.
-Between two kneels leave `transfer` at one and ease `Sit`, `KneeAhead`, `Spread` and the hinge together.
-Keep the bounds wide enough for the whole path. If a support cannot be placed, neither buffer is written.
+On each frame give the original animation and foot pins. Take `t` from zero to one at your own pace.
+To release, reverse it from wherever it is, keeping the same destination. Pass the full goals and bounds
+throughout. If you give `joints` to `Solve`, give the same `joints` to `Glide`.
+
+```csharp
+var step = BodyReach.Glide(frame, goals, bounds, destination, t, moves, misses, shown);
+if (step.Found)
+    shown = step.Next;
+```
+
+Apply only `moves[..step.MoveCount]` to this frame. At zero the animation holds, subject to the foot pins.
+`Glide` solves the destination on the current frame and brings in the pelvis, back, neck and head turns
+together, including any authored turns. It eases the squat or heel rise and places the legs at each step.
+For a kneel the knees take the weight halfway through, then the feet can turn back. The misses describe
+the pose shown. If the destination or an intermediate support is blocked, neither buffer is written.
+
+To change stance **while already reaching**, `SolvePosture` keeps the back fully engaged even at zero
+`transfer`. On the feet ease `Drop - Rise` through zero. Come off tiptoe before kneeling. Put the starting
+squat depth in `Drop` and take `transfer` from zero to one. Omit `hinge` to follow the goal's bend times
+`transfer`, or supply the pelvis turn to show in radians. Between kneels leave `transfer` at one and ease
+`Sit`, `KneeAhead`, `Spread` and the hinge together. Both prescribed calls return zero cost and keep only
+the knee directions in `Next`.
 
 ## Threads
 
@@ -536,8 +541,10 @@ shift on all 18 vanilla skeletons. For each joint from the hips down to the toes
 head it compares consecutive positions against the same joint's step in the idle. The extra step allowed is
 2 mm for shallow squats, tiny drops from zero and tiptoe, and 10 mm for a held kneel and for a head or one
 or two hands reaching from a fixed stance. Targets stand still or move 3 mm per frame. The kneel uses 2 mm of sway.
-For a glide onto both knees over 200 steps from standing or a squat, the bound is 20 mm above the idle.
-Through halfway it checks the ankle and toe pins, and from halfway on it checks both knees against the floor.
+For glides in 200 steps the bound is 20 mm above the idle. With a head goal, one hand and both hands,
+each test goes from the animation to a standing reach, squat, tiptoe or kneel and back, then reverses
+halfway. The kneels include upright and both extremes of `Sit`. The tests check the foot or toe pins
+until the knees take the weight, then both knees against the floor. They also cover transfers from a squat.
 
 `-- steadytests` runs what a swing has to be worth and when the one kept is left: a body whose depth is told by how far the knee has swung.
 

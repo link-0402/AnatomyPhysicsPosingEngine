@@ -31,6 +31,17 @@ static class BodyReachMotion
                 foreach (float depth in new[] { .25f, .55f })
                     checks.Add(new($"both hands at {height} by {depth}", Goal.Both, step, height, depth));
         }
+        foreach (var goal in new[] { Goal.Head, Goal.Hand, Goal.Both })
+        {
+            checks.Add(new($"{goal} glide standing", goal, height: 1.25f, destination: new ReachPosture()));
+            checks.Add(new($"{goal} glide to squat", goal, height: .95f, destination: new(Drop: .28f)));
+            checks.Add(new($"{goal} glide to tiptoe", goal, height: 1.72f, destination: new(Rise: .055f)));
+            checks.Add(new($"{goal} glide to upright kneel", goal, height: .75f, destination: new(Sit: 0, KneeAhead: .12f)));
+            checks.Add(new($"{goal} glide past upright", goal, height: .7f, depth: .6f,
+                destination: new(Sit: -12 * MathF.PI / 180, KneeAhead: .12f)));
+            checks.Add(new($"{goal} glide to deep kneel", goal, height: .4f, depth: .35f,
+                destination: new(Sit: 68 * MathF.PI / 180, KneeAhead: .12f)));
+        }
         var hands = new List<HandSweep>();
         foreach (float step in new[] { .0003f, .003f })
             foreach (var hand in new[] { ReachPoint.LeftHand, ReachPoint.RightHand })
@@ -163,9 +174,9 @@ static class BodyReachMotion
     enum Goal { Legs, Kneel, Glide, Head, Hand, Both }
 
     sealed class Sweep(string name, Goal goal, float step = 0, float height = 0, float depth = .5f, float drop = 0,
-        float sit = .72f)
+        float sit = .72f, ReachPosture? destination = null)
     {
-        readonly float allowance = goal == Goal.Legs ? 2 : goal == Goal.Glide ? 20 : 10;
+        readonly float allowance = goal == Goal.Legs ? 2 : goal == Goal.Glide || destination != null ? 20 : 10;
         float worst;
         string where = "";
 
@@ -181,12 +192,31 @@ static class BodyReachMotion
             Span<ReachGoal> goals = stackalloc ReachGoal[2];
             var state = default(ReachState);
             var middle = rig.Rest[rig.Body].Position;
-            for (int i = 0; i < poses.Length; i++)
+            int previous = 0;
+            for (int tick = 0; tick < (destination == null ? poses.Length : 601); tick++)
             {
+                // Play short recordings back and forth so the idle never skips at a loop boundary.
+                int end = poses.Length - 1;
+                int i = end - Math.Abs(end - tick % (2 * end));
                 var frame = new ReachFrame(rig, poses[i], MotionTransform.Identity, unit);
-                float transfer = MathF.Max(0, 1 - Math.Abs(200 - i) / 200f);
+                float transfer = MathF.Max(0, 1 - Math.Abs(200 - tick) / 200f);
                 int count;
-                if (goal == Goal.Legs)
+                if (destination is { } stance)
+                {
+                    // Finish and release, then reverse at halfway without restarting the glide.
+                    if (tick > 400)
+                        transfer = (100 - Math.Abs(500 - tick)) / 200f;
+                    var target = new Vector3(0, height, depth) * unit;
+                    var side = .12f * unit * Vector3.UnitX;
+                    goals[0] = goal == Goal.Head ? new(ReachPoint.HeadPoint, target) :
+                        new(ReachPoint.LeftHand, target + side, Radius: .48f * unit);
+                    goals[1] = new(ReachPoint.RightHand, target - side, Radius: .52f * unit);
+                    var result = BodyReach.Glide(frame, goals[..(goal == Goal.Both ? 2 : 1)], new(0, Rise: .055f),
+                        stance, transfer, moves, misses, state);
+                    state = result.Next;
+                    count = result.MoveCount;
+                }
+                else if (goal == Goal.Legs)
                 {
                     float t = i / (poses.Length - 1f);
                     var result = drop < 0 ? BodyReach.Tiptoe(frame, -drop, moves, state) :
@@ -223,7 +253,7 @@ static class BodyReachMotion
                     count = BodyReach.BendBack(frame, goals[..(goal == Goal.Both ? 2 : 1)], moves, misses);
                 }
                 if (count == 0)
-                    throw new InvalidDataException($"{skeleton.Name}, {name}, frame {i}: no pose");
+                    throw new InvalidDataException($"{skeleton.Name}, {name}, frame {tick}: no pose");
 
                 for (int j = 0; j < watch.Length; j++)
                     way[j] = poses[i][watch[j]].Position;
@@ -237,29 +267,35 @@ static class BodyReachMotion
                 for (int j = 0; j < watch.Length; j++)
                 {
                     int bone = watch[j];
-                    if (goal == Goal.Glide)
+                    if (destination != null && transfer == 0 && Vector3.Distance(way[j], poses[i][bone].Position) > 1e-5f)
+                        throw new InvalidDataException($"{skeleton.Name}, {name}, frame {tick}: did not return to the idle");
+                    if (goal == Goal.Glide || destination != null)
                     {
-                        if (transfer <= .5f && (bone == rig.Left.Ankle || bone == rig.Right.Ankle ||
-                            bone == rig.Left.Toe || bone == rig.Right.Toe) && Vector3.Distance(way[j], poses[i][bone].Position) > 1e-5f)
-                            throw new InvalidDataException($"{skeleton.Name}, {name}, frame {i}: foot moved before contact");
-                        if (transfer >= .5f && (bone == rig.Left.Knee || bone == rig.Right.Knee) &&
+                        bool kneel = goal == Goal.Glide || destination?.Sit != null;
+                        bool toe = bone == rig.Left.Toe || bone == rig.Right.Toe;
+                        bool ankle = bone == rig.Left.Ankle || bone == rig.Right.Ankle;
+                        if ((!kneel || transfer <= .5f) && (toe || ankle && destination is not { Rise: > 0 }) &&
+                            Vector3.Distance(way[j], poses[i][bone].Position) > 1e-5f)
+                            throw new InvalidDataException($"{skeleton.Name}, {name}, frame {tick}: foot slipped");
+                        if (kneel && transfer >= .5f && (bone == rig.Left.Knee || bone == rig.Right.Knee) &&
                             MathF.Abs(way[j].Y - .055f * unit) > 1e-5f)
-                            throw new InvalidDataException($"{skeleton.Name}, {name}, frame {i}: knee off the floor");
+                            throw new InvalidDataException($"{skeleton.Name}, {name}, frame {tick}: knee off the floor");
                     }
-                    if (i > 0)
+                    if (tick > 0)
                     {
-                        float idle = Vector3.Distance(poses[i - 1][bone].Position, poses[i][bone].Position);
+                        float idle = Vector3.Distance(poses[previous][bone].Position, poses[i][bone].Position);
                         float extra = 1000 * (Vector3.Distance(last[j], way[j]) - idle);
                         if (!float.IsFinite(extra))
-                            throw new InvalidDataException($"{skeleton.Name}, {name}, frame {i}: nonfinite joint step");
+                            throw new InvalidDataException($"{skeleton.Name}, {name}, frame {tick}: nonfinite joint step");
                         if (extra > worst)
                         {
                             worst = extra;
-                            where = $"{skeleton.Name} {skeleton.Bones[bone].Name} frame {i}";
+                            where = $"{skeleton.Name} {skeleton.Bones[bone].Name} frame {tick}";
                         }
                     }
                     last[j] = way[j];
                 }
+                previous = i;
             }
         }
 

@@ -746,6 +746,33 @@ static class BodyReachTests
         check("a lost head still permits a shoulder reach", BodyReach.BendBack(noHead, [left], moves, misses) == 3, "");
 
         var right = left with { Point = ReachPoint.RightHand, Radius = .6f };
+        Span<ReachMove> body = stackalloc ReachMove[BodyReach.MaxMoves];
+        Span<ReachMiss> ends = stackalloc ReachMiss[3];
+        var aim = goal with { Turn = Quaternion.CreateFromAxisAngle(Vector3.UnitZ, .3f) };
+        ReadOnlySpan<ReachGoal> goals = [left, aim, right];
+        var limits = new ReachBounds(root.Position.Y, Rise: .05f);
+        var stance = new ReachPosture(Rise: .05f);
+        var startPose = BodyReach.Glide(frame, goals, limits, stance, 0, body, ends, joints: joints);
+        bool still = startPose.Found;
+        foreach (var move in body[..startPose.MoveCount])
+            still &= Near(move.Translation, default) && SameTurn(move.Rotation, Quaternion.Identity);
+        check("a glide starts in the animation even with joint biases and a head turn", still, "");
+        var midway = BodyReach.Glide(frame, goals, limits, stance, .5f, body, ends, joints: joints);
+        pose = Apply(idle.Rig, idle.Pose, body[..midway.MoveCount]);
+        reached = frame.ToWorld(pose[head].Position + Vector3.Transform(aim.Offset, pose[head].Rotation));
+        looks = Vector3.Transform(Vector3.UnitZ, pose[head].Rotation * Quaternion.Conjugate(rig.Rest[head].Rotation));
+        var facing = Vector3.Normalize(Vector3.Transform(looks * root.Scale, root.Rotation));
+        error = MathF.Acos(Vector3.Dot(facing, Vector3.Transform(aim.Facing, aim.Turn)));
+        bool replay = midway.Found && Near(reached, ends[1].At) && Near(aim.Target - reached, midway.Remaining) &&
+            Near(ends[1].Remaining, midway.Remaining) && MathF.Abs(ends[1].FacingError - error) < 1e-5f;
+        foreach (int i in new[] { 0, 2 })
+        {
+            shoulder = pose[i == 0 ? rig.LeftShoulder : rig.RightShoulder].Position;
+            tip = shoulder + Vector3.Normalize(frame.ToModel(goals[i].Target) - shoulder) * goals[i].Radius;
+            replay &= Near(frame.ToWorld(tip), ends[i].At) && Near(goals[i].Target - ends[i].At, ends[i].Remaining);
+        }
+        check("a glide reports the head, facing and both hand misses as shown under uneven scale", replay, $"{ends[1]}");
+
         long start = GC.GetAllocatedBytesForCurrentThread();
         bool ok = true;
         for (int i = 0; i < 100; i++)
@@ -1015,6 +1042,7 @@ static class BodyReachTests
         if (height == .95f)
         {
             Retention(check, skeleton, rig, model);
+            FromStanding(check, skeleton, rig, model);
             Glide(check, skeleton, rig, model);
             PastUpright(check, skeleton, rig, model);
         }
@@ -1063,6 +1091,75 @@ static class BodyReachTests
                 MathF.Abs(result.Cost - was.Cost) < .003f,
                 $"was {was}, now {chosen}, cost {result.Cost:F4}, replay {matches}");
         }
+    }
+
+    static void FromStanding(Action<string, bool, string> check, PoseRig skeleton, ReachRig rig, MotionTransform[] model)
+    {
+        var frame = new ReachFrame(rig, model, MotionTransform.Identity);
+        var bounds = new ReachBounds(0);
+        ReadOnlySpan<ReachGoal> goals = [new(ReachPoint.HeadPoint, new(0, .4f, .3f), new(0, -.034f, .09f))];
+        Span<ReachMove> moves = stackalloc ReachMove[BodyReach.MaxMoves];
+        Span<ReachMiss> misses = stackalloc ReachMiss[1];
+        var choice = BodyReach.Solve(frame, goals, bounds, moves, misses);
+        if (choice.Next.Posture is not { } destination)
+        {
+            check("choose a destination for the glide", false, "");
+            return;
+        }
+        var shown = default(ReachState);
+        var end = Apply(skeleton, model, moves[..choice.MoveCount]);
+        var last = model;
+        bool matches = destination.Sit != null && choice.Hinge > .35f;
+        float worst = 0;
+        int at = 0;
+        for (int i = 0; i <= 600; i++)
+        {
+            // Go all the way and back, then break off at touchdown.
+            float t = (i <= 400 ? 200 - Math.Abs(200 - i) : 100 - Math.Abs(500 - i)) / 200f;
+            var step = BodyReach.Glide(frame, goals, bounds, destination, t, moves, misses, shown);
+            if (step.Found)
+                shown = step.Next;
+            var pose = Apply(skeleton, model, moves[..step.MoveCount]);
+            var head = pose[rig.Back[4]];
+            matches &= step.Found && shown.Posture == null && step.Cost == 0 &&
+                Near(head.Position + Vector3.Transform(goals[0].Offset, head.Rotation), misses[0].At) &&
+                Near(goals[0].Target - misses[0].At, step.Remaining);
+            for (int j = 0; j < pose.Length; j++)
+            {
+                if (t == 0 || t == 1)
+                {
+                    var expected = t == 0 ? model[j] : end[j];
+                    matches &= Near(pose[j].Position, expected.Position) && SameTurn(pose[j].Rotation, expected.Rotation);
+                }
+                float distance = Vector3.Distance(last[j].Position, pose[j].Position);
+                if (distance > worst)
+                {
+                    worst = distance;
+                    at = i;
+                }
+            }
+            last = pose;
+        }
+        check("the glide starts and finishes in the animation, even on an early return", matches && worst < .02f,
+            $"replay {matches}, largest step {1000 * worst:F2} mm at {at}");
+
+        var wall = bounds with { Surface = new(-Vector3.UnitZ, .2f) };
+        var clear = BodyReach.Glide(frame, goals, wall, destination, 1, moves, misses);
+        var saved = moves.ToArray();
+        var old = misses[0];
+        check("a blocked touchdown or invalid glide leaves both buffers alone", clear.Found &&
+            !BodyReach.Glide(frame, goals, wall, destination, .5f, moves, misses).Found &&
+            !BodyReach.Glide(frame, goals, bounds, destination, float.NaN, moves, misses).Found &&
+            !BodyReach.Glide(frame, goals, bounds, destination, 1.1f, moves, misses).Found &&
+            !BodyReach.Glide(frame, goals, bounds, destination, .5f, moves[..BodyReach.LegMoves], misses).Found &&
+            moves.SequenceEqual(saved) && misses[0] == old, "");
+
+        bool solved = true;
+        long before = GC.GetAllocatedBytesForCurrentThread();
+        for (int i = 0; i <= 50; i++)
+            solved &= BodyReach.Glide(frame, goals, bounds, destination, i / 50f, moves, misses).Found;
+        long bytes = GC.GetAllocatedBytesForCurrentThread() - before;
+        check("a glide from standing allocates nothing", solved && bytes == 0, $"{bytes} B");
     }
 
     static void Glide(Action<string, bool, string> check, PoseRig skeleton, ReachRig rig, MotionTransform[] model)

@@ -169,12 +169,55 @@ public static partial class BodyReach
         }
     }
 
-    private static ReachMiss HeadPoint(in ReachFrame frame, in ReachGoal goal, Span<Pivot> chain, ReadOnlySpan<BackJoint> joints)
+    // Follow the destination's turns from the animation. Aiming again from the moving hips can take
+    // the back the other way mid-glide. Replay each turn about its moved joint to measure the actual miss.
+    private static void GlideBack(in ReachFrame frame, ReadOnlySpan<ReachGoal> goals, in ReachMove body,
+        Span<ReachMove> turns, Span<ReachMiss> misses, float progress)
+    {
+        var parent = frame.Model[body.Bone].Position;
+        var pivot = new Pivot(parent + body.Translation, 0) { Turn = body.Rotation };
+        Pivot chest = default;
+        for (int i = 0; i < turns.Length; i++)
+        {
+            ref var move = ref turns[i];
+            var at = frame.Model[move.Bone].Position;
+            pivot.At = pivot.Point(at - parent);
+            parent = at;
+            var turn = Quaternion.Normalize(Quaternion.Slerp(Quaternion.Identity, move.Rotation, progress));
+            move = move with { Rotation = turn };
+            pivot.Turn = Quaternion.Normalize(turn * pivot.Turn);
+            if (i == 2)
+                chest = pivot;
+        }
+        for (int i = 0; i < goals.Length; i++)
+        {
+            ref readonly var goal = ref goals[i];
+            if (goal.Point == ReachPoint.HeadPoint)
+            {
+                var (offset, forward) = HeadAxes(frame, goal);
+                misses[i] = HeadMiss(frame, goal, pivot, offset, forward);
+            }
+            else
+            {
+                int shoulder = goal.Point == ReachPoint.LeftHand ? frame.Rig.LeftShoulder : frame.Rig.RightShoulder;
+                var target = new BackTarget(frame, goal, frame.Model[frame.Rig.Back[2]].Position, shoulder);
+                misses[i] = target.Miss(frame, chest, goal.Target);
+            }
+        }
+    }
+
+    private static (Vector3 Offset, Vector3 Forward) HeadAxes(in ReachFrame frame, in ReachGoal goal)
     {
         int bone = frame.Rig.Back[4];
         var rotation = Quaternion.Normalize(frame.Model[bone].Rotation);
         var offset = Vector3.Transform(goal.Offset, rotation);
         var forward = Vector3.Transform(Vector3.UnitZ, Quaternion.Normalize(rotation * Quaternion.Conjugate(frame.Rig.Rest[bone].Rotation)));
+        return (offset, forward);
+    }
+
+    private static ReachMiss HeadPoint(in ReachFrame frame, in ReachGoal goal, Span<Pivot> chain, ReadOnlySpan<BackJoint> joints)
+    {
+        var (offset, forward) = HeadAxes(frame, goal);
         var point = new BackTarget(offset, frame.ToModel(goal.Target), 0);
         if (joints[3].Limit == 0 && joints[4].Limit == 0)
         {
@@ -207,11 +250,16 @@ public static partial class BodyReach
                 chain[i].Room += joints[i].Extra;
             HeadPasses(chain, point, count: 4, passes: 3, share: .5f);
         }
-        var at = frame.ToWorld(chain[4].Point(offset));
+        return HeadMiss(frame, goal, chain[4], offset, forward);
+    }
+
+    private static ReachMiss HeadMiss(in ReachFrame frame, in ReachGoal goal, in Pivot head, Vector3 offset, Vector3 forward)
+    {
+        var at = frame.ToWorld(head.Point(offset));
         float error = 0;
         if (goal.Facing != default)
         {
-            var final = Vector3.Transform(Vector3.Transform(forward, chain[4].Turn) * frame.Root.Scale, root);
+            var final = Vector3.Transform(Vector3.Transform(forward, head.Turn) * frame.Root.Scale, Quaternion.Normalize(frame.Root.Rotation));
             var wanted = goal.Turn == default ? goal.Facing : Vector3.Transform(goal.Facing, Quaternion.Normalize(goal.Turn));
             error = Angle(final, wanted);
         }
