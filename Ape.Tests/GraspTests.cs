@@ -16,6 +16,12 @@ static partial class ArmTests
     static float Travel(in ArmPose a, in ArmPose b) =>
         MathF.Max(Vector3.Distance(a.WristAt, b.WristAt), Vector3.Distance(a.ElbowAt, b.ElbowAt));
 
+    static ArmPose DrawGrasp(Scene s, ArmGrasp grasp, Matrix4x4[] model, float dt, IBodyClearance body)
+    {
+        s.Model.CopyTo(model, 0);
+        return grasp.Show(s.Frame, model, s.World, dt, body) == ArmProgress.Home ? default : ArmPose.Of(s.Rig, s.Frame, model, s.World);
+    }
+
     static void GraspWays(Action<string, bool, string> check, Scene s)
     {
         const float dt = 1 / 60f;
@@ -27,7 +33,8 @@ static partial class ArmTests
         var blocked = new Says(Nobody.There, (_, _) => new(-.1f, 0, default, Quality.ProvenInside));
         ArmState Take(IBodyClearance body, bool thumb = false) =>
             grasp.Tube(s.Frame, tube, .45f, thumb, body, s.Own, default, dt, 100000);
-        ArmPose Show() => grasp.Show(s.Frame, s.Model, s.World, dt);
+        var model = s.Model.ToArray();
+        ArmPose Show() => DrawGrasp(s, grasp, model, dt, Nobody.There);
 
         foreach (var why in new[] { "released", "empty tube", "turned thumb", "refused after loss" })
         {
@@ -187,12 +194,12 @@ static partial class ArmTests
         Vector3 root = new(.0426f * sign, .89695f, .26422f), tip = new(.06635f * sign, .99354f, .41424f);
         Vector3 travel = new(.00456f * sign, -.03025f, .095f);
         ArmState Take(IBodyClearance body) => grasp.Tube(s.Frame, tube, at, true, body, s.Own, default, dt, 100000);
-        ArmPose Show() => grasp.Show(s.Frame, s.Model, s.World, dt);
+        var model = s.Model.ToArray();
+        ArmPose Show() => DrawGrasp(s, grasp, model, dt, s.Points);
         ArmPose last = default, held = default;
         float jump = 0, step = 0;
         int lost = 0, waiting = 0;
         bool same = true;
-        _ = Nobody.There; // The first way in this suite creates the shared empty body.
         long before = GC.GetAllocatedBytesForCurrentThread();
         for (int i = -4; i <= 180; i++)
         {
@@ -256,7 +263,8 @@ static partial class ArmTests
         var tube = new GraspTube();
         ArmState Take(ArmGrasp hand, IBodyClearance body) =>
             hand.TubeToward(s.Frame, tube, at, true, Vector3.UnitY, body, s.Own, default, dt);
-        ArmPose Show() => grasp.Show(s.Frame, s.Model, s.World, dt);
+        var model = s.Model.ToArray();
+        ArmPose Show() => DrawGrasp(s, grasp, model, dt, s.Points);
         Fill(tube, s, root, tip, default, .01f);
         bool held = true, same = true, told = true;
         int calls = 0;
@@ -356,6 +364,7 @@ static partial class ArmTests
         BuriedGrasp(check, s);
         GraspAtLimit(check, s);
         GraspWays(check, s);
+        GraspShow(check, s);
         GraspRange(check, s);
         // Your own, out of the front of the hips; somebody's, pointing back at you from 40 cm ahead.
         GraspOn(check, s, "own shaft", new(0, .86f, .1f), new(0, .9f, .28f));

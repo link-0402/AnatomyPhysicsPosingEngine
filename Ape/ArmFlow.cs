@@ -42,7 +42,7 @@ public sealed class ArmFlow(ArmRig rig) {
     public bool Eases { get; private set; }
 
     /// <summary>Metres a second the shown elbow, wrist and fingertips go at most.</summary>
-    internal float Fastest { get; init; } = 5;
+    const float Fastest = 5;
 
     public void Release() {
         Eases = false;
@@ -63,13 +63,26 @@ public sealed class ArmFlow(ArmRig rig) {
 
     /// <summary>Whether a hand can go from one arm to another just like that, no <see cref="ArmWay"/> round the body needed: not far, with every
     /// arm between them about as easy on the joints, and with a body to ask, with the palm not deep in it.</summary>
-    public static bool Straight(ArmRig rig, in ArmFrame frame, in ArmPose from, in ArmPose to, IBodyClearance? body = null, ReadOnlySpan<Part> own = default) {
+    public static bool Straight(ArmRig rig, in ArmFrame frame, in ArmPose from, in ArmPose to, IBodyClearance? body = null, ReadOnlySpan<Part> own = default) =>
+        Straight(rig, frame, from, to, body, own, null, false);
+
+    internal static bool Straight(ArmRig rig, in ArmFrame frame, in ArmPose from, in ArmPose to, IBodyClearance? body, ReadOnlySpan<Part> own, GraspTube? tube, bool grasp) {
         if (!(MathF.Max(Vector3.Distance(from.ElbowAt, to.ElbowAt), Vector3.Distance(from.WristAt, to.WristAt)) < StraightMost)) return false;
         var lies = Loose(frame, to, from);
+        if (grasp) {
+            // A straight change can put the palm through a tube even when the grips are close.
+            for (int n = 1; n < 20; n++) {
+                var test = Beside(rig, frame, to, lies, n * .05f);
+                if (n % 2 == 0 && body != null && !ArmWay.ClearGrasp(rig, frame, test, body, own)) return false;
+                if (tube == null) continue;
+                for (int p = 0; p < ArmRig.PalmLimbs; p++)
+                    if (tube.Gap(ArmPose.PalmSweep(rig, frame, p, test.WristAt, test.Hand)) < -ArmSolver.HandPress) return false;
+            }
+        }
         for (float share = .2f; share < .9f; share += .2f) {
             var arm = Beside(rig, frame, to, lies, share);
             if (!(ArmLimits.Keep(arm.Angles).Most <= JointsMost)) return false;
-            if (body?.Query(ArmPose.PalmSweep(rig, frame, 1, arm.WristAt, arm.Hand), own, .1f) is { } palm && !(palm.Gap - palm.Error >= -PalmMost)) return false;
+            if (!grasp && body?.Query(ArmPose.PalmSweep(rig, frame, 1, arm.WristAt, arm.Hand), own, .1f) is { } palm && !(palm.Gap - palm.Error >= -PalmMost)) return false;
         }
         return true;
     }

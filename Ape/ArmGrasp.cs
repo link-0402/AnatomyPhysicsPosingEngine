@@ -198,11 +198,8 @@ public sealed class ArmGrasp {
     enum Kind { None, Tube, Finger }
 
     readonly ArmRig rig;
-    readonly ArmFlow flow;
-    readonly ArmWay way;
-    ArmPose shown, start;
-    bool returning, changed;
-    float progress;
+    bool changed;
+    float lastAt, lastSpeed;
     readonly GraspSetting[] option = new GraspSetting[Arounds * Hooks * Swings * 9];
     readonly float[] cost = new float[Arounds * Hooks * Swings * 9];
     // Per hand of a search, which many arms share: what it costs to be in the body as it is, and its least room. NaN: not asked yet.
@@ -250,76 +247,40 @@ public sealed class ArmGrasp {
     /// <summary>Body queries made by the last call.</summary>
     public int Queries { get; private set; }
 
-    // Leave a little under 4 cm a frame at 60 Hz even when the grip moves during the approach.
-    public ArmGrasp(ArmRig rig) => (this.rig, flow, way) = (rig, new(rig) { Fastest = 2.25f }, new(rig));
+    /// <summary>For Request and Take when looking for the way elsewhere. Show does the writing.</summary>
+    public ArmDriver Driver { get; }
+
+    public ArmGrasp(ArmRig rig) => (this.rig, Driver) = (rig, new(rig) { Grasp = true });
 
     /// <summary>Let go. Keep calling <see cref="Show"/> until the arm is back. The next grasp searches anew.</summary>
     public void Release() {
         held = searching = refused = again = false;
         previous = null;
-        retry = 0;
-        if (!returning) changed = returning = true;
+        retry = gone = 0;
         State = ArmState.None;
     }
 
     /// <summary>
-    /// The arm to write, once a frame after asking for a grasp. Give the animated pose the frame was read from.
-    /// Stay where the arm was shown through Lost and the search after it. On refusal or release go back to the animation.
-    /// A result that does not reach means there is nothing left to write. The arm to tell stays the one in <see cref="Pose"/>.
+    /// Write into the animated pose the frame was read from, once a frame after asking for a grasp. Give the same bodies,
+    /// up to date on the way back. Through Lost and the search after it keep the last arm drawn. On refusal or release
+    /// go back to the animation. The arm to tell stays the one in <see cref="Pose"/>.
     /// </summary>
-    public ArmPose Show(in ArmFrame frame, ReadOnlySpan<Matrix4x4> model, in Matrix4x4 modelToWorld, float seconds) {
-        if (!frame.IsValid) {
-            flow.Release();
-            return shown = default;
-        }
-        if (State == ArmState.Lost || State == ArmState.Searching && !returning) {
-            // The hand has stopped. Don't carry its old speed into the next hold.
+    /// <param name="queries">About how many body queries a way may make. Zero to supply it through <see cref="Driver"/>.</param>
+    public ArmProgress Show(in ArmFrame frame, Span<Matrix4x4> model, in Matrix4x4 modelToWorld, float seconds,
+        IBodyClearance body, int queries = 250) {
+        if (frame.IsValid && (State == ArmState.Lost || State == ArmState.Searching && gone > 0)) {
             changed = true;
-            flow.Release();
-            if (shown.Reaches) flow.Next(frame, shown, Hitch);
-            return shown;
+            return Driver.Hold(model);
         }
-        bool home = State != ArmState.Held;
-        if (home && !shown.Reaches) return default;
-        if (!(seconds > 1e-5f)) return shown;
-        var target = home ? ArmPose.Of(rig, frame, model, modelToWorld) : Pose;
-        if (!shown.Reaches) {
-            shown = flow.Next(frame, ArmPose.Of(rig, frame, model, modelToWorld), Hitch);
-            changed = true;
-        }
-        if (changed || returning != home) {
-            (changed, returning, start, progress) = (false, home, shown, 0);
-            way.Release();
-            var shaft = kind == Kind.Tube && tube!.Count >= 2 ? tube : null;
-            if (!ArmFlow.Straight(rig, frame, start, target) || shaft != null && Crosses(frame, shaft, target)) {
-                // The end where the fingers close is the grip, even on the way back.
-                way.Find(frame, home ? target : start, home ? start : target, shaft);
-                flow.Anew();
-            }
-        }
-        float dt = MathF.Min(seconds, Hitch);
-        bool follows = way.Found && progress < 1;
-        if (follows) {
-            progress = MathF.Min(1, progress + dt / way.Seconds);
-            if (progress < 1)
-                target = home ? way.On(way.At(1 - progress), frame, target, start) : way.On(way.At(progress), frame, start, target);
-        }
-        shown = flow.Next(frame, target, dt, pushed: follows ? way.Pushing : 0);
-        if (home && (!way.Found || progress == 1) && !flow.Eases) {
-            flow.Release();
-            shown = default;
-        }
-        return shown;
-    }
-
-    // Even two nearby grips can lie on opposite sides of the tube.
-    bool Crosses(in ArmFrame frame, GraspTube shaft, in ArmPose target) {
-        for (int i = 0; i < ArmRig.PalmLimbs; i++) {
-            var a = ArmPose.PalmSweep(rig, frame, i, start.WristAt, start.Hand);
-            var b = ArmPose.PalmSweep(rig, frame, i, target.WristAt, target.Hand);
-            if (shaft.Gap(new Sweep(a.B, b.B, a.RadiusB, b.RadiusB)) < -ArmSolver.HandPress) return true;
-        }
-        return false;
+        var shaft = kind == Kind.Tube && tube!.Count >= 2 ? tube : null;
+        bool holds = State == ArmState.Held;
+        // A stroke changes speed on purpose. In an opening only part of it goes with the hand.
+        float at = kind == Kind.Finger ? (Along - stood) * HandShare + stood : Along;
+        float speed = holds && !changed && seconds > 1e-5f ? (at - lastAt) * (shaft?.Length ?? 1) / seconds : 0;
+        float pushed = holds && !changed && seconds > 1e-5f ? MathF.Abs(speed - lastSpeed) / seconds : 0;
+        var progress = Driver.Write(frame, holds ? Pose : default, model, modelToWorld, seconds, body, Left, queries, changed, pushed, tube: shaft);
+        if (frame.IsValid && seconds > 0) (changed, lastAt, lastSpeed) = (!holds, at, speed);
+        return progress;
     }
 
     /// <summary>

@@ -8,16 +8,20 @@ static partial class ArmTests
     {
         var body = Body();
         foreach (bool left in new[] { false, true })
+            GraspShow(check, new Scene(body, left, Matrix4x4.CreateRotationY(1) * Matrix4x4.CreateTranslation(3, 0, -2)));
+    }
+
+    static void GraspShow(Action<string, bool, string> check, Scene s)
+    {
+        foreach (int fps in new[] { 30, 60, 144 })
         {
-            var s = new Scene(body, left, Matrix4x4.CreateRotationY(1) * Matrix4x4.CreateTranslation(3, 0, -2));
-            foreach (int fps in new[] { 30, 60, 144 })
-            {
-                ShowEnds(check, s, fps);
-                ShowStrokes(check, s, fps);
-                ShowHome(check, s, fps);
-                ShowWays(check, s, fps);
-            }
+            ShowEnds(check, s, fps);
+            ShowStrokes(check, s, fps);
+            ShowHome(check, s, fps);
+            ShowWays(check, s, fps);
         }
+        // A retake where the upper arm passes closer to the trunk between the places tested.
+        ShowWays(check, s, 144, 72717);
     }
 
     // Measure what the caller writes. A pose alone loses the animated fingers and the helpers' turns.
@@ -64,8 +68,7 @@ static partial class ArmTests
             Model.CopyTo(last, 0);
             Animation.CopyTo(Model, 0);
             var frame = readable ? s.Rig.Read(Model, s.World) : default;
-            var shown = Grasp.Show(frame, Model, s.World, 1f / fps);
-            shown.Write(s.Rig, frame, Model, s.World);
+            var shown = Grasp.Show(frame, Model, s.World, 1f / fps, Body);
 
             // Give each point the distance its own animation or stroke moved it in this frame.
             Animation.CopyTo(asked, 0);
@@ -75,7 +78,7 @@ static partial class ArmTests
             foreach (var (b, tip, limb) in Fingers)
                 if (tip) Measure(b, limb.B);
             asked.CopyTo(before, 0);
-            return shown.Reaches;
+            return shown != ArmProgress.Home;
         }
 
         void Measure(int b, Vector3 local)
@@ -205,7 +208,7 @@ static partial class ArmTests
         }
     }
 
-    static void ShowWays(Action<string, bool, string> check, Scene s, int fps)
+    static void ShowWays(Action<string, bool, string> check, Scene s, int fps, int startSeed = 9371)
     {
         const int count = 25;
         var d = new Drawing(s, fps);
@@ -218,7 +221,7 @@ static partial class ArmTests
             return new(gap, 0, default, gap >= 0 ? Quality.ProvenClear : Quality.ProvenInside);
         });
 
-        int seed = 9371 + fps + (s.Rig.Left ? 1000 : 0);
+        int seed = startSeed + fps + (s.Rig.Left ? 1000 : 0);
         var random = new Random(seed);
         float Pick(float lo, float hi) => float.Lerp(lo, hi, random.NextSingle());
         float side = s.Rig.Left ? -1 : 1;

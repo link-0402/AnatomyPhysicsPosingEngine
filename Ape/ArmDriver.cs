@@ -14,7 +14,7 @@ public enum ArmProgress {
 
 /// <summary>One hand from the animation to a held arm, over to another and back. One per arm. Allocates only when made.</summary>
 public sealed class ArmDriver(ArmRig rig) {
-    const float Least = .15f, Most = 1.25f, Hurry = 3;
+    const float Least = .15f, Most = 1.25f, MostGrasp = 1.7f, Hurry = 3;
     const float Back = .6f, HangTime = .25f, Wait = .25f, HomeBy = 1.7f;
     const int Questions = 2500;
 
@@ -30,6 +30,7 @@ public sealed class ArmDriver(ArmRig rig) {
     /// <summary>The last arm drawn, before what hangs on it is blended. Does not reach when home.</summary>
     public ArmPose Shown { get; private set; }
 
+    internal bool Grasp { get; init; }
     ArmWay Going => from.Reaches ? over : way;
 
     /// <summary>
@@ -56,8 +57,10 @@ public sealed class ArmDriver(ArmRig rig) {
     /// <param name="pushed">How hard the goal is accelerated on purpose, metres a second squared, as in <see cref="ArmFlow.Next"/>.</param>
     /// <param name="queries">About how many questions a way may ask this frame. Zero to supply it by <see cref="Take"/>.</param>
     /// <param name="quick">With changed, hurry over to a hand somebody is waiting for.</param>
+    /// <param name="tube">A tube to keep the palm out of on the way, in the same space as the bodies.</param>
     public ArmProgress Write(in ArmFrame frame, in ArmPose to, Span<Matrix4x4> model, in Matrix4x4 modelToWorld, float seconds,
-        IBodyClearance? body = null, ReadOnlySpan<Part> own = default, int queries = 250, bool changed = false, float pushed = 0, bool quick = false) {
+        IBodyClearance? body = null, ReadOnlySpan<Part> own = default, int queries = 250, bool changed = false, float pushed = 0, bool quick = false,
+        GraspTube? tube = null) {
         if (!(seconds > 0)) return Hold(model);
         var here = frame;
         bool back = !to.Reaches;
@@ -70,6 +73,9 @@ public sealed class ArmDriver(ArmRig rig) {
         } else if (!back) missing = 0; // One wait in all on the way home, even if the frame comes and goes.
 
         bool halt = false;
+        bool grasp = Grasp || tube != null;
+        // Give the fingers time to open and close on a long detour.
+        float longest = grasp && !back ? MostGrasp : Most;
         if (back) {
             leaving = false;
             if (!Shown.Reaches || (backFor += seconds) >= HomeBy) return Out();
@@ -85,7 +91,7 @@ public sealed class ArmDriver(ArmRig rig) {
         } else {
             backFor = 0;
             if (changed) {
-                leaving = goal.Reaches && !ArmFlow.Straight(rig, here, goal, to, body, own);
+                leaving = goal.Reaches && !ArmFlow.Straight(rig, here, goal, to, body, own, tube, grasp);
                 hurry = quick;
             }
             if (leaving) {
@@ -108,9 +114,9 @@ public sealed class ArmDriver(ArmRig rig) {
             way.Keep(model);
             from.Write(rig, here, model, modelToWorld);
             var start = rig.Read(model, modelToWorld);
-            Find(start, model, modelToWorld, body, own, queries);
+            Find(start, model, modelToWorld, body, own, queries, tube);
             if (!over.Found && !halt) return Hold(model);
-            if (over.Found) share = over.Go(share, halt ? 0 : 1, seconds, start, model, modelToWorld, goal, Least, Most, hurry ? Hurry : 1);
+            if (over.Found) share = over.Go(share, halt ? 0 : 1, seconds, start, model, modelToWorld, goal, Least, longest, hurry ? Hurry : 1);
             if (share > 0) Shown = over.Write(share, start, goal, model, modelToWorld, flow, seconds);
             else (Shown = flow.Next(here, from, seconds)).Write(rig, here, model, modelToWorld);
             // A hand sent elsewhere on its way out may still have the animation's fingers.
@@ -127,9 +133,9 @@ public sealed class ArmDriver(ArmRig rig) {
             float push = MathF.Max(pushed, came > 0 ? came : aim.Eases ? ArmFlow.Push : 0);
             (Shown = flow.Next(here, goal, seconds, pushed: push)).Write(rig, here, model, modelToWorld);
         } else {
-            Find(here, model, modelToWorld, body, own, queries);
+            Find(here, model, modelToWorld, body, own, queries, tube);
             if (!way.Found) return Hold(model);
-            weight = way.Go(weight, halt ? 0 : back ? -1 : 1, seconds, here, model, modelToWorld, goal, back ? Back : Least, Most, back ? 1 : Hurry);
+            weight = way.Go(weight, halt ? 0 : back ? -1 : 1, seconds, here, model, modelToWorld, goal, back ? Back : Least, longest, back || grasp ? 1 : Hurry);
             // The animation can keep moving the end of the way. Leave time to fade the last of the arm out by the clock.
             if (back) {
                 weight = MathF.Min(weight, (HomeBy - backFor) / Back);
@@ -149,7 +155,7 @@ public sealed class ArmDriver(ArmRig rig) {
         flow.Anew();
     }
 
-    void Find(in ArmFrame frame, ReadOnlySpan<Matrix4x4> model, in Matrix4x4 modelToWorld, IBodyClearance? body, ReadOnlySpan<Part> own, int queries) {
+    void Find(in ArmFrame frame, ReadOnlySpan<Matrix4x4> model, in Matrix4x4 modelToWorld, IBodyClearance? body, ReadOnlySpan<Part> own, int queries, GraspTube? tube) {
         var path = Going;
         if (path.Found) return;
         if (waiting == 0) waiting = ++number;
@@ -158,9 +164,13 @@ public sealed class ArmDriver(ArmRig rig) {
             if (backFor < Wait) return;
             body = empty;
         }
-        path.Find(frame, model, modelToWorld, goal, body ?? empty, own, Math.Clamp(queries, 1, Questions - spent));
+        // A grasp asks about twice as many limbs, down to each fingertip.
+        int budget = Grasp || tube != null ? Questions * 2 : Questions;
+        queries = Math.Clamp(queries, 1, Math.Max(1, budget - spent));
+        if (Grasp || tube != null) path.FindGrasp(frame, model, modelToWorld, goal, body ?? empty, own, tube, queries);
+        else path.Find(frame, model, modelToWorld, goal, body ?? empty, own, queries);
         spent += path.Queries;
-        if (!path.Found && (spent >= Questions || backFor >= Wait)) path.Take(frame, model, modelToWorld, goal);
+        if (!path.Found && (spent >= budget || backFor >= Wait)) path.Take(frame, model, modelToWorld, goal);
         if (path.Found) waiting = spent = 0;
     }
 
