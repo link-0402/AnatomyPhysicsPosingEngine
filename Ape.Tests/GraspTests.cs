@@ -16,6 +16,7 @@ static partial class ArmTests
     static void Grasp(Action<string, bool, string> check, Scene s)
     {
         NeutralGrasps(check, s);
+        DirectedGrasps(check, s);
         // Your own, out of the front of the hips; somebody's, pointing back at you from 40 cm ahead.
         GraspOn(check, s, "own shaft", new(0, .86f, .1f), new(0, .9f, .28f));
         GraspOn(check, s, "a shaft ahead", new(0, .95f, .36f), new(0, .95f, .16f));
@@ -82,6 +83,76 @@ static partial class ArmTests
             var bits = CrowdBench.Digest(frames.ToArray());
             check($"{s} {name} unchanged through two strokes", state == ArmState.Held && bits == expected, $"{state}, {bits:X16}");
             check($"{s} {name} held, told and rebuilt without allocating", bytes == 0, $"{bytes} B");
+        }
+    }
+
+    static void DirectedGrasps(Action<string, bool, string> check, Scene s)
+    {
+        const float dt = 1 / 60f, middle = .45f, from = .35f, to = .55f;
+        var tube = TubeOf(s, new(0, .86f, .1f), new(0, .9f, .28f), 0);
+        var (centre, axis, _) = tube.At(middle);
+        var up = Vector3.Normalize(Vector3.UnitY - axis * axis.Y);
+        var high = new ArmGrasp(s.Rig);
+        var low = new ArmGrasp(s.Rig);
+        foreach (bool tip in new[] { true, false })
+        {
+            string what = $"{s} directed grip, thumb to {(tip ? "tip" : "root")}";
+            ArmState Take(ArmGrasp hand, Vector3 side, float at = middle) =>
+                hand.TubeToward(s.Frame, tube, at, tip, side, s.Points, s.Own, default, dt, int.MaxValue);
+
+            // Change sides after the list is sorted, before the first body query. Reverse the thumb on the second pass.
+            bool started = Take(high, -up) == ArmState.Searching;
+            bool changed = Take(high, up) == ArmState.Searching && high.Queries == 0;
+            var above = Take(high, 3 * up + axis);
+            check($"{what}: a new side discards the old search", started && changed && above == ArmState.Held, $"{started}, {changed}, {above}");
+
+            // The same side just across the half turn must let the search finish.
+            var pivot = s.Frame.Pivot - centre;
+            var down = -Vector3.Normalize(pivot - axis * Vector3.Dot(pivot, axis));
+            Vector3 Near(float degrees) => Vector3.Transform(down, Quaternion.CreateFromAxisAngle(axis, degrees * ArmRig.Degree));
+            bool began = Take(low, Near(1)) == ArmState.Searching;
+            var below = Take(low, Near(-1));
+            check($"{what}: across 180 degrees", began && below == ArmState.Held, $"{began}, {below}");
+            if (above != ArmState.Held || below != ArmState.Held) continue;
+
+            float top = Angle(up, Palm(high)), bottom = Angle(up, Palm(low));
+            check($"{what}: the requested side counts in the search", bottom - top >= 30 && ThumbToTip(high) == tip && ThumbToTip(low) == tip,
+                $"{top:F1} and {bottom:F1} degrees from the top, thumbs to tip {ThumbToTip(high)}, {ThumbToTip(low)}");
+
+            // Change sides while held. The same choice must serve both ends, and travel there at the held speed.
+            bool kept = true, same = true;
+            float fast = 0, near = 0, far = 0;
+            long before = GC.GetAllocatedBytesForCurrentThread();
+            for (int i = 0; i < 360; i++)
+            {
+                float at = i % 2 == 0 ? from : to;
+                float was = high.Setting.Around;
+                kept &= Take(high, -up, at) == ArmState.Held && ArmLimits.Keep(high.Pose.Angles).Most <= 1;
+                fast = MathF.Max(fast, MathF.Abs(MathF.IEEERemainder(high.Setting.Around - was, 360)));
+                var p = high.Pose;
+                var made = ArmGrasp.Build(s.Rig, s.Frame, tube, high.Along, high.Tell());
+                same &= made.Reaches && made.WristAt == p.WristAt && made.ElbowAt == p.ElbowAt && made.Hand == p.Hand;
+                for (int f = 0; f < ArmRig.Fingers; f++) same &= made.Grip[f] == p.Grip[f];
+                if (i == 358) near = Angle(up, Palm(high));
+                if (i == 359) far = Angle(up, Palm(high));
+            }
+            long bytes = GC.GetAllocatedBytesForCurrentThread() - before;
+            check($"{what}: around toward the underside at both stroke ends", kept && fast <= 90 * dt + .001f && MathF.Min(near, far) > top + 15,
+                $"{near:F1} and {far:F1} degrees from the top, kept {kept}, fastest {fast:F2}");
+            check($"{what}: held, told and rebuilt without allocating", same && bytes == 0, $"same {same}, {bytes} B");
+        }
+
+        Vector3 Palm(ArmGrasp hand)
+        {
+            var p = hand.Pose;
+            return s.Frame.ToWorld(p.WristAt + Vector3.Transform(ArmGrasp.TubeContact(s.Rig, s.Frame), p.Hand)) - tube.At(hand.Along).At;
+        }
+
+        bool ThumbToTip(ArmGrasp hand)
+        {
+            var p = hand.Pose;
+            Vector3 Root(int f) => ArmPose.FingerSweep(s.Rig, s.Frame, f, 0, p.Grip[f], p.WristAt, p.Hand, p.Opposed).A;
+            return Vector3.Dot(Root(ArmRig.Fingers - 1) - Root(ArmRig.Fingers - 2), axis) > 0;
         }
     }
 

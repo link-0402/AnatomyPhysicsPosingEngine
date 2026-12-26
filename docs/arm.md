@@ -401,6 +401,10 @@ if (grasp.State == ArmState.Held) grasp.Pose.Write(rig, frame, model, modelToWor
   In an opening the inserted fingers' tips are at the depth along the way in, to a hundredth of a millimetre.
 - Only the arm and the rest of the hand are searched: the way round the tube or about the way in (every 15 degrees), the
   knuckles of inserted fingers (0 to 90), and the arm's swing and collarbone, the most comfortable first.
+- To favour one side, call `TubeToward` with `preferredRadial` just after `thumbToTip`. It points from the tube's axis
+  toward the palm in the tube's common space. Its part along the tube drops out. With no direction left the grip is neutral.
+  The search and both ends of a held stroke count the shorter turn to that side. Missing by 45 degrees costs as much as
+  swinging the elbow 90 degrees. Changing sides while held keeps the usual speeds. Only the chosen angle goes into `Tell()`.
 - The tube stands for the shaft against the arm and the palm. Pass the shaft's parts (`BodyData.ArmRegions(bones, shaft: true)`
   gives it a region, `BodyData.Shaft`), so the mesh's shaft is left out of the queries.
 - In an opening the inserted fingers are tested only outside a channel 1 cm wider than the opening, from 15 mm outside it.

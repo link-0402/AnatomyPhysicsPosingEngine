@@ -193,6 +193,7 @@ public sealed class ArmGrasp {
     const float Lately = 15;    // seconds at least that a place the hand was asked to be at counts for its choices: the slowest strokes take 6
     const float Blend = .05f;   // metres from the pivot's line within which round counts from the body's front
     const float Past = 1000;    // what an arm past what may be kept costs, before how far past
+    const float Directed = 4;   // missing the requested side by 45 degrees costs as much as swinging the elbow 90
 
     enum Kind { None, Tube, Finger }
 
@@ -215,6 +216,8 @@ public sealed class ArmGrasp {
     // hand with a finger in is from where the depth has it, metres, and was a frame ago. HoldAt: how the held hand lies on what it holds.
     GraspTube? tube;
     bool toTip;
+    Vector3 radial;
+    (float At, float? Around) weighed; // preference used for the search list or the first end of a stroke
     GraspOpening opening;
     int inserted;
     float asked, before, along, deepest, back, stood;
@@ -255,11 +258,28 @@ public sealed class ArmGrasp {
     /// stands for them. Empty when it is not in the body.</param>
     /// <param name="queries">About how many body queries a search may make in this call.</param>
     public ArmState Tube(in ArmFrame frame, GraspTube tube, float share, bool thumbToTip, IBodyClearance body, ReadOnlySpan<Part> own,
+        ReadOnlySpan<Part> tubeParts, float seconds, int queries = 60) =>
+        TubeToward(frame, tube, share, thumbToTip, default, body, own, tubeParts, seconds, queries);
+
+    /// <summary>
+    /// As <see cref="Tube"/>, with a preferred direction from the tube's axis toward the palm, in the common space.
+    /// A zero vector or one along the tube leaves the choice to the arm.
+    /// </summary>
+    public ArmState TubeToward(in ArmFrame frame, GraspTube tube, float share, bool thumbToTip, Vector3 preferredRadial, IBodyClearance body, ReadOnlySpan<Part> own,
         ReadOnlySpan<Part> tubeParts, float seconds, int queries = 60) {
         Queries = 0;
         if (kind != Kind.Tube || toTip != thumbToTip) Release();
         (kind, this.tube, asked, toTip) = (Kind.Tube, tube, Math.Clamp(share, 0, 1), thumbToTip);
         if (!frame.IsValid || tube.Count < 2 || !float.IsFinite(share)) return State = ArmState.None;
+        radial = preferredRadial;
+        if (searching || refused || held && half) {
+            // Compare at the same place, even on a bend. Allow half a search step so a moving tube can still be taken.
+            var now = Preferred(frame, weighed.At);
+            if (now.HasValue != weighed.Around.HasValue || MathF.Abs(MathF.IEEERemainder((now - weighed.Around) ?? 0, 360)) > 180f / Arounds) {
+                if (held) half = false;
+                else Release();
+            }
+        }
         Leave(own, tubeParts);
         return Run(frame, body, seconds, queries);
     }
@@ -352,6 +372,16 @@ public sealed class ArmGrasp {
         front = Vector3.Normalize(front);
         to += front * MathF.Max(0, Blend - to.Length());
         return Vector3.Normalize(to.LengthSquared() > 1e-10f ? to : front);
+    }
+
+    // Round is counted from the same side as in TubeHand, separately at each end of a stroke.
+    float? Preferred(in ArmFrame frame, float share) {
+        if (kind != Kind.Tube || radial == default) return null;
+        var (at, way, _) = tube!.At(share);
+        var across = radial - way * Vector3.Dot(radial, way);
+        if (!(across.LengthSquared() > 1e-10f * radial.LengthSquared())) return null;
+        var zero = Toward(frame, at, way);
+        return MathF.Atan2(Vector3.Dot(across, Vector3.Cross(way, zero)), Vector3.Dot(across, zero)) / ArmRig.Degree;
     }
 
     /// <param name="told">How the hand lies, as another machine measured it; null: measured here.</param>
@@ -744,13 +774,18 @@ public sealed class ArmGrasp {
     // What is comfortable, as ArmSolver has it. The fingers play no part: the hand is not wrapped for it. An arm past what may be taken
     // but within what may be kept costs more the further past it is, so that it comes back; past that it costs more than any clear or
     // comfortable one gains.
-    static float Cost(in GraspSetting s, in ArmPose pose) {
+    static float Cost(in GraspSetting s, in ArmPose pose, float? preferred) {
         if (!pose.Reaches) return 2 * Past;
         float keep = ArmLimits.Keep(pose.Angles).Most;
         if (!(keep <= 1)) return Past + 100 * MathF.Min(keep - 1, 5);
         var take = ArmLimits.Take(pose.Angles);
         float swing = s.Swing / 90, around = s.Around / 90;
-        return swing * swing + take.Wrist * take.Wrist + .5f * take.Shoulder * take.Shoulder + .1f * around * around +
+        float turn = .1f * around * around;
+        if (preferred is float angle) {
+            float off = MathF.IEEERemainder(s.Around - angle, 360) / 90;
+            turn = Directed * off * off;
+        }
+        return swing * swing + take.Wrist * take.Wrist + .5f * take.Shoulder * take.Shoulder + turn +
             .1f * (s.Raise * s.Raise + s.Forward * s.Forward) / 64 + .05f * s.Knuckle / 90 + 20 * MathF.Max(take.Most - 1, 0);
     }
 
@@ -762,7 +797,7 @@ public sealed class ArmGrasp {
         if (!pose.Reaches) return $"{s}: out of reach";
         if (kind == Kind.Tube) Wrap(rig, frame, tube!, pose.WristAt, pose.Hand, ref grip);
         float price = InBody(frame, pose, grip, body, float.PositiveInfinity, float.NegativeInfinity, out float room);
-        return $"{s}: keep {ArmLimits.Keep(pose.Angles).Most:F2}, cost {Cost(s, pose):F2} and {price:F2} for the body, room {room * 1000:F1} mm";
+        return $"{s}: keep {ArmLimits.Keep(pose.Angles).Most:F2}, cost {Cost(s, pose, Preferred(frame, along)):F2} and {price:F2} for the body, room {room * 1000:F1} mm";
     }
 
     /// <summary>For a person to read: the choices the joints allow here, the one least in the body and the most comfortable ones.</summary>
@@ -798,6 +833,7 @@ public sealed class ArmGrasp {
         if (!built) {
             // Every choice the joints allow, the most comfortable first. No body query.
             options = 0;
+            weighed = (along, Preferred(frame, along));
             int bends = kind == Kind.Finger ? Hooks : 1;
             for (int a = 0; a < Arounds; a++)
                 for (int k = 0; k < bends; k++) {
@@ -810,7 +846,7 @@ public sealed class ArmGrasp {
                             var pose = ArmPose.Build(rig, frame, wrist, turn, new(0, s.Swing, s.Raise, s.Forward));
                             if (!Easy(pose)) continue;
                             option[options] = s;
-                            cost[options++] = Cost(s, pose);
+                            cost[options++] = Cost(s, pose, weighed.Around);
                         }
                 }
             // None at this place of the stroke: a hand that stops short of it may do, as a held one does.
@@ -926,11 +962,13 @@ public sealed class ArmGrasp {
         float from = MathF.Min(least, leastBefore), to = MathF.Max(most, mostBefore);
         bool still = to - from < Unit(Moved / 2);
         float at = still ? asked : half ? to : from;
-        float now = Total(frame, goal, at, body, float.PositiveInfinity);
+        var preferred = Preferred(frame, at);
+        float now = Total(frame, goal, at, preferred, body, float.PositiveInfinity);
         // No further than to where it can't be better any more.
-        float gain = now - Total(frame, tried, at, body, still ? now - Worth : half ? now + gained - 2 * Worth : float.PositiveInfinity);
+        float gain = now - Total(frame, tried, at, preferred, body, still ? now - Worth : half ? now + gained - 2 * Worth : float.PositiveInfinity);
         if (half) gain = (gain + gained) / 2;
         else if (!still) {
+            weighed = (at, preferred);
             (gained, half) = (gain, true);
             return;
         }
@@ -940,11 +978,11 @@ public sealed class ArmGrasp {
     }
 
     // Comfort and being in the body together, with the hand at a place.
-    float Total(in ArmFrame frame, in GraspSetting s, float at, IBodyClearance body, float upTo) {
+    float Total(in ArmFrame frame, in GraspSetting s, float at, float? preferred, IBodyClearance body, float upTo) {
         float here = along;
         along = at;
         var pose = Bare(frame, s, out var grip);
-        float sum = Cost(s, pose);
+        float sum = Cost(s, pose, preferred);
         if (sum < Past) sum += InBody(frame, pose, kind == Kind.Tube ? Pose.Grip : grip, body, upTo - sum, float.NegativeInfinity, out _);
         along = here;
         return sum;
