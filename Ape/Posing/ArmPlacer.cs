@@ -22,6 +22,8 @@ public record struct ArmPlaceHistory
     /// <summary>The way from the shoulder to the wrist and the elbow's way off it before the user's swing, in the chest's frame.</summary>
     internal (Vector3 Way, Vector3 Elbow)? Elbow { get; set; }
     internal float? Swing { get; set; }
+    // The extra turn toward the fitted collar, after any turn the caller gave it.
+    internal Quaternion Fit { get; set; }
     /// <summary>The upper arm's roll as the shoulder's helper goes by it, radians: on from the last, not starting anew at a half turn.</summary>
     internal float? Roll { get; set; }
     /// <summary>How the hand was asked to be turned on the forearm, and how it was: its roll and its bend, in radians.</summary>
@@ -80,6 +82,7 @@ public static partial class ArmPlacer
         state = previous;
         if (!Usable(hang, asked.Wrist, asked.Elbow, asked.Hand))
             return default;
+        state.Fit = default;
         seconds = seconds > 0 ? MathF.Min(seconds, .1f) : 0;
         var pace = SwingPace * seconds;
         var (way, far) = Line(hang, asked.Wrist);

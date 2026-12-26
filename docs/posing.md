@@ -241,6 +241,31 @@ arm in place for the second. For intended contact pass `held: (link.Part, point,
 forearm within that radius of the point may sink into that part. A link's `Part` identifies actor, area and side within
 this list. For a point kept outside a series of capsules, `ArmPlacer.Outside` pushes it out of each in the order given.
 
+### Taking the elbow round a body
+
+```csharp
+var got = ArmPlacer.Place(arm, hang, goal, history, seconds, out var next,
+    links, actor, drawnHand, collar: (pivot, 10));
+```
+
+Give `Place` the hang after any collar follow, the same links as for `Penetration` and the same optional
+`otherPending`, `held` and `allowance`. It returns the ordinary palm trial when that arm is clear or the user
+has set a nonzero swing. A crossing elbow tries its last swing, then both ways through its room, up to 90 degrees.
+It checks every five degrees and narrows the first clear stretch. A swing must win enough depth to be worth
+the elbow travel. If that fails, the optional `collar` lets the shoulder follow the game's fit by up to the
+given number of extra degrees. Omit it for a fixed collar. If nothing clears, the ordinary arm stands.
+
+On success apply `got.CollarDelta` about `pivot` after the original follow and before writing `got.Pose`.
+Keep `next` only for the pose shown. A new arm goes straight to its placement. Later frames pace the swing and
+the extra collar turn, so `got.Depth` can still be positive on the way out. It measures the pose returned.
+`AskedDistance` stays that of the first wrist request before repair.
+
+For two ways round, try each from the same history. Start with the way you'd normally pick, then keep the
+chosen way by its identity as the target moves. Switch only if `ArmPlacer.Prefer(current, other)` returns true.
+A clear hold within `Keep` stays while it reaches the point and turn. Otherwise a clear alternative can win on
+palm miss, then hand turn left, then clearance and strain. Differences within 1 mm, 1 degree and .05 of a
+joint's range count as ties.
+
 ## Contact with bodies
 
 ```csharp
@@ -411,6 +436,8 @@ Each guard's `PosedSurface` shares the surface it was given: a second limb costs
 
 `dotnet run --project Ape.Tests/Ape.Tests.csproj -c Debug -- posingtests` runs only these. They cover drags on a made
 body and on a real Miqo'te rig.
+
+`-- elbowtests` covers the placed arm, palm and collar, capsule clearance, swing repairs and choice of grip.
 
 `-- steadytests` runs what a swing has to be worth and when the one kept is left: a body whose depth is told by how far the knee has swung.
 

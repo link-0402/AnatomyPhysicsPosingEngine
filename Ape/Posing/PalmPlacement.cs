@@ -13,7 +13,13 @@ public readonly record struct PalmGoal(Vector3 Point, Quaternion Hand, Vector3 I
 /// AskedDistance is from the shoulder to the wrist first asked for, before any correction. Check Pose.Found before
 /// using the arm or its strain, Take for a new reach and Pose.Strain for keeping one.
 /// </summary>
-public readonly record struct PalmPlacement(PlacedArm Pose, ArmStrain Take, Vector3 Actual, float Miss, float TurnMiss, float AskedDistance);
+public readonly record struct PalmPlacement(PlacedArm Pose, ArmStrain Take, Vector3 Actual, float Miss, float TurnMiss, float AskedDistance)
+{
+    /// <summary>Extra depth in metres against the links supplied to <see cref="ArmPlacer.Place"/>. Zero without a check.</summary>
+    public float Depth { get; init; }
+    /// <summary>Extra turn to apply to the collar before writing the arm, in model space.</summary>
+    public Quaternion CollarDelta { get; init; } = Quaternion.Identity;
+}
 
 public static partial class ArmPlacer
 {
