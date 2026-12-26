@@ -504,6 +504,17 @@ static class ReaderTests
         Check("reader: a broken palette cannot take the next one's bones or shapes", intact.Meshes.Span[0].Palette.IsEmpty &&
             intact.Meshes.Span[1].Palette.Length == 8 && intact.Meshes.Span[1].View(new(3, 3)).Corners.Span[0] == 4);
 
+        var emptyTable = Model(labels, rigid with { Weights = [] }, cloth);
+        emptyTable[meshes + 36 + 14] = 0; // The cloth names the rigid mesh's empty table.
+        var unbound = new BodyReader(_ => emptyTable).Read(new(801, [Body], [new("0", top)]));
+        Check("reader: an empty bone table leaves the body whole but its weighted triangles still drop out",
+            unbound is { Whole: true, Meshes: [{ Material: "metal", CornerCount: 3 }] } &&
+            unbound.Problems is [var lost] && lost.Contains("2 triangles follow no bone"));
+        emptyTable[meshes + 36 + 14] = 2;
+        var missingTable = new BodyReader(_ => emptyTable).Read(new(801, [Body], [new("0", top)]));
+        Check("reader: a bone table past the last one leaves the body incomplete",
+            !missingTable.Whole && missingTable.Problems.Any(p => p.Contains("bone table")));
+
         byte[] odd = [.. current];
         odd[meshes + 12] = 0; // No parts on the first mesh.
         odd[meshes + 14] = 255; // Rigid, with no palette.
