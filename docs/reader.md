@@ -328,8 +328,9 @@ var (side, facing) = shape.Waist!.Left.At(model);
   with `Rebind`: measure that one. Its size grows with the bones that carry it. A body without butt bones, as all vanilla
   ones, has its cheeks found by their place: the back of the hips and the top of the thighs, each side.
 - **Nipple**: where bare skin stands out the most over the ring of skin 8 to 14 mm round it. It has to be 3 mm at least and 1.3
-  times the next best place's; real ones are 3.5 to 6.7 mm. It is looked for within 35 mm of the breast's front, and without a breast on that side of
-  the chest. Null on most of the game's own chests, which are smooth, where the skin ends beside it, and under cloth, even if the
+  times the next best place's; real ones are 3.5 to 6.7 mm. It is looked for within 35 mm of the breast's front. Without a breast
+  the search on that side of the chest starts at the ribs. If the search would end below them, it returns null.
+  Null on most of the game's own chests, which are smooth, where the skin ends beside it, and under cloth, even if the
   whole skin is there below it. A piercing doesn't count as cloth over it. `Breast.Front` stays what it was, up to 11 mm away.
 
 `On` says what a measure rests on. Skin counts where it goes all the way round, whatever is worn over it. Where it doesn't,

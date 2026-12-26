@@ -254,6 +254,9 @@ static class ShapeTests
         Check("shape: on a chest without breasts it is found by its place", sides.All(left => flatMan.Breast(left) == null && flatMan.Nipple(left) is { } s && Vector3.Distance(s.Rest with { Z = 0 }, Pec(left) with { Z = 0 }) < .003f), $"{flatMan.Nipple(true)?.Rest} of {Pec(true)}");
         var (smoothMan, cladMan) = (Body([.. man, trunk]).Shape(), Body([.. man, Bumpy(trunk, .0045f, [.. sides.Select(Pec)]), Around(Cloth, 8, more: .02f)]).Shape());
         Check("shape: and not on a smooth or a covered one", sides.All(left => smoothMan.Nipple(left) == null && cladMan.Nipple(left) == null) && cladMan.Torso[^1].On == Ground.Skin, $"{smoothMan.Nipple(true)?.Rest} {cladMan.Nipple(true)?.Rest}");
+        var hipsOnly = Body([Around(Skin, 8, to: 1f)]).Shape();
+        Check("shape: when the skin ends below the ribs the hips still measure",
+            hipsOnly.Torso is [.., { On: Ground.Skin }] && hipsOnly.Hips != null && sides.All(left => hipsOnly.Nipple(left) == null));
 
         // ---- Clothes
         Mesh[] over = [Around(Cloth, 8, more: .04f), .. sides.SelectMany(left => Enumerable.Range(0, 4).Select(l => Limb(Cloth, l, left, 8, 1, .03f))), Breast(Cloth, true, 24, Bust + .01f), Breast(Cloth, false, 24, Bust + .01f)];

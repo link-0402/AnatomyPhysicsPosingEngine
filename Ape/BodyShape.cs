@@ -252,8 +252,10 @@ public sealed class BodyShape {
             }
             if (Torso.Length == 0 || Torso[^1] is not { On: Ground.Skin } top || At("j_sebo_b") is not { } ribs) return null;
             var chest = top.Front.Rest;
+            float highY = chest.Y + size * .12f;
+            if (highY < ribs.Y) return null; // On a leg model the last cut can still be at the hips.
             var (near, far) = (chest.X + (left ? 1 : -1) * size * .15f, chest.X + (left ? 1 : -1) * size * .4f);
-            return BodyBump.Find(source, new(MathF.Min(near, far), ribs.Y, chest.Z - size * .1f), new(MathF.Max(near, far), chest.Y + size * .12f, chest.Z + size * .15f), (_, facing) => facing.Z > .5f);
+            return BodyBump.Find(source, new(MathF.Min(near, far), ribs.Y, chest.Z - size * .1f), new(MathF.Max(near, far), highY, chest.Z + size * .15f), (_, facing) => facing.Z > .5f);
         }
 
         BodyBall? Cheek(bool left) {
