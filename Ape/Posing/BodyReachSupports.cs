@@ -199,7 +199,8 @@ public static partial class BodyReach
             {
                 float down = MotionMath.SmoothStep(1 + t);
                 shift = Vector3.Lerp(squat, touch, down);
-                if (!left.Fits(shift) || !right.Fits(shift))
+                // The bow can lift a hip before the descent gives a straight leg any slack.
+                if (!Fit(left, right, shift, out shift))
                     return default;
                 first = left.Lower(frame, shift, squat, start[1].Rotation, standing.Next.LeftPole, touch, lc, down, false);
                 second = right.Lower(frame, shift, squat, start[4].Rotation, standing.Next.RightPole, touch, rc, down, true);

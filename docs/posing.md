@@ -142,6 +142,9 @@ or too little space. Both buffers then stay untouched.
   to look in, or zero to leave it free. The face looks along model +Z at rest. After the reach the head turns
   toward that direction, then applies the optional world rotation `Turn`. The back and neck reach again
   with that head turn in place. `FacingError` measures the angle left in radians after all turns.
+  As a target comes close to the waist the back spends more of its bend on a forward bow. This keeps it
+  from folding the other way as a target crosses under a joint. In a deep bow the head lifts the chin
+  to look forward and the back uses less of its extra room for the second reach.
 - For each hand give its available `Radius` in model metres from the upper arm joint. The two shoulders
   move together, each with its own distance to cover. A hand's `At` is the nearest point to the target within
   that radius. The arm solver still places the hand. A head goal reserves the back. Any hand goals then
@@ -153,7 +156,8 @@ or too little space. Both buffers then stay untouched.
   This keeps the bend on one side when a low target passes under the shoulder. If the hand still falls
   short, the shoulder can dip or twist up to 35° within the remaining room at each joint. Both turns
   ease off where turning barely improves the reach. Check `Remaining` even at the chosen stance.
-  With two hands the solver damps opposing corrections and gradually uses less of a joint near its limit.
+  For two hands the back starts with the average of the forward bends each arm needs. The shoulders
+  then reach together with the room left. Corrections ease off for low goals and near each joint's limit.
 - To prescribe the shape and room to bend, supply five `BackJoint` values from `j_sebo_a` through `j_kao`.
   For hands alone you can give just the three back joints to leave the neck and head to the caller.
   `Bias` turns each branch about its moved pivot in model axes before reaching. `Limit` gives the radians
@@ -199,8 +203,10 @@ the first goal. Failure leaves both output spans alone.
   For two hands it charges the shared bend once and both shortfalls separately. The live back reaches from
   the first back joint. On the knees, `Hinge` reports the forward turn already applied at `n_hara`. It carries
   the pelvis and back together. For one hand the pelvis takes a share of the forward reach based on
-  how far the shoulder falls short. The legs reach their supports from the tipped hips. Supplying `BackJoint`
-  values prescribes the starting shape and slack and disables the automatic hinge.
+  how far the shoulder falls short. For a low, close head goal the pelvis tips forward even when bending
+  back would cost about the same. As the pelvis tips, the hips stay within reach of both planted feet until
+  the knees take the weight. Supplying `BackJoint` values prescribes the starting shape and slack and
+  disables the automatic hinge.
 - Keep `result.Next` only when accepting the pose. `Next.Posture` gives the chosen distances and angle.
   The same stance is tried first while the targets stay within 0.06 of where it was chosen. Beyond that,
   a different stance must improve the cost by `Margin` (default 0.05). A forbidden or blocked stance loses
@@ -708,14 +714,18 @@ the hips and knees against 24 side views.
 It checks three recorded head reaches, turns about a prescribed pose, separate arm lengths and bounded pitch.
 It also replays 75 stance choices on three body shapes, compares each with the same prescribed stance,
 and checks the pelvis turn, knee stop, a blocking plane and retention.
-On the recorded skeleton, 110 targets for each hand and for a head point with and without a facing
-are checked at rest and in the idle. A different stance must recover a miss in the original one.
+On the recorded skeleton, 110 targets for each hand, both hands together and a head point with and without
+a facing are checked at rest and in the idle. For a single goal a different stance must recover a miss in
+the original one. For a pair both hands must reach for the target to count.
 
 `-- bodytests <reader folder> <idle recording> [more idle recordings]` runs each idle's local turns and body
 shift on all 18 vanilla skeletons. For each joint from the hips down to the toes and up to the shoulders and
 head it compares consecutive positions against the same joint's step in the idle. The extra step allowed is
 2 mm for shallow squats, tiny drops from zero and tiptoe, and 10 mm for a held kneel and for a head or one
 or two hands reaching from a fixed stance. Targets stand still or move 3 mm per frame. The kneel uses 2 mm of sway.
+In a separate upright kneel at rest and during the idle, low targets move sideways, up or forward by 2 or
+3 mm per frame. For the head bone, an offset point with and without a facing, and both hands together,
+the head must move at most ten times the target step per frame.
 For glides in 200 steps the bound is 20 mm above the idle. With a head goal, one hand and both hands,
 each test goes from the animation to a standing reach, squat, tiptoe or kneel and back, then reverses
 halfway. The kneels include upright and both extremes of `Sit`. For glides to and past upright, both

@@ -219,14 +219,18 @@ public static partial class BodyReach
     {
         var (offset, forward) = HeadAxes(frame, goal);
         var point = new BackTarget(offset, frame.ToModel(goal.Target), 0);
+        var waist = frame.Model[frame.Rig.Body].Position;
+        float length = Vector3.Distance(frame.Model[frame.Rig.Back[4]].Position, waist);
+        float fold = ForwardFold(point.Target - waist, length, .9f);
+        Bow(chain, offset == default ? 4 : 5, fold);
         if (joints[3].Limit == 0 && joints[4].Limit == 0)
         {
             // With the neck and head held in shape, reach from the base before spending the upper back's slack.
-            HeadPasses(chain, point, count: 1, passes: 4, share: .5f);
-            HeadPasses(chain, point, count: 3, passes: 3, share: .5f);
+            HeadPasses(chain, point, fold, count: 1, passes: 4, share: .5f);
+            HeadPasses(chain, point, fold, count: 3, passes: 3, share: .5f);
         }
         else
-            HeadPasses(chain, point, count: 5, passes: 4, share: .4f);
+            HeadPasses(chain, point, fold, count: 5, passes: 4, share: .4f);
 
         var root = Quaternion.Normalize(frame.Root.Rotation);
         var inverse = Quaternion.Conjugate(root);
@@ -237,8 +241,17 @@ public static partial class BodyReach
             var onto = Vector3.Normalize(Vector3.Transform(goal.Facing, inverse) / frame.Root.Scale);
             float angle = Angle(looks, onto);
             if (angle > .02f)
+            {
                 adjustment = Quaternion.Slerp(Quaternion.Identity, Aim(looks, onto, Vector3.UnitY),
                     MathF.Min(1, joints[4].Extra / angle));
+                // Looking forward after a deep bow, lift the chin even as the face passes through 180°.
+                if (angle > MathF.PI / 2 && onto.Z > 0)
+                {
+                    var up = Quaternion.CreateFromAxisAngle(-Vector3.UnitX, MathF.Min(angle, joints[4].Extra));
+                    float weight = MathF.Min(1, (angle - MathF.PI / 2) / (MathF.PI / 4));
+                    adjustment = Quaternion.Slerp(adjustment, up, weight * onto.Z);
+                }
+            }
         }
         // Either sign of the identity must leave a free head alone, including the number of reach passes.
         if (goal.Turn is not { X: 0, Y: 0, Z: 0 })
@@ -247,8 +260,8 @@ public static partial class BodyReach
         {
             Rotate(chain, 4, adjustment);
             for (int i = 0; i < 4; i++)
-                chain[i].Room += joints[i].Extra;
-            HeadPasses(chain, point, count: 4, passes: 3, share: .5f);
+                chain[i].Room += joints[i].Extra * (1 - fold);
+            HeadPasses(chain, point, fold, count: 4, passes: 3, share: .5f);
         }
         return HeadMiss(frame, goal, chain[4], offset, forward);
     }
@@ -269,7 +282,27 @@ public static partial class BodyReach
     private static float Angle(Vector3 a, Vector3 b) =>
         MathF.Acos(Math.Clamp(Vector3.Dot(Vector3.Normalize(a), Vector3.Normalize(b)), -1, 1));
 
-    private static void HeadPasses(Span<Pivot> chain, in BackTarget point, int count, int passes, float share)
+    // Inside the reach of a straight back, aiming at the target can fold the body either way.
+    // As it comes in towards the waist, spend more of the bend on a single forward arc.
+    private static float ForwardFold(Vector3 to, float length, float start)
+    {
+        to.Z = MathF.Max(0, to.Z);
+        return Math.Clamp((start - to.Length() / MathF.Max(length, 1e-6f)) * 1.5f, 0, 1);
+    }
+
+    private static void Bow(Span<Pivot> chain, int count, float fraction)
+    {
+        if (fraction <= 0)
+            return;
+        for (int i = 0; i < count; i++)
+        {
+            float pitch = fraction * chain[i].Room;
+            chain[i].Room -= pitch;
+            Rotate(chain, i, Quaternion.CreateFromAxisAngle(Vector3.UnitX, pitch));
+        }
+    }
+
+    private static void HeadPasses(Span<Pivot> chain, in BackTarget point, float fold, int count, int passes, float share)
     {
         for (int pass = 0; pass < passes; pass++)
             for (int i = 0; i < count; i++)
@@ -283,7 +316,15 @@ public static partial class BodyReach
                     continue;
                 float dot = Vector3.Dot(Vector3.Normalize(from), Vector3.Normalize(to));
                 float angle = MathF.Acos(Math.Clamp(dot, -1, 1));
-                float step = MathF.Min(angle * (pass == passes - 1 ? 1 : share), joint.Room);
+                float step = angle * (pass == passes - 1 ? 1 : share);
+                if (fold > 0)
+                {
+                    // A point close to a pivot can change direction suddenly, with little to gain by turning.
+                    float pull = Vector3.Cross(from, to).Length() /
+                        MathF.Max(from.LengthSquared(), from.Length() * to.Length());
+                    step = MathF.Min(step, pull * (1 - fold) / fold);
+                }
+                step = MathF.Min(step, joint.Room);
                 if (!(step > .0005f))
                     continue;
                 joint.Room -= step;
@@ -385,13 +426,25 @@ public static partial class BodyReach
     // together, dropping a constraint when helping the other hand already satisfies it.
     private static void BothShoulders(Span<Pivot> chain, in BackTarget left, in BackTarget right)
     {
+        var a0 = chain[2].Point(left.Offset);
+        var b0 = chain[2].Point(right.Offset);
+        var angles = new Vector3(chain[0].Room, chain[1].Room, chain[2].Room);
+        float bow = .5f * (BendFraction(chain, a0, left.Target, left.Radius, Vector3.UnitX, angles) +
+            BendFraction(chain, b0, right.Target, right.Radius, Vector3.UnitX, angles));
+        Bow(chain, 3, bow);
         Span<Vector3> l = stackalloc Vector3[3], r = stackalloc Vector3[3];
         const float most = .25f;
         // Scale the damping with the body. Nearly opposing rows can otherwise ask for a large
         // turn either way on a change of a fraction of a millimetre.
         float damping = .12f * (Vector3.DistanceSquared(chain[2].Point(left.Offset), chain[0].At) +
             Vector3.DistanceSquared(chain[2].Point(right.Offset), chain[0].At)) + 1e-6f;
-        for (int pass = 0; pass < 14; pass++)
+        float below = MathF.Max(0, chain[1].At.Y - left.Target.Y) + MathF.Max(0, chain[1].At.Y - right.Target.Y);
+        below = MathF.Min(below, Vector3.Distance(a0, chain[0].At) + Vector3.Distance(b0, chain[0].At));
+        // Near a vertical reach even a small change in height can cost a large turn.
+        // The bow already takes up that slack as the back approaches its limit.
+        damping += below * below * (1 - bow);
+        const int passes = 14;
+        for (int pass = 0; pass < passes; pass++)
         {
             var a = chain[2].Point(left.Offset);
             var b = chain[2].Point(right.Offset);
@@ -403,7 +456,9 @@ public static partial class BodyReach
 
             var dl = Unit(toLeft, default);
             var dr = Unit(toRight, default);
-            float ll = damping, lr = 0, rr = damping;
+            // Below the pivots repeated corrections can amplify a tiny pull to either side of the bow.
+            float damped = damping + passes * below * MathF.Max(x, y);
+            float ll = damped, lr = 0, rr = damped;
             for (int i = 0; i < 3; i++)
             {
                 // Take a joint out gradually as it runs out of room.

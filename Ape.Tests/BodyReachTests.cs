@@ -114,6 +114,7 @@ static class BodyReachTests
         Back(Check);
         BackOnRig(Check, idle, rig, lost, one);
         HandSteps(Check, idle, rig);
+        BodyReachMotion.LowSteps(idle.Rig, rig, [idle.Pose.ToArray()], rig.Rest[rig.Body].Position.Y, check);
         Pitch(Check);
         Choices(Check);
         Grid(Check, idle, rig);
@@ -911,6 +912,27 @@ static class BodyReachTests
     // Side-view choices on the recorded skeleton. Rows run from high to low, columns from near to far.
     static void Grid(Action<string, bool, string> check, PosingTests.Figure idle, ReachRig rig)
     {
+        float unit = rig.Rest[rig.Body].Position.Y / .95f;
+        var bounds = new ReachBounds(0, Rise: .055f);
+        float[] heights = [1.55f, 1.4f, 1.35f, 1.25f, 1.15f, 1, .85f, .7f, .55f, .4f, .25f];
+        float[] depths = [.08f, .12f, .16f, .2f, .25f, .3f, .4f, .5f, .6f, .7f];
+        Span<ReachMove> pairMoves = stackalloc ReachMove[BodyReach.MaxMoves];
+        Span<ReachMiss> pair = stackalloc ReachMiss[2];
+        foreach (bool live in new[] { false, true })
+        {
+            var frame = new ReachFrame(rig, live ? idle.Pose : rig.Rest, MotionTransform.Identity, unit);
+            int reached = 0;
+            foreach (float y in heights)
+                foreach (float z in depths)
+                {
+                    var left = new ReachGoal(ReachPoint.LeftHand, new Vector3(.12f, y, z) * unit, Radius: .5f * unit);
+                    var right = new ReachGoal(ReachPoint.RightHand, new Vector3(-.12f, y, z) * unit, Radius: .5f * unit);
+                    var result = BodyReach.Solve(frame, [left, right], bounds, pairMoves, pair);
+                    if (result.Found && pair[0].Remaining.Length() <= .002f * unit && pair[1].Remaining.Length() <= .002f * unit)
+                        reached++;
+                }
+            check($"stance grid for both hands, idle {live}", reached >= (live ? 101 : 102), $"{reached} of 110 reached");
+        }
         var still = new ReachPosture();
         var up = new ReachPosture(Rise: .055f);
         var half = new ReachPosture(Rise: .0275f);
@@ -931,9 +953,9 @@ static class BodyReachTests
             K(0), K(0), K(0), K(0), K(0), K(0), K(0), K(-209), K(-209), K(-209),
             K(838), K(838), K(838), K(1187), K(1187), K(1187), K(-209), K(-209), K(-209), K(-209),
         ];
-        Compare(ReachPoint.LeftHand, default, hand);
-        Compare(ReachPoint.RightHand, default, hand);
-        Compare(ReachPoint.HeadPoint, default, [
+        Compare(ReachPoint.LeftHand, default, 104, 104, hand);
+        Compare(ReachPoint.RightHand, default, 104, 104, hand);
+        Compare(ReachPoint.HeadPoint, default, 75, 73, [
             up, up, up, up, up, up, up, up, up, up,
             half, up, up, up, up, up, up, up, up, up,
             half, half, half, up, up, up, up, up, up, up,
@@ -946,7 +968,7 @@ static class BodyReachTests
             K(1110), K(1110), K(1012), K(818), K(575), K(365), K(12), K(-209), K(-209), K(-209),
             K(1187), K(1187), K(1187), K(924), K(542), K(-93), K(-209), K(-209), K(-209), K(-209),
         ]);
-        Compare(ReachPoint.HeadPoint, Vector3.UnitZ, [
+        Compare(ReachPoint.HeadPoint, Vector3.UnitZ, 78, 77, [
             up, up, up, up, up, up, up, up, up, up,
             up, up, up, up, up, up, up, up, up, up,
             half, half, half, half, up, up, up, up, up, up,
@@ -960,21 +982,17 @@ static class BodyReachTests
             K(1187), K(1187), K(1187), K(971), K(591), K(323), K(-42), K(-209), K(-209), K(-209),
         ]);
 
-        void Compare(ReachPoint point, Vector3 facing, ReachPosture[] expected)
+        void Compare(ReachPoint point, Vector3 facing, int atRest, int inIdle, ReachPosture[] expected)
         {
-            float unit = rig.Rest[rig.Body].Position.Y / .95f;
             bool head = point == ReachPoint.HeadPoint;
             var offset = head ? Vector3.Transform(new Vector3(0, -.034f, .09f) * unit,
                 Quaternion.Conjugate(rig.Rest[rig.Back[4]].Rotation)) : default;
-            var bounds = new ReachBounds(0, Rise: .055f);
             Span<ReachMove> moves = stackalloc ReachMove[BodyReach.MaxMoves];
             Span<ReachMiss> misses = stackalloc ReachMiss[1];
-            ReadOnlySpan<float> heights = [1.55f, 1.4f, 1.35f, 1.25f, 1.15f, 1, .85f, .7f, .55f, .4f, .25f];
-            ReadOnlySpan<float> depths = [.08f, .12f, .16f, .2f, .25f, .3f, .4f, .5f, .6f, .7f];
             foreach (bool live in new[] { false, true })
             {
                 var frame = new ReachFrame(rig, live ? idle.Pose : rig.Rest, MotionTransform.Identity, unit);
-                int i = 0, wrong = 0, recovered = 0, lost = 0;
+                int i = 0, wrong = 0, recovered = 0, lost = 0, reached = 0;
                 string first = "";
                 foreach (float y in heights)
                     foreach (float z in depths)
@@ -985,6 +1003,8 @@ static class BodyReachTests
                             want = want with { KneeAhead = MathF.Min(.12f, z - .02f) };
                         var result = BodyReach.Solve(frame, [goal], bounds, moves, misses);
                         float reach = (head ? .03f : .002f) * unit;
+                        if (result.Found && result.Remaining.Length() <= reach)
+                            reached++;
                         // Only the two farthest goals on the top row and the last on the next four rows missed.
                         if (!head && i is not (9 or 10 or 20 or 30 or 40 or 50) &&
                             !(result.Found && result.Remaining.Length() <= reach))
@@ -1002,8 +1022,8 @@ static class BodyReachTests
                     }
                 // Each head grid includes close targets the side view alone leaves out of reach.
                 check($"stance grid for {point}, facing {facing.Z}, idle {live}",
-                    i == expected.Length && wrong == 0 && lost == 0 && (!head || recovered > 0),
-                    $"{wrong} of {i} wrong, {lost} lost, {recovered} misses recovered. {first}");
+                    i == expected.Length && reached >= (live ? inIdle : atRest) && wrong == 0 && lost == 0 && (!head || recovered > 0),
+                    $"{reached} of {i} reached, {wrong} wrong, {lost} lost, {recovered} misses recovered. {first}");
             }
         }
     }

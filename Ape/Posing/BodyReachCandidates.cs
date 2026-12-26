@@ -477,6 +477,14 @@ public static partial class BodyReach
             var target = frame.ToModel(goal.Target);
             if (SideView)
                 target.X = 0;
+            // Below the waist keep the pelvis tipped forward even when the price favours bending back.
+            float fold = 0;
+            if (down && !Hands && joints.IsEmpty)
+            {
+                var to = target - chain[0].At;
+                to.Y = MathF.Max(0, to.Y);
+                fold = ForwardFold(to, Vector3.Distance(chain[4].At, chain[0].At), 1);
+            }
             // A low hand can price about the same bent either way. Let the pelvis cover part of the gap
             // on a forward arc and leave the exact reach to the shoulder.
             hinge = 0;
@@ -555,6 +563,7 @@ public static partial class BodyReach
                 float pitch = 2 * MathF.Atan2(Vector3.Dot(axis, floor.Left), turnAtBase.W);
                 if (pitch > .02f)
                     hinge = .6f * pitch;
+                hinge = float.Lerp(hinge, .6f * positive[0], fold);
             }
             return cost;
         }

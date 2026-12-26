@@ -43,6 +43,8 @@ static class BodyReachMotion
             checks.Add(new($"{goal} glide to deep kneel", goal, height: .4f, depth: .35f,
                 destination: new(Sit: 68 * MathF.PI / 180, KneeAhead: .12f)));
         }
+        checks.Add(new("low head glide to upright kneel", Goal.Head, height: .2f, depth: .2f,
+            destination: new(Sit: 0, KneeAhead: .12f)));
         var hands = new List<HandSweep>();
         foreach (float step in new[] { .0003f, .003f })
             foreach (var hand in new[] { ReachPoint.LeftHand, ReachPoint.RightHand })
@@ -78,6 +80,7 @@ static class BodyReachMotion
                     pose[i] = bone.Parent < 0 ? local : ReachMath.Compose(pose[bone.Parent], local);
                 }
             }
+            LowSteps(skeleton, rig, poses, unit, check);
             // Staggering the feet makes one knee point out at touchdown before the thigh comes upright.
             var random = new Random(race + poses.Length);
             foreach (var sweep in checks)
@@ -99,6 +102,85 @@ static class BodyReachMotion
             sweep.Report(check);
         foreach (var sweep in hands)
             sweep.Report(check);
+    }
+
+    // In a fixed upright kneel the target can pass directly under a pivot. Track the head itself,
+    // including when the goal is a marker off the bone or the shoulders are doing the reaching.
+    public static void LowSteps(PoseRig skeleton, ReachRig rig, MotionTransform[][] poses, float unit,
+        Action<string, bool, string> check)
+    {
+        ReadOnlySpan<(float Height, float Depth, Vector3 Direction)> tracks = [
+            (.2f, .2f, Vector3.UnitX), (.2f, .2f, Vector3.UnitY), (.2f, .2f, Vector3.UnitZ),
+            (.2f, .12f, Vector3.UnitZ), (.4f, .12f, Vector3.UnitZ), (.55f, .12f, Vector3.UnitZ),
+            (.4f, .28f, Vector3.UnitZ), (.55f, .28f, Vector3.UnitZ),
+            (.2f, .12f, Vector3.UnitY), (.4f, .12f, Vector3.UnitY), (.55f, .12f, Vector3.UnitY),
+            (.4f, .2f, Vector3.UnitY), (.55f, .2f, Vector3.UnitY),
+        ];
+        var kneel = new ReachPosture(Sit: 0, KneeAhead: .12f);
+        var side = .12f * unit * Vector3.UnitX;
+        var marker = Vector3.Transform(new Vector3(0, -.034f, .09f) * unit, Quaternion.Conjugate(rig.Rest[rig.Back[4]].Rotation));
+        foreach (var kind in new[] { Goal.Head, Goal.Marker, Goal.Facing, Goal.Both })
+            foreach (float step in new[] { .002f, .003f })
+            {
+                float worst = 0;
+                string where = "";
+                foreach (var (height, depth, direction) in tracks)
+                {
+                    var centre = new Vector3(0, height, depth) * unit;
+                    Track(centre, direction, true);
+                    Track(centre, direction, false);
+                }
+                check($"body: {skeleton.Name} low {kind} steps on both knees, {1000 * step} mm per frame",
+                    worst <= 10 * step, $"{1000 * worst:F2} mm {where}");
+
+                void Track(Vector3 centre, Vector3 direction, bool rest)
+                {
+                    Span<ReachMove> moves = stackalloc ReachMove[BodyReach.MaxMoves];
+                    Span<ReachMiss> misses = stackalloc ReachMiss[2];
+                    Span<ReachGoal> goals = stackalloc ReachGoal[kind == Goal.Both ? 2 : 1];
+                    var state = default(ReachState);
+                    var last = Vector3.Zero;
+                    int count = (int)(.11f * unit / step);
+                    for (int i = 0; i <= 2 * count; i++)
+                    {
+                        int end = poses.Length - 1;
+                        int at = end == 0 ? 0 : end - Math.Abs(end - i % (2 * end));
+                        var frame = new ReachFrame(rig, rest ? rig.Rest : poses[at], MotionTransform.Identity, unit);
+                        var target = centre + direction * ((i - count) * step);
+                        if (kind == Goal.Both)
+                        {
+                            goals[0] = new(ReachPoint.LeftHand, target + side, Radius: .5f * unit);
+                            goals[1] = new(ReachPoint.RightHand, target - side, Radius: .5f * unit);
+                        }
+                        else
+                            goals[0] = new(ReachPoint.HeadPoint, target, kind == Goal.Head ? default : marker,
+                                kind == Goal.Facing ? Vector3.UnitZ : default);
+                        var result = BodyReach.SolvePosture(frame, goals, new(0), kneel, moves, misses, state);
+                        if (!result.Found)
+                            throw new InvalidDataException($"{skeleton.Name}, {kind}, {target}: no pose");
+                        state = result.Next;
+                        var turn = moves[0].Rotation;
+                        var head = result.Hips;
+                        int parent = rig.Body;
+                        for (int j = 0; j < rig.Back.Length; j++)
+                        {
+                            int bone = rig.Back[j];
+                            head += Vector3.Transform(frame.Model[bone].Position - frame.Model[parent].Position, turn);
+                            turn = moves[BodyReach.LegMoves + j].Rotation * turn;
+                            parent = bone;
+                        }
+                        float distance = Vector3.Distance(last, head);
+                        if (!float.IsFinite(distance))
+                            throw new InvalidDataException($"{skeleton.Name}, {kind}, {target}: nonfinite head step");
+                        if (i > 0 && distance > worst)
+                        {
+                            worst = distance;
+                            where = $"at {target} along {direction}, rest {rest}, frame {at}";
+                        }
+                        last = head;
+                    }
+                }
+            }
     }
 
     static MotionTransform[] Local(FixtureRecord frame)
@@ -181,7 +263,7 @@ static class BodyReachMotion
                 $"idle plus {1000 * worst:F2} mm, {where}");
     }
 
-    enum Goal { Legs, Kneel, Glide, Head, Hand, Both }
+    enum Goal { Legs, Kneel, Glide, Head, Marker, Facing, Hand, Both }
 
     sealed class Sweep(string name, Goal goal, float step = 0, float height = 0, float depth = .5f, float drop = 0,
         float sit = .72f, ReachPosture? destination = null)
