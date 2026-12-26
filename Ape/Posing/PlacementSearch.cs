@@ -12,7 +12,7 @@ public static partial class ArmPlacer
     /// <summary>
     /// Whether to leave the current way round for another. Start with the caller's usual pick and keep its identity
     /// across frames. Compare both from default history, then place the winner with the last arm's history.
-    /// A reachable, clear hold within Keep stays put even if another would be easier.
+    /// A clear hold within Keep stays put even if another would be easier. A miss due to arm length alone doesn't count.
     /// </summary>
     public static bool Prefer(in PalmPlacement current, in PalmPlacement other)
     {

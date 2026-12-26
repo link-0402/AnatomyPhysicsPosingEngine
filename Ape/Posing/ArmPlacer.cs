@@ -195,6 +195,8 @@ public static partial class ArmPlacer
             swing, room, ArmLimits.Keep(arm.Angles(bent) with { Aside = 0 }));
     }
 
+    private static float Reach(in ArmHang hang) => (hang.Upper + hang.Fore) * .9995f;
+
     /// <summary>The way from the shoulder to the wrist, and how far along it the arm gets.</summary>
     private static (Vector3 Way, float Far) Line(in ArmHang hang, Vector3 wrist)
     {
@@ -203,7 +205,7 @@ public static partial class ArmPlacer
         var far = line.Length();
         var way = far > 1e-5f ? line / far : Vector3.Transform(Vector3.UnitZ, Quaternion.Normalize(hang.Chest));
         var folded = MathF.Sqrt(MathF.Max(0, a * a + b * b + 2 * a * b * MathF.Cos(Fold * ArmRig.Degree)));
-        var most = (a + b) * .9995f;
+        var most = Reach(hang);
         return (way, Math.Clamp(far, MathF.Min(MathF.Max(folded, MathF.Abs(a - b) * 1.001f), most), most));
     }
 

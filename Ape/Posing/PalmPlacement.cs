@@ -22,8 +22,9 @@ public readonly record struct PalmPlacement(PlacedArm Pose, ArmStrain Take, Vect
 
     // Prefer compares where each way will end up. The public measures belong to the arm shown this frame.
     internal float RollGap { get; init; }
+    internal float Shortfall { get; init; }
     internal (float Miss, float Turn, float Keep, float Take)? Unpaced { get; init; }
-    internal (float Miss, float Turn, float Keep, float Take) Settled => Unpaced ?? (Miss, TurnMiss, Pose.Strain.Most, Take.Most);
+    internal (float Miss, float Turn, float Keep, float Take) Settled => Unpaced ?? (MathF.Max(0, Miss - Shortfall), TurnMiss, Pose.Strain.Most, Take.Most);
 }
 
 public static partial class ArmPlacer
@@ -87,7 +88,12 @@ public static partial class ArmPlacer
         }
         if (!best.Pose.Found)
             return best;
-        best = best with { Take = ArmLimits.Take(arm.Angles(best.Pose.Arm) with { Aside = 0 }), RollGap = rollGap };
+        // A slightly different collar can put the same wrist a few millimetres nearer on a stretched arm.
+        best = best with
+        {
+            Take = ArmLimits.Take(arm.Angles(best.Pose.Arm) with { Aside = 0 }), RollGap = rollGap,
+            Shortfall = MathF.Max(0, distance - Reach(hang))
+        };
         if (start == default)
             return best;
 

@@ -296,7 +296,9 @@ if (shown.Pose.Found)
     history = next;
 ```
 
-`Prefer` compares the palm miss, turn and strain before pacing. The measures on `shown` describe this frame.
+`Prefer` compares the palm miss, turn and strain before pacing. It leaves out the distance the requested wrist
+lies beyond each arm's reach, so a small difference in collar turn can't flip a stretched hand.
+The measures on `shown` describe this frame, including the full miss.
 A clear hold within `Keep` stays while it reaches the point and turn. Otherwise a clear alternative can win on
 palm miss, then hand turn left, then clearance and strain. Changing sides takes a gain of more than 1 mm,
 5 degrees or .05 of a joint's range. A smaller gain needs help from a later measure. Lower strain alone
