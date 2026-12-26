@@ -140,11 +140,14 @@ or too little space. Both buffers then stay untouched.
   to the target, both in world metres.
 - For a head point give `Offset` in the head bone's local axes, already sized. `Facing` is the world direction
   to look in, or zero to leave it free. The face looks along model +Z at rest. After the reach the head turns
-  toward that direction, then applies the optional world rotation `Turn`. The back and neck reach again
-  with that head turn in place. `FacingError` measures the angle left in radians after all turns.
+  toward that direction, then applies the optional world rotation `Turn`. If the point has an offset,
+  the back and neck reach again with that head turn in place. Turning about the head joint leaves
+  the joint itself where it was. `FacingError` measures the angle left in radians after all turns.
   As a target comes close to the waist the back spends more of its bend on a forward bow. This keeps it
-  from folding the other way as a target crosses under a joint. In a deep bow the head lifts the chin
-  to look forward and the back uses less of its extra room for the second reach.
+  from folding the other way as a target crosses under a joint. When the target and the head point are
+  nearly opposite about a joint, the solver shares its correction across the passes of both reaches.
+  In a deep bow the head lifts the chin to look forward and the back uses less of its extra room for the
+  second reach.
 - For each hand give its available `Radius` in model metres from the upper arm joint. The two shoulders
   move together, each with its own distance to cover. A hand's `At` is the nearest point to the target within
   that radius. The arm solver still places the hand. A head goal reserves the back. Any hand goals then
@@ -749,7 +752,7 @@ head it compares consecutive positions against the same joint's step in the idle
 2 mm for shallow squats, tiny drops from zero and tiptoe, and 10 mm for a held kneel and for a head or one
 or two hands reaching from a fixed stance. Targets stand still or move 3 mm per frame. The kneel uses 2 mm of sway.
 In a separate upright kneel at rest and during the idle, low targets move sideways, up or forward by 2 or
-3 mm per frame. For the head bone, an offset point with and without a facing, and both hands together,
+3 mm per frame. For the head bone and an offset point, each with and without a facing, and both hands together,
 the head must move at most ten times the target step per frame.
 For glides in 200 steps the bound is 20 mm above the idle. With a head goal, one hand and both hands,
 each test goes from the animation to a standing reach, squat, tiptoe or kneel and back, then reverses

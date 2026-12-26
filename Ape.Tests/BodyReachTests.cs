@@ -655,6 +655,14 @@ static class BodyReachTests
             SameTurn(moves[4].Rotation, Quaternion.CreateFromAxisAngle(Vector3.UnitY, 35 * MathF.PI / 180)) &&
             MathF.Abs(misses[0].FacingError - 55 * MathF.PI / 180) < 1e-5f && Near(misses[0].Remaining, default), "");
 
+        var close = new ReachGoal(ReachPoint.HeadPoint, new(0, 1.16f, .12f));
+        int beforeTurn = BodyReach.BendBack(frame, [close], moves, misses);
+        var beforeLook = misses[0].At;
+        used = BodyReach.BendBack(frame, [close with { Facing = Vector3.UnitZ }], moves, misses);
+        check("turning the head keeps its joint in place when reaching without an offset", beforeTurn == 5 && used == 5 &&
+            !SameTurn(moves[4].Rotation, Quaternion.Identity) && Near(beforeLook, misses[0].At),
+            $"{beforeLook} to {misses[0].At}");
+
         var aim = Quaternion.CreateFromAxisAngle(Vector3.UnitY, .3f);
         var tilt = Quaternion.CreateFromAxisAngle(Vector3.UnitX, -.2f);
         var turned = headGoal with { Facing = Vector3.Transform(Vector3.UnitZ, aim), Turn = tilt };

@@ -210,7 +210,8 @@ public static partial class BodyReach
     {
         int bone = frame.Rig.Back[4];
         var rotation = Quaternion.Normalize(frame.Model[bone].Rotation);
-        var offset = Vector3.Transform(goal.Offset, rotation);
+        // Rotating zero can leave a rounding error that makes the joint look like an offset point.
+        var offset = goal.Offset == default ? default : Vector3.Transform(goal.Offset, rotation);
         var forward = Vector3.Transform(Vector3.UnitZ, Quaternion.Normalize(rotation * Quaternion.Conjugate(frame.Rig.Rest[bone].Rotation)));
         return (offset, forward);
     }
@@ -223,19 +224,26 @@ public static partial class BodyReach
         float length = Vector3.Distance(frame.Model[frame.Rig.Back[4]].Position, waist);
         float fold = ForwardFold(point.Target - waist, length, .9f);
         Bow(chain, offset == default ? 4 : 5, fold);
-        if (joints[3].Limit == 0 && joints[4].Limit == 0)
+        const int first = 4, extra = 3;
+        bool held = joints[3].Limit == 0 && joints[4].Limit == 0;
+        bool look = goal.Facing != default && joints[4].Extra > 0;
+        bool turn = goal.Turn is not { X: 0, Y: 0, Z: 0 };
+        // Only an offset point can move when the head turns.
+        bool reachAgain = offset != default && (look || turn);
+        int total = first + (held ? extra : 0) + (reachAgain ? extra : 0);
+        if (held)
         {
             // With the neck and head held in shape, reach from the base before spending the upper back's slack.
-            HeadPasses(chain, point, fold, count: 1, passes: 4, share: .5f);
-            HeadPasses(chain, point, fold, count: 3, passes: 3, share: .5f);
+            HeadPasses(chain, point, fold, total, count: 1, passes: first, share: .5f);
+            HeadPasses(chain, point, fold, total, count: 3, passes: extra, share: .5f);
         }
         else
-            HeadPasses(chain, point, fold, count: 5, passes: 4, share: .4f);
+            HeadPasses(chain, point, fold, total, count: 5, passes: first, share: .4f);
 
         var root = Quaternion.Normalize(frame.Root.Rotation);
         var inverse = Quaternion.Conjugate(root);
         var adjustment = Quaternion.Identity;
-        if (goal.Facing != default && joints[4].Extra > 0)
+        if (look)
         {
             var looks = Vector3.Transform(forward, chain[4].Turn);
             var onto = Vector3.Normalize(Vector3.Transform(goal.Facing, inverse) / frame.Root.Scale);
@@ -254,14 +262,17 @@ public static partial class BodyReach
             }
         }
         // Either sign of the identity must leave a free head alone, including the number of reach passes.
-        if (goal.Turn is not { X: 0, Y: 0, Z: 0 })
+        if (turn)
             adjustment = Quaternion.Normalize(inverse * goal.Turn * root * adjustment);
         if (adjustment is not { X: 0, Y: 0, Z: 0 })
         {
             Rotate(chain, 4, adjustment);
-            for (int i = 0; i < 4; i++)
-                chain[i].Room += joints[i].Extra * (1 - fold);
-            HeadPasses(chain, point, fold, count: 4, passes: 3, share: .5f);
+            if (reachAgain)
+            {
+                for (int i = 0; i < 4; i++)
+                    chain[i].Room += joints[i].Extra * (1 - fold);
+                HeadPasses(chain, point, fold, total, count: 4, passes: extra, share: .5f);
+            }
         }
         return HeadMiss(frame, goal, chain[4], offset, forward);
     }
@@ -302,7 +313,7 @@ public static partial class BodyReach
         }
     }
 
-    private static void HeadPasses(Span<Pivot> chain, in BackTarget point, float fold, int count, int passes, float share)
+    private static void HeadPasses(Span<Pivot> chain, in BackTarget point, float fold, int total, int count, int passes, float share)
     {
         for (int pass = 0; pass < passes; pass++)
             for (int i = 0; i < count; i++)
@@ -322,7 +333,10 @@ public static partial class BodyReach
                     // A point close to a pivot can change direction suddenly, with little to gain by turning.
                     float pull = Vector3.Cross(from, to).Length() /
                         MathF.Max(from.LengthSquared(), from.Length() * to.Length());
-                    step = MathF.Min(step, pull * (1 - fold) / fold);
+                    // Nearly opposite directions amplify a small turn on every pass. Share the correction
+                    // across the whole reach, including the passes after turning the head.
+                    float divisor = float.Lerp(1, total, (1 - dot) * .5f);
+                    step = MathF.Min(step, pull * (1 - fold) / (fold * divisor));
                 }
                 step = MathF.Min(step, joint.Room);
                 if (!(step > .0005f))

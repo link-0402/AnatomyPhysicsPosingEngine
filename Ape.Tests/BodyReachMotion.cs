@@ -119,11 +119,14 @@ static class BodyReachMotion
             (.4f, .28f, Vector3.UnitZ), (.55f, .28f, Vector3.UnitZ),
             (.2f, .12f, Vector3.UnitY), (.4f, .12f, Vector3.UnitY), (.55f, .12f, Vector3.UnitY),
             (.4f, .2f, Vector3.UnitY), (.55f, .2f, Vector3.UnitY),
+            // Just above the waist the target and the head can lie opposite each other about the middle joint.
+            (.6f, .12f, Vector3.UnitY), (.6f, .2f, Vector3.UnitY), (.6f, .28f, Vector3.UnitY),
+            (.6f, .16f, Vector3.UnitX),
         ];
         var kneel = new ReachPosture(Sit: 0, KneeAhead: .12f);
         var side = .12f * unit * Vector3.UnitX;
         var marker = Vector3.Transform(new Vector3(0, -.034f, .09f) * unit, Quaternion.Conjugate(rig.Rest[rig.Back[4]].Rotation));
-        foreach (var kind in new[] { Goal.Head, Goal.Marker, Goal.Facing, Goal.Both })
+        foreach (var kind in new[] { Goal.Head, Goal.HeadFacing, Goal.Marker, Goal.Facing, Goal.Both })
             foreach (float step in new[] { .002f, .003f })
             {
                 float worst = 0;
@@ -157,8 +160,8 @@ static class BodyReachMotion
                             goals[1] = new(ReachPoint.RightHand, target - side, Radius: .5f * unit);
                         }
                         else
-                            goals[0] = new(ReachPoint.HeadPoint, target, kind == Goal.Head ? default : marker,
-                                kind == Goal.Facing ? Vector3.UnitZ : default);
+                            goals[0] = new(ReachPoint.HeadPoint, target, kind is Goal.Head or Goal.HeadFacing ? default : marker,
+                                kind is Goal.Facing or Goal.HeadFacing ? Vector3.UnitZ : default);
                         var result = BodyReach.SolvePosture(frame, goals, new(0), kneel, moves, misses, state);
                         if (!result.Found)
                             throw new InvalidDataException($"{skeleton.Name}, {kind}, {target}: no pose");
@@ -267,7 +270,7 @@ static class BodyReachMotion
                 $"idle plus {1000 * worst:F2} mm, {where}");
     }
 
-    enum Goal { Legs, Kneel, Glide, Head, Marker, Facing, Hand, Both }
+    enum Goal { Legs, Kneel, Glide, Head, HeadFacing, Marker, Facing, Hand, Both }
 
     sealed class Sweep(string name, Goal goal, float step = 0, float height = 0, float depth = .5f, float drop = 0,
         float sit = .72f, ReachPosture? destination = null, bool redirect = false)
