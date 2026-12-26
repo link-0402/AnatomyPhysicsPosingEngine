@@ -16,6 +16,168 @@ static partial class ArmTests
     static float Travel(in ArmPose a, in ArmPose b) =>
         MathF.Max(Vector3.Distance(a.WristAt, b.WristAt), Vector3.Distance(a.ElbowAt, b.ElbowAt));
 
+    static void GraspWays(Action<string, bool, string> check, Scene s)
+    {
+        const float dt = 1 / 60f;
+        float sign = s.Rig.Left ? -1 : 1;
+        Vector3 root = new(.12163f * sign, 1.16946f, .27929f), tip = new(.13891f * sign, 1.22148f, .41019f);
+        var animated = ArmPose.Of(s.Rig, s.Frame, s.Model, s.World);
+        var tube = new GraspTube();
+        var grasp = new ArmGrasp(s.Rig);
+        var blocked = new Says(Nobody.There, (_, _) => new(-.1f, 0, default, Quality.ProvenInside));
+        ArmState Take(IBodyClearance body, bool thumb = false) =>
+            grasp.Tube(s.Frame, tube, .45f, thumb, body, s.Own, default, dt, 100000);
+        ArmPose Show() => grasp.Show(s.Frame, s.Model, s.World, dt);
+
+        foreach (var why in new[] { "released", "empty tube", "turned thumb", "refused after loss" })
+        {
+            Fill(tube, s, root, tip, default, 0);
+            Take(Nobody.There);
+            Take(Nobody.There);
+            var last = animated;
+            float step = 0, depth = 0;
+            int frames = 0;
+            long before = GC.GetAllocatedBytesForCurrentThread();
+            do
+            {
+                var arm = Show();
+                step = MathF.Max(step, Travel(last, arm));
+                for (int p = 0; p < ArmRig.PalmLimbs; p++)
+                    depth = MathF.Max(depth, -tube.Gap(ArmPose.PalmSweep(s.Rig, s.Frame, p, arm.WristAt, arm.Hand)));
+                last = arm;
+            } while (++frames < 150 && Travel(last, grasp.Pose) > .0001f);
+            long bytes = GC.GetAllocatedBytesForCurrentThread() - before;
+            if (why == "released")
+                check($"{s} a long first reach goes round to the grip", !ArmFlow.Straight(s.Rig, s.Frame, animated, grasp.Pose)
+                    && frames < 90 && step < .04f && depth < .01f && bytes == 0,
+                    $"{frames} frames, step {step * 1000:F1} mm, palm {depth * 1000:F1} mm in, {bytes} B");
+
+            bool held = grasp.State == ArmState.Held && Travel(last, animated) > .3f;
+            if (why == "empty tube") tube.Clear();
+            if (why == "released") grasp.Release();
+            if (why == "refused after loss") Fill(tube, s, root, tip, Vector3.UnitZ, 0);
+            bool lost = false;
+            step = 0;
+            frames = 0;
+            ArmPose shown;
+            before = GC.GetAllocatedBytesForCurrentThread();
+            do
+            {
+                if (why != "released")
+                {
+                    if (lost && grasp.State == ArmState.Searching) Fill(tube, s, root, tip, default, 0);
+                    lost |= Take(blocked, why == "turned thumb") == ArmState.Lost;
+                }
+                shown = Show();
+                var arm = shown.Reaches ? shown : animated;
+                step = MathF.Max(step, Travel(last, arm));
+                last = arm;
+            } while (++frames < 150 && shown.Reaches);
+            bytes = GC.GetAllocatedBytesForCurrentThread() - before;
+            var expected = why is "released" or "empty tube" ? ArmState.None : ArmState.Refused;
+            check($"{s} eases back to the animation when {why}", held && (why != "refused after loss" || lost)
+                && grasp.State == expected && !shown.Reaches && !Show().Reaches && step < .04f && bytes == 0,
+                $"{grasp.State}, {frames} frames, largest step {step * 1000:F1} mm, {bytes} B");
+            grasp.Release();
+        }
+
+        // A single missing frame can turn the hand round while it is still on its way.
+        Fill(tube, s, new(.090065f * sign, .860477f, .232016f), new(.0258f * sign, .988421f, .372018f), default, 0);
+        var empty = new GraspTube();
+        var previous = animated;
+        float largest = 0;
+        bool follows = true;
+        for (int i = 0; i < 150; i++)
+        {
+            if (i == 22)
+                follows &= grasp.Tube(s.Frame, empty, .45f, false, Nobody.There, s.Own, default, dt) == ArmState.None;
+            else Take(Nobody.There);
+            var arm = Show();
+            if (i > 1) follows &= arm.Reaches;
+            if (!arm.Reaches) continue;
+            largest = MathF.Max(largest, Travel(arm, previous));
+            previous = arm;
+        }
+        check($"{s} a missing tube for one frame interrupts the reach without a jump",
+            follows && largest < .04f && grasp.State == ArmState.Held && Travel(previous, grasp.Pose) < .001f,
+            $"largest step {largest * 1000:F1} mm, left {Travel(previous, grasp.Pose) * 1000:F1}");
+    }
+
+    static void GraspRange(Action<string, bool, string> check, Scene s)
+    {
+        const float dt = 1 / 60f;
+        var grasp = new ArmGrasp(s.Rig) { Regrip = true };
+        var control = new ArmGrasp(s.Rig);
+        Vector3 root = new(0, .86f, .1f), tip = new(0, .9f, .28f);
+        var tube = TubeOf(s, root, tip, 0);
+        ArmState Take(ArmGrasp arm, IBodyClearance body, float at = .45f) =>
+            arm.Tube(s.Frame, tube, at, true, body, s.Own, default, dt, 100000);
+        Take(grasp, Nobody.There);
+        Take(control, Nobody.There);
+        bool held = Take(grasp, Nobody.There) == ArmState.Held && Take(control, Nobody.There) == ArmState.Held;
+        var fore = grasp.Pose.ForeSweep(s.Rig, s.Frame);
+        // The elbow can change sides at mid stroke. At the other end there's no way out.
+        bool narrow = true;
+        var wall = new Says(Nobody.There, (limb, _) =>
+        {
+            if (limb.RadiusA != fore.RadiusA || limb.RadiusB != fore.RadiusB) return new(.1f, 0, default, Quality.ProvenClear);
+            bool old = Vector3.Distance(limb.A, fore.A) < .07f;
+            bool end = Vector3.Distance(limb.B, fore.B) > .03f;
+            return narrow && end || old ? new(-.07f, 0, default, Quality.ProvenInside) : new(.1f, 0, default, Quality.ProvenClear);
+        });
+        Take(grasp, Nobody.There, .2f);
+        float low = grasp.Along, step = 0;
+        for (int i = 0; i < 3; i++)
+        {
+            var was = grasp.Pose;
+            held &= Take(grasp, wall) == ArmState.Held;
+            if (i > 0) step = MathF.Max(step, Travel(was, grasp.Pose));
+        }
+        check($"{s} a grip that only fits at mid stroke leaves the old one in place", held && low < .25f && step < .01f && grasp.Room < -.03f,
+            $"from {low:F2}, step {step * 1000:F1} mm, room {grasp.Room * 1000:F1} mm");
+
+        grasp.Release();
+        narrow = false;
+        Take(grasp, Nobody.There);
+        Take(grasp, Nobody.There);
+        for (int i = 0; i < 2; i++)
+        {
+            Take(grasp, wall);
+            Take(control, wall);
+        }
+        bool replaced = grasp.Room > -.02f && control.Room < -.03f && Travel(grasp.Pose, control.Pose) > .05f;
+        int lost = 0;
+        var delta = new Vector3(s.Rig.Left ? -.001f : .001f, -.0005f, .002f);
+        for (int i = 1; i <= 20; i++)
+        {
+            Fill(tube, s, root, tip, i * delta, 0);
+            held &= Take(control, Nobody.There) == ArmState.Held;
+            if (Take(grasp, Nobody.There) != ArmState.Held) lost++;
+        }
+        check($"{s} a new grip never loses what the old one can hold", replaced && held && lost == 0,
+            $"replaced {replaced}, old held {held}, {lost} frames lost");
+
+        grasp.Release();
+        Fill(tube, s, root, tip, default, 0);
+        Take(grasp, Nobody.There);
+        Take(grasp, Nobody.There);
+        Take(grasp, Nobody.There, .37f);
+        Take(grasp, wall);
+        Take(grasp, wall);
+        replaced = grasp.Room > -.02f && Vector3.Distance(grasp.Pose.ForeSweep(s.Rig, s.Frame).A, fore.A) >= .07f;
+        var then = ArmGrasp.Build(s.Rig, s.Frame, tube, .37f, grasp.Tell());
+        var elbow = then.ForeSweep(s.Rig, s.Frame);
+        bool seen = false;
+        var watch = new Says(Nobody.There, (limb, room) =>
+        {
+            if (Vector3.Distance(limb.B, elbow.B) < .001f && Vector3.Distance(limb.A, elbow.A) < .001f) seen = true;
+            return room;
+        });
+        Take(grasp, watch);
+        check($"{s} a replacement goes on weighing choices at the old end of the stroke",
+            replaced && then.Reaches && seen, $"replaced {replaced}, saw end {seen}");
+    }
+
     static void LostGrasp(Action<string, bool, string> check, Scene s)
     {
         const float dt = 1 / 60f, at = .59819f;
@@ -58,6 +220,7 @@ static partial class ArmTests
             $"{lost} lost, {waiting} searching, raw {jump * 1000:F1} mm, shown {step * 1000:F1}, left {Travel(last, grasp.Pose) * 1000:F1}, {bytes} B");
 
         grasp.Release();
+        for (int i = 0; i < 150 && Show().Reaches; i++) { }
         step = 0;
         var blocked = new Says(s.Points, (_, _) => new(-.1f, 0, default, Quality.ProvenInside));
         Fill(tube, s, new(0, .86f, .1f), new(0, .9f, .28f), default, 0);
@@ -191,6 +354,8 @@ static partial class ArmTests
         LostGrasp(check, s);
         BuriedGrasp(check, s);
         GraspAtLimit(check, s);
+        GraspWays(check, s);
+        GraspRange(check, s);
         // Your own, out of the front of the hips; somebody's, pointing back at you from 40 cm ahead.
         GraspOn(check, s, "own shaft", new(0, .86f, .1f), new(0, .9f, .28f));
         GraspOn(check, s, "a shaft ahead", new(0, .95f, .36f), new(0, .95f, .16f));

@@ -500,7 +500,8 @@ With the option omitted the last pivot still applies.
 
 For small movements `Place` paces the automatic swing at 120 degrees a second. It tries slowing the elbow first
 to keep the hand on its spot. Larger moves of the requested wrist give the arm proportionally more room.
-When changing grips it keeps aiming for the requested hand turn and paces the wrist's roll and bend.
+Even with the wrist still, the hand can follow a requested turn of up to 900 degrees a second.
+A faster change counts as a grip switch. The arm keeps aiming for the requested hand turn and paces the wrist's roll and bend.
 The shortest turn between the two hands can run into the wrist's roll limit.
 `got.Depth` measures the pose returned, so it can still be positive on the way out. `AskedDistance` stays
 that of the first wrist request before repair.
@@ -519,7 +520,9 @@ if (shown.Pose.Found)
     history = next;
 ```
 
-`Prefer` compares the palm miss, turn and strain before pacing. The measures on `shown` describe this frame.
+`Prefer` compares the palm miss, turn and strain before pacing. It leaves out the distance the requested wrist
+lies beyond each arm's reach, so a small difference in collar turn can't flip a stretched hand.
+The measures on `shown` describe this frame, including the full miss.
 A clear hold within `Keep` stays while it reaches the point and turn. Otherwise a clear alternative can win on
 palm miss, then hand turn left, then clearance and strain. Changing sides takes a gain of more than 1 mm,
 5 degrees or .05 of a joint's range. A smaller gain needs help from a later measure. Lower strain alone
@@ -546,20 +549,32 @@ if (shown.Reaches)
 
 | State | What to write |
 | --- | --- |
-| `None` | Leave the animation alone. |
-| `Searching` | Leave the animation alone on a first search. After `Lost`, keep writing the last arm shown. |
-| `Held` | Write the pose from `Show`. The first hold, including the first after `Refused`, starts from the arm in this frame's animation. A hold taken again after `Lost` starts from the last arm shown. |
+| `None` | Keep writing the return to the animation. This includes a frame with an empty tube. |
+| `Searching` | On a first search leave the animation alone. After `Lost`, keep writing the last arm shown. After a change of thumb or fingers, continue the return. |
+| `Held` | Write the pose from `Show`. A first hold starts from the current animation. A retake, even partway through a return, sets out from the last arm shown. |
 | `Lost` | Write the last arm shown, held still in body space. Keep asking each frame. |
-| `Refused` | Leave the animation alone, including during retries. The next hold starts afresh. |
+| `Refused` | Write the return, then leave the animation alone through retries. The first hold after the return starts from that frame's animation. |
 
-`Show` uses [`ArmFlow`](arm.md#the-last-step) internally. Apply it only once. `Pose` remains the last solved arm,
-available through a loss. Only call `Tell()` while held. It describes the solved grasp so each screen can ease
-the change itself. Call `Release()` when the hold ends.
+To let go, call `Release()` once and stop asking for a grasp. Keep calling `Show` each frame with the live
+animation and write every result that reaches. On a valid frame, `!shown.Reaches` says the arm is back.
+Leave the animation alone from that frame on. Keep the grasp until then.
+
+`Show` owns the whole trip. It uses [`ArmFlow`](arm.md#the-last-step) and takes an `ArmWay` when the direct
+route is too far, too hard on the joints or crosses the tube. During the change the hand can be off the
+tube or pass into it. `Pose` remains the last solved arm, available through a loss. Only call `Tell()` while
+held. It describes the solved grasp so each screen can ease the change itself.
+
+If you already drive an `ArmWay` of your own, choose one driver for the whole hold. Either let `Show`
+handle it from the first reach through the return, or skip `Show` and give your way the solved `Pose`.
+In the latter case keep the last arm you wrote through loss and search. Start retakes and replacements
+from there, even when the state stays `Held`, and drive the way back yourself on refusal or release.
+Putting the result of `Show` through a second way or flow eases the same change twice.
 
 With `Regrip` enabled, more than 30 mm of arm depth beyond the allowed press starts another search.
 The old grip keeps following the stroke and the state stays `Held`. A replacement must work at the place
-still held and leave at least 3 mm to spare under that limit, so breathing needn't switch the grip back.
-`Show` eases over to it. If none works, the arm keeps its grip and can try again after a second.
+still held and both ends of the recent stroke, with at least 3 mm to spare under that limit. It keeps
+the stroke range. If the joints run out of reach, the hand tries the previous grip before reporting `Lost`.
+`Show` eases over either way. If none works, the arm keeps its grip and can try again after a second.
 By default a held arm only adjusts its choices locally.
 
 ## Contact with bodies
