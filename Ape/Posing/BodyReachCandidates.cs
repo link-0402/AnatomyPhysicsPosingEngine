@@ -33,7 +33,21 @@ public static partial class BodyReach
     /// world miss per goal. Keep Next only for an accepted pose. Failure leaves both output buffers untouched.
     /// </summary>
     public static ReachResult Solve(in ReachFrame frame, ReadOnlySpan<ReachGoal> goals, in ReachBounds bounds,
-        Span<ReachMove> moves, Span<ReachMiss> misses, in ReachState previous = default, ReadOnlySpan<BackJoint> joints = default)
+        Span<ReachMove> moves, Span<ReachMiss> misses, in ReachState previous = default, ReadOnlySpan<BackJoint> joints = default) =>
+        SolveCore(frame, goals, bounds, moves, misses, previous, joints, null, 1, null);
+
+    /// <summary>
+    /// Solve just this posture, including the back. For a kneel, transfer goes from the squat at Drop to the
+    /// full sit. Give the pelvis turn to show in radians, or let it follow the transfer. Next keeps the poles only.
+    /// </summary>
+    public static ReachResult SolvePosture(in ReachFrame frame, ReadOnlySpan<ReachGoal> goals, in ReachBounds bounds,
+        in ReachPosture posture, Span<ReachMove> moves, Span<ReachMiss> misses, in ReachState previous = default,
+        ReadOnlySpan<BackJoint> joints = default, float transfer = 1, float? hinge = null) =>
+        SolveCore(frame, goals, bounds, moves, misses, previous, joints, posture, transfer, hinge);
+
+    private static ReachResult SolveCore(in ReachFrame frame, ReadOnlySpan<ReachGoal> goals, in ReachBounds bounds,
+        Span<ReachMove> moves, Span<ReachMiss> misses, in ReachState previous, ReadOnlySpan<BackJoint> joints,
+        ReachPosture? posture, float transfer, float? hinge)
     {
         if (!frame.Valid || goals.Length is < 1 or > 3 || misses.Length < goals.Length || moves.Length < LegMoves ||
             !(bounds.Drop >= 0 && bounds.Rise >= 0 && bounds.KneeAhead >= 0 && bounds.Spread >= 0 &&
@@ -74,7 +88,7 @@ public static partial class BodyReach
         Span<ReachMove> best = stackalloc ReachMove[MaxMoves];
         Span<ReachMiss> ends = stackalloc ReachMiss[3];
         var search = new Search(frame, goals, bounds, previous, joints, spots, head, best, ends);
-        var result = search.Choose();
+        var result = posture is { } one ? search.Prescribe(one, transfer, hinge) : search.Choose();
         if (!result.Found || result.MoveCount > moves.Length)
             return default;
         best[..result.MoveCount].CopyTo(moves);
@@ -124,6 +138,21 @@ public static partial class BodyReach
             float near = spots.Head?.Z ?? MathF.Min(spots.Left?.Z ?? float.PositiveInfinity, spots.Right?.Z ?? float.PositiveInfinity);
             stop = bounds.KneeStop ?? MathF.Min(near - .02f, .6f);
             ahead = MathF.Min(bounds.KneeAhead, MathF.Max(0, bounds.KneeStop ?? bounds.KneeAhead));
+        }
+
+        public ReachResult Prescribe(ReachPosture pose, float transfer, float? hinge)
+        {
+            if (!(pose.Drop >= 0 && pose.Drop <= bounds.Drop && pose.Rise >= 0 && pose.Rise <= bounds.Rise &&
+                pose.Spread >= 0 && pose.Spread <= bounds.Spread && pose.KneeAhead >= 0 && pose.KneeAhead <= ahead &&
+                transfer is >= 0 and <= 1 && (hinge ?? 0) is >= 0 and <= MathF.PI / 2) ||
+                pose.Rise > 0 && (pose.Drop > 0 || pose.Sit != null) ||
+                pose.Sit is { } angle && !(angle >= -12 * Degree && angle <= bounds.Sit) ||
+                pose.Sit == null && (pose.KneeAhead != 0 || pose.Spread != 0 || transfer != 1) ||
+                (hinge ?? 0) != 0 && (pose.Sit == null || transfer == 0))
+                return default;
+
+            Try(pose, transfer: transfer, shownHinge: hinge);
+            return winner with { Cost = 0, Next = new(winner.Next.LeftPole, winner.Next.RightPole) };
         }
 
         public ReachResult Choose()
@@ -230,28 +259,46 @@ public static partial class BodyReach
             }
         }
 
-        private float Try(ReachPosture pose, float margin = 0)
+        private float Try(ReachPosture pose, float margin = 0, float transfer = 1, float? shownHinge = null)
         {
             Span<ReachMove> trial = stackalloc ReachMove[MaxMoves];
             Span<ReachMiss> misses = stackalloc ReachMiss[3];
-            var legs = pose.Sit is { } angle ?
-                Kneel(frame, new(bounds.GroundY, angle, pose.KneeAhead, pose.Spread, bounds.KneeHeight, bounds.AnkleHeight), trial, previous) :
-                pose.Rise > 0 ? Tiptoe(frame, pose.Rise, trial, previous) : Squat(frame, pose.Drop, false, trial, previous);
+            bool pair = Hands && goals.Length == 2;
+            float cost = 0, hinge = shownHinge ?? 0;
+            ReachResult legs = default;
+            if (pose.Sit is { } angle)
+            {
+                var target = new KneelTarget(bounds.GroundY, angle, pose.KneeAhead, pose.Spread, bounds.KneeHeight,
+                    bounds.AnkleHeight, pose.Drop);
+                if (shownHinge == null && spots.Hips == null && !pair)
+                {
+                    // Price the full sit before tipping the pelvis, then place the supports under the tipped hips.
+                    legs = Kneel(frame, target, trial, previous);
+                    if (!legs.Found)
+                        return float.PositiveInfinity;
+                    cost = Effort(pose, trial[0].Translation, out hinge);
+                    hinge *= transfer;
+                }
+                if (!legs.Found || hinge != 0 || transfer != 1)
+                    legs = Kneel(frame, target with { Transfer = transfer }, trial, previous, false,
+                        Quaternion.CreateFromAxisAngle(floor.Left, hinge));
+            }
+            else
+                legs = pose.Rise > 0 ? Tiptoe(frame, pose.Rise, trial, previous) : Squat(frame, pose.Drop, false, trial, previous);
             if (!legs.Found)
                 return float.PositiveInfinity;
             var shift = trial[0].Translation;
-            var left = Knee(frame.Rig.Left, trial[1].Rotation, shift);
-            var right = Knee(frame.Rig.Right, trial[4].Rotation, shift);
+            var left = Knee(frame.Rig.Left, trial[1].Rotation, trial[0]);
+            var right = Knee(frame.Rig.Right, trial[4].Rotation, trial[0]);
             if (MathF.Min(floor.Height(left), floor.Height(right)) < floor.Ground - Roundoff ||
                 bounds.Surface is { } plane && (Plane.DotCoordinate(plane, frame.ToWorld(left)) < 0 ||
                 Plane.DotCoordinate(plane, frame.ToWorld(right)) < 0))
                 return float.PositiveInfinity;
 
             float depth = MathF.Max(floor.Depth(left), floor.Depth(right)) / frame.Unit;
-            float cost = pose.Sit is { } sit ? KneelCost(sit, pose.KneeAhead) :
+            cost += pose.Sit is { } sit ? KneelCost(sit, pose.KneeAhead) :
                 3.5f * pose.Drop + 6 * pose.Rise + 30 * MathF.Max(0, depth - (stop - .10f));
             int count = legs.MoveCount;
-            float hinge = 0;
             if (spots.Hips is { } hips)
             {
                 misses[0] = new(legs.Hips, goals[0].Target - legs.Hips);
@@ -259,20 +306,14 @@ public static partial class BodyReach
             }
             else
             {
-                bool pair = Hands && goals.Length == 2;
-                if (!pair)
+                if (!pair && pose.Sit == null)
                     cost += Effort(pose, shift, out hinge);
 
-                // Hinge the branch above the pelvis about the body. Rotating the body itself would tip both legs.
-                var tilt = Quaternion.CreateFromAxisAngle(floor.Left, hinge);
-                var first = frame.Model[frame.Rig.Back[0]].Position - frame.Model[frame.Rig.Body].Position;
-                var offset = Vector3.Transform(first, tilt) - first;
-                var root = frame.Root with { Position = frame.ToWorld(shift + offset) };
+                var root = frame.Root with { Position = frame.ToWorld(shift) };
                 var upper = new ReachFrame(frame.Rig, frame.Model, root, frame.Unit);
-                int turns = BendBack(upper, goals, trial[count..], misses, joints, pose.Sit != null, tilt);
+                int turns = BendBack(upper, goals, trial[count..], misses, joints, pose.Sit == null ? 0 : transfer, trial[0].Rotation);
                 if (turns == 0)
                     return float.PositiveInfinity;
-                trial[count] = trial[count] with { Translation = offset };
                 if (pair)
                     cost += ShoulderCost(pose, trial[count..]);
                 if (goals.Length > 1)
@@ -294,10 +335,12 @@ public static partial class BodyReach
             return cost;
         }
 
-        private Vector3 Knee(ReachRig.Leg leg, Quaternion turn, Vector3 shift)
+        private Vector3 Knee(ReachRig.Leg leg, Quaternion turn, in ReachMove body)
         {
             var at = frame.Model[leg.Thigh].Position;
-            return shift + at + Vector3.Transform(frame.Model[leg.Knee].Position - at, turn);
+            var pivot = frame.Model[frame.Rig.Body].Position;
+            var hip = pivot + Vector3.Transform(at - pivot, body.Rotation);
+            return body.Translation + hip + Vector3.Transform(frame.Model[leg.Knee].Position - at, turn * body.Rotation);
         }
 
         private float KneelCost(float sit, float z)

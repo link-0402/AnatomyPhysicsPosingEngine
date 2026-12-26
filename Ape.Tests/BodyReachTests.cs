@@ -319,6 +319,16 @@ static class BodyReachTests
         check("rising stops at the shorter thigh and leaves the rest", risen.Found && risen.Hips.Y > start.Hips.Y &&
             MathF.Abs(risen.Hips.Y + risen.Remaining.Y - start.Hips.Y - .5f) < 1e-5f && risen.Remaining.Y > 0 &&
             MathF.Abs(upright[right.Knee].Position.Z - upright[right.Thigh].Position.Z) < .0003f, $"{risen.Hips}");
+        Span<ReachMiss> misses = stackalloc ReachMiss[1];
+        var tipped = BodyReach.SolvePosture(frame, [new(ReachPoint.Hips, start.Hips)], new(ground),
+            new(Sit: .72f, KneeAhead: .12f), moves, misses, hinge: .6f);
+        var down = Apply(skeleton, model, moves[..tipped.MoveCount]);
+        bool supported = tipped.Found && SameTurn(down[rig.Hips].Rotation, Quaternion.CreateFromAxisAngle(Vector3.UnitX, .6f)) &&
+            Near(tipped.Hips, frame.ToWorld(down[rig.Body].Position)) && Near(tipped.Remaining, start.Hips - tipped.Hips);
+        foreach (var leg in legs)
+            supported &= MathF.Abs(frame.ToWorld(down[leg.Knee].Position).Y - ground - .055f * root.Scale.Y) < 1e-5f &&
+                MathF.Abs(frame.ToWorld(down[leg.Ankle].Position).Y - ground - .045f * root.Scale.Y) < 1e-5f;
+        check("tipping the pelvis keeps uneven legs on the same floor under root scale", supported, $"{tipped.Hips}");
         var saved = moves.ToArray();
         check("kneeling rejects an impossible spread, bad ground and a short buffer without writing",
             !BodyReach.Kneel(frame, target with { Spread = 1 }, moves).Found &&
@@ -835,7 +845,10 @@ static class BodyReachTests
         foreach (var (z, y) in new[] { (.35f, .85f), (.6f, .8f), (.45f, .6f), (.3f, .3f) })
             One(z, y, Vector3.UnitZ, shaped: true);
         if (height == .95f)
+        {
             Retention(check, skeleton, rig, model);
+            Glide(check, skeleton, rig, model);
+        }
 
         void One(float z, float y, Vector3 facing = default, bool hand = false, float rise = 0, bool locked = false, bool shaped = false)
         {
@@ -856,10 +869,24 @@ static class BodyReachTests
                 misses[0].Remaining.Length()) < 1e-5f : Near(point, misses[0].At);
             var carry = Quaternion.CreateFromAxisAngle(Vector3.UnitX, result.Hinge);
             matches &= Near(pose[10].Position, pose[rig.Body].Position + Vector3.Transform(model[10].Position - model[rig.Body].Position, carry));
+            if (chosen.Sit != null)
+            {
+                matches &= SameTurn(pose[rig.Body].Rotation, carry) && SameTurn(pose[rig.Hips].Rotation, carry);
+                foreach (var leg in new[] { rig.Left, rig.Right })
+                    matches &= Near(pose[leg.Thigh].Position, result.Hips +
+                        Vector3.Transform(model[leg.Thigh].Position - model[rig.Body].Position, carry)) &&
+                        MathF.Abs(pose[leg.Knee].Position.Y - bounds.KneeHeight) < 1e-5f &&
+                        MathF.Abs(pose[leg.Ankle].Position.Y - bounds.AnkleHeight) < 1e-5f;
+            }
             if (i == 13)
                 matches &= result.Hinge > .35f;
             if (shaped)
                 matches &= result.Hinge == 0;
+            Span<ReachMove> again = stackalloc ReachMove[BodyReach.MaxMoves];
+            Span<ReachMiss> ends = stackalloc ReachMiss[1];
+            var one = BodyReach.SolvePosture(frame, [goal], bounds, chosen, again, ends, joints: shaped ? bias : []);
+            matches &= one.Next.Posture == null && one.Cost == 0 && result.Hinge == one.Hinge &&
+                moves[..result.MoveCount].SequenceEqual(again[..one.MoveCount]) && misses.SequenceEqual(ends);
             check($"choice at height {height}, case {i}", result.Found && matches &&
                 Near(result.Hips, pose[rig.Body].Position) && Near(goal.Target - misses[0].At, result.Remaining) &&
                 MathF.Abs(chosen.Drop - chosen.Rise - was.Drop) < .001f && chosen.Sit.HasValue == was.Sit.HasValue &&
@@ -867,6 +894,72 @@ static class BodyReachTests
                 (rise != 0 || MathF.Abs(result.Cost - was.Cost) < .003f),
                 $"was {was}, now {chosen}, cost {result.Cost:F4}, replay {matches}");
         }
+    }
+
+    static void Glide(Action<string, bool, string> check, PoseRig skeleton, ReachRig rig, MotionTransform[] model)
+    {
+        var frame = new ReachFrame(rig, model, MotionTransform.Identity);
+        var bounds = new ReachBounds(0);
+        var goal = new ReachGoal(ReachPoint.HeadPoint, new(0, .4f, .3f), new(0, -.034f, .09f));
+        Span<ReachMove> moves = stackalloc ReachMove[BodyReach.MaxMoves];
+        Span<ReachMiss> misses = stackalloc ReachMiss[1];
+        var choice = BodyReach.Solve(frame, [goal], bounds, moves, misses);
+        var kneel = choice.Next.Posture.GetValueOrDefault() with { Drop = .2f };
+        var squat = BodyReach.SolvePosture(frame, [goal], bounds, new(Drop: kneel.Drop), moves, misses);
+        var last = Apply(skeleton, model, moves[..squat.MoveCount]);
+        var state = squat.Next;
+        bool held = squat.Found && kneel.Sit != null && choice.Hinge > .35f;
+        float worst = 0;
+        int at = 0;
+        for (int i = 0; i <= 400; i++)
+        {
+            float t = (200 - Math.Abs(200 - i)) / 200f;
+            float hinge = choice.Hinge * t * t;
+            var shown = BodyReach.SolvePosture(frame, [goal], bounds, kneel, moves, misses, state, transfer: t, hinge: hinge);
+            var pose = Apply(skeleton, model, moves[..shown.MoveCount]);
+            var head = pose[rig.Back[4]];
+            held &= shown.Found && shown.Next.Posture == null && shown.Hinge == hinge &&
+                SameTurn(pose[rig.Hips].Rotation, Quaternion.CreateFromAxisAngle(Vector3.UnitX, hinge)) &&
+                Near(head.Position + Vector3.Transform(goal.Offset, head.Rotation), misses[0].At) &&
+                Near(goal.Target - misses[0].At, shown.Remaining) && Near(shown.Hips, pose[rig.Body].Position);
+            if (t <= .5f)
+                held &= Planted(rig.Left, model, pose) && Planted(rig.Right, model, pose);
+            if (t >= .5f)
+                held &= MathF.Abs(pose[rig.Left.Knee].Position.Y - bounds.KneeHeight) < 1e-5f &&
+                    MathF.Abs(pose[rig.Right.Knee].Position.Y - bounds.KneeHeight) < 1e-5f;
+            if (t == 0 || t == 1)
+                held &= Near(shown.Hips, t == 0 ? squat.Hips : choice.Hips) &&
+                    Near(shown.Remaining, t == 0 ? squat.Remaining : choice.Remaining);
+            for (int j = 0; j < pose.Length; j++)
+            {
+                float step = Vector3.Distance(last[j].Position, pose[j].Position);
+                if (step > worst)
+                {
+                    worst = step;
+                    at = i;
+                }
+            }
+            state = shown.Next;
+            last = pose;
+        }
+        check("glide from a squat to the chosen kneel and back with a caller-timed hinge", held && worst < .02f,
+            $"held {held}, largest step {1000 * worst:F2} mm at {at}");
+
+        var saved = moves.ToArray();
+        var old = misses[0];
+        check("an invalid or blocked prescribed pose leaves both buffers alone",
+            !BodyReach.SolvePosture(frame, [goal], bounds, kneel, moves, misses, transfer: 1.1f).Found &&
+            !BodyReach.SolvePosture(frame, [goal], bounds, kneel, moves, misses, hinge: float.NaN).Found &&
+            !BodyReach.SolvePosture(frame, [goal], bounds with { Sit = null }, kneel, moves, misses).Found &&
+            !BodyReach.SolvePosture(frame, [goal], bounds with { Surface = new(Vector3.UnitY, -.06f) }, kneel, moves, misses).Found &&
+            !BodyReach.SolvePosture(frame, [goal], bounds, kneel, moves[..BodyReach.LegMoves], misses).Found &&
+            moves.SequenceEqual(saved) && misses[0] == old, "");
+        bool solved = true;
+        long before = GC.GetAllocatedBytesForCurrentThread();
+        for (int i = 0; i <= 50; i++)
+            solved &= BodyReach.SolvePosture(frame, [goal], bounds, kneel, moves, misses, transfer: i / 50f).Found;
+        long bytes = GC.GetAllocatedBytesForCurrentThread() - before;
+        check("a prescribed glide allocates nothing", solved && bytes == 0, $"{bytes} B");
     }
 
     static void Retention(Action<string, bool, string> check, PoseRig skeleton, ReachRig rig, MotionTransform[] model)

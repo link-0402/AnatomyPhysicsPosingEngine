@@ -96,7 +96,11 @@ public static partial class BodyReach
     /// Settle onto both knees, or rise on them to HipY, up to upright. At half transfer the knees and soles
     /// all bear weight. Supply the same starting pose throughout, including on the way back.
     /// </summary>
-    public static ReachResult Kneel(in ReachFrame frame, in KneelTarget target, Span<ReachMove> moves, in ReachState previous = default)
+    public static ReachResult Kneel(in ReachFrame frame, in KneelTarget target, Span<ReachMove> moves, in ReachState previous = default) =>
+        Kneel(frame, target, moves, previous, true, Quaternion.Identity);
+
+    private static ReachResult Kneel(in ReachFrame frame, in KneelTarget target, Span<ReachMove> moves, in ReachState previous,
+        bool straight, Quaternion hinge)
     {
         if (moves.Length < LegMoves || !frame.Valid || !(target.Transfer is >= 0 and <= 1) ||
             !(MathF.Abs(target.Sit) <= MathF.PI / 2) || !(target.Drop >= 0 && target.Spread >= 0 &&
@@ -106,17 +110,17 @@ public static partial class BodyReach
             !float.IsFinite(target.HipY ?? 0) || !float.IsFinite(target.KneeAhead ?? 0))
             return default;
         if (target.Transfer == 0)
-            return Squat(frame, target.Drop, true, moves, previous);
+            return Squat(frame, target.Drop, straight, moves, previous);
 
         Span<ReachMove> start = stackalloc ReachMove[LegMoves];
         if (target.Transfer < 1 || target.KneeAhead == null)
         {
-            if (!Squat(frame, target.Drop, true, start, previous).Found)
+            if (!Squat(frame, target.Drop, straight, start, previous).Found)
                 return default;
         }
 
-        var left = new Leg(frame, frame.Rig.Left, frame.Left);
-        var right = new Leg(frame, frame.Rig.Right, frame.Right);
+        var left = new Leg(frame, frame.Rig.Left, frame.Left, hinge);
+        var right = new Leg(frame, frame.Rig.Right, frame.Right, hinge);
         if (!left.Valid || !right.Valid)
             return default;
         var floor = new Floor(frame, target);
@@ -151,7 +155,10 @@ public static partial class BodyReach
             float least = MathF.Max(l + left.ContactHeight(floor), r + right.ContactHeight(floor));
             if (least > high)
                 return default;
-            float contact = Math.Clamp(floor.Height(squat), least, high);
+            // Going to a chosen kneel, land over the middle of the shins. Coming up over the knees
+            // can carry the back past a low goal and leaves a vertical thigh with no direction to follow.
+            float land = straight ? high : MathF.Min(l + left.ContactHeight(floor, .5f), r + right.ContactHeight(floor, .5f));
+            float contact = Math.Clamp(MathF.Min(floor.Height(squat), land), least, high);
             float forward = MathF.Max(left.TouchDepth(floor, contact), right.TouchDepth(floor, contact));
             // With one foot behind the other, an upright thigh may have to bend to meet the farther ankle.
             float ceiling = MathF.Min(l + left.TouchHeight(floor, forward), r + right.TouchHeight(floor, forward));
@@ -171,15 +178,15 @@ public static partial class BodyReach
                     return default;
                 first = left.Lower(frame, shift, squat, start[1].Rotation, touch, lc, down, false);
                 second = right.Lower(frame, shift, squat, start[4].Rotation, touch, rc, down, true);
-                return Supported(frame, moves, shift, first, second);
+                return Supported(frame, moves, shift, first, second, null, hinge);
             }
             t = MotionMath.SmoothStep(t);
             shift = Vector3.Lerp(touch, shift, t);
         }
-        first = left.Settle(frame, frame.Rig.Left, floor, shift, lc, lk, -.2f * spread, t);
-        second = right.Settle(frame, frame.Rig.Right, floor, shift, rc, rk, .2f * spread, t);
+        first = left.Settle(frame, floor, shift, lc, lk, -.2f * spread, t);
+        second = right.Settle(frame, floor, shift, rc, rk, .2f * spread, t);
         Vector3? goal = want == height ? null : frame.ToWorld(body + shift) + Vector3.UnitY * ((want - height) * floor.Scale * t);
-        return Supported(frame, moves, shift, first, second, goal);
+        return Supported(frame, moves, shift, first, second, goal, hinge);
     }
 
     private static float Flat(float length, float vertical) => MathF.Sqrt(MathF.Max(0, (length - vertical) * (length + vertical)));
@@ -187,6 +194,19 @@ public static partial class BodyReach
     private readonly partial struct Leg
     {
         public Vector3 Hip => hip;
+
+        // The pelvis carries the leg into the bow. Its pin and the desired foot turn stay behind.
+        public Leg(in ReachFrame frame, ReachRig.Leg bones, FootTarget? foot, Quaternion hinge) : this(frame, bones, foot)
+        {
+            if (hinge == Quaternion.Identity)
+                return;
+            var body = frame.Model[frame.Rig.Body].Position;
+            hip = body + Vector3.Transform(hip - body, hinge);
+            original = Vector3.Transform(original, hinge);
+            upper = Vector3.Transform(upper, hinge);
+            lower = Vector3.Transform(lower, hinge);
+            turn = Quaternion.Normalize(turn * Quaternion.Conjugate(hinge));
+        }
 
         public float Projected(in Floor floor, float spread)
         {
@@ -213,7 +233,7 @@ public static partial class BodyReach
         }
 
         // Keep the hip behind the knee even when the thigh is longer than the shin.
-        public float ContactHeight(in Floor floor) => Flat(thigh, Flat(shin, floor.Height(pin) - floor.Knee));
+        public float ContactHeight(in Floor floor, float share = 1) => Flat(thigh, share * Flat(shin, floor.Height(pin) - floor.Knee));
 
         // At touchdown the knee lies on two circles in the floor plane, one about the hip and one about the ankle.
         public float TouchDepth(in Floor floor, float height)
@@ -253,12 +273,15 @@ public static partial class BodyReach
             Vector3 touch, Vector3 knee, float t, bool right)
         {
             var toward = Unit(Across(knee, Unit(Centre - touch, -Vector3.UnitY)), Vector3.UnitZ);
-            var from = Unit(Across(Vector3.Transform(upper, start), Unit(Centre - squat, -Vector3.UnitY)), toward);
+            // Read the starting bend about the starting hip. Even a small hinge can put it on the other side.
+            var leg = right ? frame.Rig.Right : frame.Rig.Left;
+            var at = frame.Model[leg.Thigh].Position;
+            var bent = Vector3.Transform(frame.Model[leg.Knee].Position - at, start);
+            var from = Unit(Across(bent, Unit(pin - at - squat, -Vector3.UnitY)), toward);
             return Bend(frame, shift, toward, right, Vector3.Lerp(from, toward, t));
         }
 
-        public Turns Settle(in ReachFrame frame, ReachRig.Leg bones, in Floor floor, Vector3 shift,
-            Vector3 contact, Vector3 goal, float inward, float t)
+        public Turns Settle(in ReachFrame frame, in Floor floor, Vector3 shift, Vector3 contact, Vector3 goal, float inward, float t)
         {
             float high = floor.Height(hip + shift) - floor.Knee;
             var knee = goal;
@@ -273,19 +296,15 @@ public static partial class BodyReach
 
             var foot = turn;
             float ankle = float.Lerp(floor.Height(pin), floor.Ankle, t);
-            if (bones.Toe >= 0)
+            float length = toe.Length();
+            if (length > Roundoff)
             {
-                var offset = Vector3.Transform(frame.Model[bones.Toe].Position - frame.Model[bones.Ankle].Position, turn);
-                float length = offset.Length();
-                if (length > Roundoff)
-                {
-                    // Lift the ankle while the toes pass underneath it.
-                    float down = MathF.Min(floor.Ankle - floor.Ground, length * .03f / MathF.Sqrt(.11f * .11f + .03f * .03f));
-                    var end = -floor.Forward * Flat(length, down) - floor.Up * down;
-                    var roll = Quaternion.Slerp(Quaternion.Identity, Aim(offset, end, -floor.Up), t);
-                    foot = Quaternion.Normalize(roll * turn);
-                    ankle = MathF.Max(ankle, floor.Ground - floor.Height(Vector3.Transform(offset, roll)));
-                }
+                // Lift the ankle while the toes pass underneath it.
+                float down = MathF.Min(floor.Ankle - floor.Ground, length * .03f / MathF.Sqrt(.11f * .11f + .03f * .03f));
+                var end = -floor.Forward * Flat(length, down) - floor.Up * down;
+                var roll = Quaternion.Slerp(Quaternion.Identity, Aim(toe, end, -floor.Up), t);
+                foot = Quaternion.Normalize(roll * turn);
+                ankle = MathF.Max(ankle, floor.Ground - floor.Height(Vector3.Transform(toe, roll)));
             }
             var at = hip + shift + knee;
             float rise = ankle - floor.Knee;

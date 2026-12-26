@@ -182,12 +182,43 @@ the first goal. Failure leaves both output spans alone.
   down from above a head target. `SitForHeight` converts a hip joint height to an angle for a given spread.
 - The cost includes the bend needed from the hips, the amount of leg movement and the predicted shortfall.
   For two hands it charges the shared bend once and both shortfalls separately. The live back reaches from
-  the first back joint. On the knees, `Hinge` reports the forward bend already applied above the pelvis.
-  Supplying `BackJoint` values prescribes the starting shape and slack instead.
+  the first back joint. On the knees, `Hinge` reports the forward turn already applied at `n_hara`. It carries
+  the pelvis and back together. The legs reach their supports from the tipped hips. Supplying `BackJoint`
+  values prescribes the starting shape and slack and disables the automatic hinge.
 - Keep `result.Next` only when accepting the pose. `Next.Posture` gives the chosen distances and angle.
   The same stance is tried first while the targets stay within 0.06 of where it was chosen. Beyond that,
   a different stance must improve the cost by `Margin` (default 0.05). A forbidden or blocked stance loses
   immediately. Pass `default` for a new interaction or after a break in posing.
+
+### Gliding to a chosen stance
+
+`Solve` gives the destination in one step. The caller sets the pace. Use `SolvePosture` on each frame's
+original pose to solve the legs and back together at an intermediate stance. Keep the choice's `Next` for
+the next search. Separately keep the displayed pose's `Next` for its knee directions. A prescribed pose has
+no price or retained choice.
+
+On the feet, ease `Drop - Rise` through zero, putting positive values in `Drop` and the magnitude of negative
+ones in `Rise`. For a kneel first come down off tiptoe. Start from standing or a squat, keep its depth in
+`Drop` and take `t` from zero to one. Reverse the same path to get up.
+
+```csharp
+// choice is the accepted result of Solve. shown is the ReachState from the last displayed pose.
+if (choice.Next.Posture is { Sit: not null } kneel)
+{
+    var step = BodyReach.SolvePosture(frame, goals, bounds, kneel with { Drop = squatDepth },
+        moves, misses, shown, transfer: t, hinge: t * choice.Hinge);
+    if (step.Found)
+        shown = step.Next;
+}
+```
+
+At zero the feet hold the squat. At half transfer the hips come over the shins, the knees take the weight
+and the feet can turn back.
+The usual first back joint limit for a head goal grows from 32 to 45 degrees over the transfer. Omit
+`hinge` to follow the current goal's bend times `t`, or supply the actual angle to show in radians
+(zero on the feet, up to π/2 on the way down). Use the same `joints` as in the search.
+Between two kneels leave `transfer` at one and ease `Sit`, `KneeAhead`, `Spread` and the hinge together.
+Keep the bounds wide enough for the whole path. If a support cannot be placed, neither buffer is written.
 
 ## Threads
 
@@ -479,13 +510,16 @@ body and on a real Miqo'te rig.
 It replays the moves through full extension, deep squats, a toe rise and a transfer onto both knees, and checks
 the hips and knees against 24 side views.
 It checks three recorded head reaches, turns about a prescribed pose, separate arm lengths and bounded pitch.
-It also replays 75 stance choices on three body shapes and checks the knee stop, a blocking plane and retention.
+It also replays 75 stance choices on three body shapes, compares each with the same prescribed stance,
+and checks the pelvis turn, knee stop, a blocking plane and retention.
 
 `-- bodytests <reader folder> <idle recording> [more idle recordings]` runs each idle's local turns and body
 shift on all 18 vanilla skeletons. For each joint from the hips down to the toes and up to the shoulders and
 head it compares consecutive positions against the same joint's step in the idle. The extra step allowed is
 2 mm for shallow squats, tiny drops from zero and tiptoe, and 10 mm for a held kneel and for a head or one
 or two hands reaching from a fixed stance. Targets stand still or move 3 mm per frame. The kneel uses 2 mm of sway.
+For a glide onto both knees over 200 steps from standing or a squat, the bound is 20 mm above the idle.
+Through halfway it checks the ankle and toe pins, and from halfway on it checks both knees against the floor.
 
 `-- steadytests` runs what a swing has to be worth and when the one kept is left: a body whose depth is told by how far the knee has swung.
 

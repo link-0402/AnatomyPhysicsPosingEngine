@@ -71,11 +71,11 @@ public static partial class BodyReach
 
         var l = left.Bend(frame, shift, previous.LeftPole, false);
         var r = right.Bend(frame, shift, previous.RightPole, true);
-        return Supported(frame, moves, shift, l, r, goal);
+        return Supported(frame, moves, shift, l, r, goal, Quaternion.Identity);
     }
 
     private static ReachResult Supported(in ReachFrame frame, Span<ReachMove> moves, Vector3 shift, in Turns l,
-        in Turns r, Vector3? goal = null)
+        in Turns r, Vector3? goal, Quaternion hinge)
     {
         var error = MathF.Max(l.Error, r.Error);
         var hips = frame.ToWorld(frame.Model[frame.Rig.Body].Position + shift);
@@ -84,7 +84,7 @@ public static partial class BodyReach
             !float.IsFinite(l.Foot.LengthSquared()) || !float.IsFinite(r.Foot.LengthSquared()))
             return default;
 
-        moves[0] = new(frame.Rig.Body, shift, Quaternion.Identity);
+        moves[0] = new(frame.Rig.Body, shift, hinge);
         l.Write(frame.Rig.Left, moves[1..]);
         r.Write(frame.Rig.Right, moves[4..]);
         return new(LegMoves, hips, remaining, error, new(l.Pole, r.Pole));
@@ -103,7 +103,7 @@ public static partial class BodyReach
     // In the space of hip translations each leg allows a shell centred on the pin minus the hip.
     private readonly partial struct Leg
     {
-        private readonly Vector3 hip, upper, lower, original, pin, world, forward, pole;
+        private readonly Vector3 hip, upper, lower, original, pin, world, toe, pole;
         private readonly Quaternion turn;
         private readonly float thigh, shin, swing;
         public Vector3 Centre => pin - hip;
@@ -137,7 +137,7 @@ public static partial class BodyReach
                 turn = Quaternion.Identity;
             }
             if (bones.Toe >= 0)
-                forward = Vector3.Transform(frame.Model[bones.Toe].Position - ankle.Position, turn) with { Y = 0 };
+                toe = Vector3.Transform(frame.Model[bones.Toe].Position - ankle.Position, turn);
         }
 
         public bool Valid => thigh > 1e-4f && shin > 1e-4f && float.IsFinite(Far) && float.IsFinite(Centre.LengthSquared()) &&
@@ -195,7 +195,7 @@ public static partial class BodyReach
             if (asked.LengthSquared() > 1e-10f)
                 return Vector3.Normalize(asked);
 
-            var ahead = Across(forward, axis);
+            var ahead = Across(toe with { Y = 0 }, axis);
             int hips = frame.Rig.Hips;
             var natural = ahead.LengthSquared() > 1e-10f ? Vector3.Normalize(ahead) : LimbSwing.Natural(axis,
                 frame.Model[hips].Rotation * Quaternion.Conjugate(frame.Rig.Rest[hips].Rotation), LimbKind.Leg, right);

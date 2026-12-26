@@ -31,10 +31,10 @@ public static partial class BodyReach
     /// </summary>
     public static int BendBack(in ReachFrame frame, ReadOnlySpan<ReachGoal> goals, Span<ReachMove> moves,
         Span<ReachMiss> misses, scoped ReadOnlySpan<BackJoint> joints = default) =>
-        BendBack(frame, goals, moves, misses, joints, false, default);
+        BendBack(frame, goals, moves, misses, joints, 0, Quaternion.Identity);
 
     private static int BendBack(in ReachFrame frame, ReadOnlySpan<ReachGoal> goals, Span<ReachMove> moves,
-        Span<ReachMiss> misses, scoped ReadOnlySpan<BackJoint> joints, bool kneeling, Quaternion hinge)
+        Span<ReachMiss> misses, scoped ReadOnlySpan<BackJoint> joints, float kneeling, Quaternion hinge)
     {
         if (goals.Length is < 1 or > 3 || misses.Length < goals.Length)
             return 0;
@@ -61,6 +61,7 @@ public static partial class BodyReach
             if (head >= 0)
             {
                 usual[..3].Fill(new(32 * Degree, Extra: 10 * Degree));
+                usual[0] = new((32 + 13 * kneeling) * Degree, Extra: 10 * Degree);
                 usual[3] = new(40 * Degree, Extra: 10 * Degree);
                 usual[4] = new(36 * Degree, Extra: 35 * Degree);
             }
@@ -70,8 +71,6 @@ public static partial class BodyReach
                 usual[3] = default;
                 usual[4] = new(55 * Degree);
             }
-            if (kneeling)
-                usual[0] = usual[0] with { Limit = head >= 0 ? 45 * Degree : usual[0].Limit, Bias = hinge };
             joints = frame.ValidFor(ReachPoint.HeadPoint) ? usual : usual[..3];
         }
         if (joints.Length is not (3 or BackMoves) || moves.Length < joints.Length ||
@@ -81,12 +80,16 @@ public static partial class BodyReach
         Span<Pivot> storage = stackalloc Pivot[BackMoves];
         var chain = storage[..joints.Length];
         var bones = frame.Rig.Back;
+        var body = frame.Model[frame.Rig.Body].Position;
         for (int i = 0; i < chain.Length; i++)
         {
             var joint = joints[i];
             if (!(joint.Limit >= 0 && joint.Extra >= 0 && float.IsFinite(joint.Limit + joint.Extra)) || !ValidTurn(joint.Bias))
                 return 0;
-            chain[i] = new(frame.Model[bones[i]].Position, joint.Limit);
+            var at = frame.Model[bones[i]].Position;
+            if (hinge != Quaternion.Identity)
+                at = body + Vector3.Transform(at - body, hinge);
+            chain[i] = new(at, joint.Limit) { Turn = hinge };
         }
         for (int i = 0; i < chain.Length; i++)
             if (joints[i].Bias != default)
@@ -128,7 +131,7 @@ public static partial class BodyReach
                 !float.IsFinite(miss.FacingError))
                 return 0;
         // A later pass may have turned a parent after its child. Take out the parent's final turn for replay.
-        var parent = Quaternion.Identity;
+        var parent = hinge;
         for (int i = 0; i < chain.Length; i++)
         {
             moves[i] = new(bones[i], default, Quaternion.Normalize(chain[i].Turn * Quaternion.Conjugate(parent)));

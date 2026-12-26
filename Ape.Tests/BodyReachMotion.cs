@@ -18,6 +18,8 @@ static class BodyReachMotion
             new("down 1 cm", Goal.Legs, drop: .01f), new("down 3 cm", Goal.Legs, drop: .03f),
             new("tiny drops from zero", Goal.Legs), new("tiptoe", Goal.Legs, drop: -.025f),
             new("kept kneel", Goal.Kneel, .002f),
+            new("glide from standing onto both knees", Goal.Glide),
+            new("glide from a squat onto both knees", Goal.Glide, drop: .2f),
         };
         foreach (float step in new[] { 0, .003f })
         {
@@ -75,11 +77,11 @@ static class BodyReachMotion
             b.Parent < 0 ? Read(i) : ReachMath.Relative(Read(b.Parent), Read(i)))];
     }
 
-    enum Goal { Legs, Kneel, Head, Hand, Both }
+    enum Goal { Legs, Kneel, Glide, Head, Hand, Both }
 
     sealed class Sweep(string name, Goal goal, float step = 0, float height = 0, float depth = .5f, float drop = 0)
     {
-        readonly float allowance = goal == Goal.Legs ? 2 : 10;
+        readonly float allowance = goal == Goal.Legs ? 2 : goal == Goal.Glide ? 20 : 10;
         float worst;
         string where = "";
 
@@ -98,6 +100,7 @@ static class BodyReachMotion
             for (int i = 0; i < poses.Length; i++)
             {
                 var frame = new ReachFrame(rig, poses[i], MotionTransform.Identity, unit);
+                float transfer = MathF.Min(1, i / 200f);
                 int count;
                 if (goal == Goal.Legs)
                 {
@@ -114,6 +117,14 @@ static class BodyReachMotion
                     var result = BodyReach.Solve(frame, goals[..1], new(0), moves, misses, state);
                     if (result.Next.Posture?.Sit == null || i > 0 && result.Next.Posture != state.Posture)
                         throw new InvalidDataException($"{skeleton.Name}, frame {i}: lost kneel {state.Posture} to {result.Next.Posture}");
+                    state = result.Next;
+                    count = result.MoveCount;
+                }
+                else if (goal == Goal.Glide)
+                {
+                    goals[0] = new(ReachPoint.HeadPoint, new Vector3(0, .4f, .35f) * unit);
+                    var kneel = new ReachPosture(Drop: drop, Sit: .72f, KneeAhead: .12f);
+                    var result = BodyReach.SolvePosture(frame, goals[..1], new(0), kneel, moves, misses, state, transfer: transfer);
                     state = result.Next;
                     count = result.MoveCount;
                 }
@@ -141,6 +152,15 @@ static class BodyReachMotion
                 for (int j = 0; j < watch.Length; j++)
                 {
                     int bone = watch[j];
+                    if (goal == Goal.Glide)
+                    {
+                        if (transfer <= .5f && (bone == rig.Left.Ankle || bone == rig.Right.Ankle ||
+                            bone == rig.Left.Toe || bone == rig.Right.Toe) && Vector3.Distance(way[j], poses[i][bone].Position) > 1e-5f)
+                            throw new InvalidDataException($"{skeleton.Name}, {name}, frame {i}: foot moved before contact");
+                        if (transfer >= .5f && (bone == rig.Left.Knee || bone == rig.Right.Knee) &&
+                            MathF.Abs(way[j].Y - .055f * unit) > 1e-5f)
+                            throw new InvalidDataException($"{skeleton.Name}, {name}, frame {i}: knee off the floor");
+                    }
                     if (i > 0)
                     {
                         float idle = Vector3.Distance(poses[i - 1][bone].Position, poses[i][bone].Position);
