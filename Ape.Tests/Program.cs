@@ -98,6 +98,12 @@ if (args.Contains("contacttests")) {
     return failed;
 }
 
+if (args.Contains("drivertests")) {
+    ArmTests.RunDriver(Check);
+    Console.WriteLine(failed == 0 ? "all passed" : $"{failed} failed");
+    return failed;
+}
+
 if (args.Contains("graspshowtests")) {
     ArmTests.RunGraspShow(Check);
     Console.WriteLine(failed == 0 ? "all passed" : $"{failed} failed");
@@ -429,6 +435,7 @@ RoundFour.Run(Check);
 OpenSurface.Run(Check);
 PointTests.Run(Check);
 ArmTests.Run(Check);
+ArmTests.RunDriver(Check);
 ReaderTests.Run(Check);
 ShapeTests.Run(Check);
 PartsTests.Run(Check);
