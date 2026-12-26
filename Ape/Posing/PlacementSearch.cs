@@ -114,7 +114,7 @@ public static partial class ArmPlacer
 
             // A breathing body can cross the edge each way. Keep a working repair until it has room to unwind.
             var kept = default(PalmPlacement);
-            if (previous.Clearing && start.Depth is > ReleaseDepth and < FullDepth && (previous.Fit == default || CanKeepFit(most)))
+            if (previous.Clearing && start.Depth > ReleaseDepth && (previous.Fit == default || CanKeepFit(most)))
             {
                 var last = previous.Fit == default ? Quaternion.Identity : previous.Fit;
                 var held = StepTo(plain, pivot, last, previous.Swing ?? 0, out next);
@@ -135,7 +135,8 @@ public static partial class ArmPlacer
             float share = MotionMath.SmoothStep(MathF.Min(1, (start.Depth - Touch) / (FullDepth - Touch)));
             var delta = share == 1 ? target.CollarDelta : Quaternion.Slerp(Quaternion.Identity, target.CollarDelta, share);
             var step = StepTo(plain, pivot, delta, target.Pose.Swing * share, out var tried);
-            if (!KeepsHand(start, step) || step.Depth > start.Depth || kept.Pose.Found && kept.Depth <= step.Depth)
+            // A paced step needs the same room as the route that got through the scan.
+            if (!KeepsHand(start, step) || step.Depth > start.Depth + LimbClear.Sinks || kept.Pose.Found && kept.Depth <= step.Depth)
                 return kept;
             next = tried;
             return step;
@@ -217,7 +218,7 @@ public static partial class ArmPlacer
                 var wrist = keep ? wanted.Wrist : Vector3.Lerp(last.Wrist, wanted.Wrist, share);
                 // The short arc between hands can go through the roll stop. Pace the wrist in its own axes.
                 ArmAsked step = new(wrist, goal.Hand, goal.Elbow, float.Lerp(lastSwing, shown.Pose.Swing, share));
-                pose = Trial(arm, Turn(hang, pivot, shown.CollarDelta), step, previous, elapsed * share, out state, followTurn: false);
+                pose = Trial(arm, Turn(hang, pivot, shown.CollarDelta), step, previous, elapsed * share, out state, followTurn: false, palm: goal);
             }
             if (share == 1)
                 return shown;

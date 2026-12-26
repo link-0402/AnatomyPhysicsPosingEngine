@@ -50,8 +50,10 @@ static class ElbowTests
         SwingTravel();
         BlockedAgain();
         PlacedHolds();
+        CrossingHolds();
         KeptWay();
         StillPalms();
+        SwitchedPalms();
         JumpingPalms();
         SwayingWays();
         PlacedBreathing();
@@ -1344,13 +1346,17 @@ static class ElbowTests
             MathF.Abs(Degrees(Quaternion.Identity, step.CollarDelta) - .5f) < .001f && step.Depth < plain.Depth &&
             step.Depth == ArmPlacer.Penetration(links, 1, BodySide.Left, goal.Hand, step.Pose.Arm));
 
-        // The elbow could swing clear, but the shoulder on its way back would sink deeper than the plain arm.
+        // The shorter frame leaves the returning shoulder just over a millimetre deeper than the plain arm.
         var toward = Vector3.Normalize(fit.Pose.Arm.Shoulder - hang.Shoulder);
         BodyLink[] crossing = [upper, Block(hang.Shoulder + .026f * toward, .026f), Block(plain.Pose.Arm.Elbow, .013f)];
         var clear = ArmPlacer.Place(arm, hang, goal, default, 0, out _, crossing, 1, goal.Hand, collar: (pivot, 7));
-        var refused = ArmPlacer.Place(arm, hang, goal, next, 1 / 60f, out _, crossing, 1, goal.Hand, collar: (pivot, 7));
+        float depth = ArmPlacer.Penetration(crossing, 1, BodySide.Left, goal.Hand, plain.Pose.Arm);
+        var allowed = ArmPlacer.Place(arm, hang, goal, next, 1 / 60f, out _, crossing, 1, goal.Hand, collar: (pivot, 7));
+        Check("a swing can start within a millimetre of the ordinary depth", allowed.Pose.Swing != 0 &&
+            allowed.Depth > depth && allowed.Depth <= depth + LimbClear.Sinks, $"{(allowed.Depth - depth) * 1000:F2} mm deeper");
+        var refused = ArmPlacer.Place(arm, hang, goal, next, 1 / 120f, out _, crossing, 1, goal.Hand, collar: (pivot, 7));
         Check("a refused swing still eases the collar out", clear.Pose.Swing != 0 && clear.Depth <= LimbClear.Sinks &&
-            refused.Pose.Swing == 0 && refused.Depth > .013f && MathF.Abs(Degrees(fit.CollarDelta, refused.CollarDelta) - .5f) < .001f,
+            refused.Pose.Swing == 0 && refused.Depth > depth + LimbClear.Sinks && MathF.Abs(Degrees(fit.CollarDelta, refused.CollarDelta) - .25f) < .001f,
             $"{clear.Pose.Swing:F2} degrees clear, {refused.Pose.Swing:F2} shown, {refused.Depth * 1000:F2} mm in");
 
         foreach (var (why, obstacles, swing, most) in new (string, BodyLink[], float, float?)[]
@@ -1507,6 +1513,84 @@ static class ElbowTests
         }
     }
 
+    static void CrossingHolds()
+    {
+        const float seconds = 1 / 60f;
+        var body = PosingTests.Read.Value.Idle;
+        var prepared = ObstacleBody.Prepare(body.Rig);
+        var model = Array.ConvertAll(body.Pose, b => Matrix4x4.CreateScale(b.Scale) * Matrix4x4.CreateFromQuaternion(b.Rotation) * Matrix4x4.CreateTranslation(b.Position));
+        var links = new BodyLink[2 * prepared.Capacity];
+        int own = prepared.Pose(1, model, Matrix4x4.Identity, links);
+        var other = Matrix4x4.CreateRotationY(MathF.PI) * Matrix4x4.CreateTranslation(0, 0, .3f);
+        int both = own + prepared.Pose(2, model, other, links.AsSpan(own));
+        var arm = Arm(body, "_l");
+        var hang = Hang(body, arm);
+        var drawn = body.Pose[arm.Hand].Rotation;
+        var pivot = body.Pose[arm.Collar].Position;
+        var neck = links.Single(l => l.Area == BodyArea.Neck && l.Part.Actor == 2);
+        var hip = links.Single(l => l.Area == BodyArea.Hips && l.Part.Actor == 1);
+
+        PalmGoal Hold(Vector3 point, Vector3 pole) =>
+            new(point, ArmPlacer.Bend(arm, hang, point, pole, arm.Zero.HandRest).Arm.Hand, new(.055f, 0, 0), pole, 0);
+        PalmPlacement Place(BodyLink link, PalmGoal goal, ArmPlaceHistory last, out ArmPlaceHistory next) =>
+            ArmPlacer.Place(arm, hang, goal, last, seconds, out next, links.AsSpan(0, link.Part.Actor == 1 ? own : both), 1, drawn,
+                held: (link.Part, goal.Point, .08f), collar: (pivot, 10));
+
+        // A clear path round the neck has a shallow rise at the start, both with and without collar help.
+        foreach (var goal in new[]
+        {
+            Hold(neck.Shape.A + new Vector3(-.072f, -.013f, .034f), new(-.052f, .291f, -.43f)),
+            Hold(neck.Shape.A + new Vector3(-.013f, .047f, -.068f), new(-.918f, -.126f, .137f))
+        })
+        {
+            var plain = ArmPlacer.Trial(arm, hang, goal, default, 0, out var history);
+            float depth = ArmPlacer.Penetration(links.AsSpan(0, both), 1, BodySide.Left, drawn, plain.Pose.Arm, held: (neck.Part, goal.Point, .08f));
+            var clear = Place(neck, goal, default, out _);
+            var jump = Place(neck, goal with { Hand = goal.Hand * new Quaternion(0, 1, 0, 0) }, default, out var switched);
+            var step = Place(neck, goal, history, out history);
+            float peak = step.Depth;
+            var shown = step;
+            for (int i = 0; i < 180; i++)
+            {
+                shown = Place(neck, goal, history, out history);
+                jump = Place(neck, goal, switched, out switched);
+                peak = MathF.Max(peak, shown.Depth);
+            }
+            Check($"a neck hold clears from inside and after a half turn, collar {Degrees(clear.CollarDelta, Quaternion.Identity):F1} degrees",
+                depth > .019f && clear.Depth <= LimbClear.Sinks && step.Depth > depth && peak <= depth + LimbClear.Sinks &&
+                shown.Depth <= LimbClear.Sinks && jump.Depth <= LimbClear.Sinks && shown.TurnMiss == 0 && jump.TurnMiss == 0 &&
+                shown.Miss < .0001f && jump.Miss < .0001f,
+                $"{depth * 1000:F2} mm in, {peak * 1000:F2} at worst, {shown.Depth * 1000:F2} left, {jump.Depth * 1000:F2} after the turn");
+        }
+
+        Sway(hip, new(-.014825f, -.035056f, -.088748f), new(.448f, .89f, .63f), new(.00029f, -.00126f, .00153f));
+        Sway(neck, new(.00119f, .02608f, .04276f), new(.83f, -.311f, .972f), new(-.00794f, -.00212f, .0057f));
+
+        void Sway(BodyLink link, Vector3 offset, Vector3 pole, Vector3 drift)
+        {
+            var goal = Hold(link.Shape.A + offset, pole);
+            var clear = Place(link, goal, default, out var history);
+            var blocked = Place(link, goal with { Point = goal.Point + drift }, default, out _);
+            float min = 180, max = -180, left = 0;
+            long before = GC.GetAllocatedBytesForCurrentThread();
+            for (int i = 1; i <= 160; i++)
+            {
+                var point = goal.Point + drift * (.5f - .5f * MathF.Cos(i * MathF.PI / 40));
+                var got = Place(link, goal with { Point = point }, history, out history);
+                left = MathF.Max(left, got.Depth);
+                // Allow the first breath to move the elbow farther out.
+                if (i <= 80) continue;
+                min = MathF.Min(min, got.Pose.Swing);
+                max = MathF.Max(max, got.Pose.Swing);
+            }
+            long bytes = GC.GetAllocatedBytesForCurrentThread() - before;
+            string where = link.Area == BodyArea.Hips ? "hip" : "neck";
+            Check($"a {where} hold stays out when no new swing clears on a {drift.Length() * 1000:F0} mm sway",
+                clear.Depth <= LimbClear.Sinks && blocked.Depth > .013f && left <= .01f && max - min < 1 && bytes == 0,
+                $"{max - min:F2} degrees round, {left * 1000:F2} mm in, {bytes} B");
+        }
+    }
+
     static void KeptWay()
     {
         var (arm, hang, goal, _) = Crossing();
@@ -1614,6 +1698,60 @@ static class ElbowTests
             $"{switched} chose the second way, {flipped} of {pairs} changed again");
         Check("a still palm past its turn keeps its corrected arm", limited > 1000 && moved > 500 && wrist < .00001f && elbow < .00001f && hand < .01f,
             $"{limited} limited, wrist {wrist * 1000:F3} mm, elbow {elbow * 1000:F3} mm, hand {hand:F3} degrees");
+    }
+
+    static void SwitchedPalms()
+    {
+        const int fps = 60, limit = 4 * fps;
+        var body = PosingTests.Read.Value.Idle;
+        var random = new Random(79);
+        float Signed() => 2 * random.NextSingle() - 1;
+        int tried = 0, stuck = 0, latest = 0;
+        float worst = 0, angle = 0;
+        long bytes = 0;
+        foreach (var side in new[] { "_l", "_r" })
+        {
+            var arm = Arm(body, side);
+            var hang = Hang(body, arm);
+            var drawn = body.Pose[arm.Hand].Rotation;
+            for (int i = 0; i < 3000; i++)
+            {
+                var way = Vector3.Normalize(new Vector3(Signed(), Signed() - .3f, random.NextSingle()));
+                var point = hang.Shoulder + way * (hang.Upper + hang.Fore) * (.4f + .5f * random.NextSingle());
+                var turn = Quaternion.CreateFromYawPitchRoll(Signed() * MathF.PI, Signed() * MathF.PI, Signed() * MathF.PI);
+                PalmGoal ask = new(point, turn, new(.075f, -.01f, 0), default, 0);
+                var goal = ask with { Hand = turn * new Quaternion(0, 1, 0, 0) };
+                var first = ArmPlacer.Trial(arm, hang, ask, default, 0, out var from);
+                var target = ArmPlacer.Trial(arm, hang, goal, default, 0, out _);
+                if (!ArmPlacer.Prefer(first, target) || target.RollGap == 0) continue;
+                tried++;
+                // Keep the losing arm's history. A fresh arm would start at the right stop every time.
+                for (int pass = 0; pass < 2; pass++)
+                {
+                    var history = from;
+                    PalmPlacement shown = default;
+                    int at = 0;
+                    long before = GC.GetAllocatedBytesForCurrentThread();
+                    for (int frame = 1; frame <= limit + 5; frame++)
+                    {
+                        shown = pass == 0 ? ArmPlacer.Trial(arm, hang, goal, history, 1f / fps, out history)
+                            : ArmPlacer.Place(arm, hang, goal, history, 1f / fps, out history, [], 1, drawn);
+                        if (!shown.Pose.Found || shown.Miss > target.Miss + .001f || shown.TurnMiss > target.TurnMiss + 5)
+                            at = 0;
+                        else if (at == 0)
+                            at = frame;
+                        if (at > 0 && frame == at + 5) break;
+                    }
+                    bytes += GC.GetAllocatedBytesForCurrentThread() - before;
+                    worst = MathF.Max(worst, shown.Miss - target.Miss);
+                    angle = MathF.Max(angle, shown.TurnMiss - target.TurnMiss);
+                    latest = Math.Max(latest, at);
+                    if (at == 0 || at > limit) stuck++;
+                }
+            }
+        }
+        Check("a switch at the roll limit reaches the better palm in Trial and Place", tried > 100 && stuck == 0 && bytes == 0,
+            $"{stuck} stuck in {tried} switches, {latest} frames, {worst * 1000:F2} mm and {angle:F2} degrees extra, {bytes} B");
     }
 
     static void JumpingPalms()

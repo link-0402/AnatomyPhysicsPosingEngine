@@ -93,12 +93,22 @@ public static partial class ArmPlacer
 
         // Pace only the chosen wrist, from the last arm shown.
         ArmAsked chosen = new(bestWrist, goal.Hand, goal.Elbow, goal.Swing);
-        var shown = Trial(arm, hang, chosen, start, seconds, out next);
+        var shown = Trial(arm, hang, chosen, start, seconds, out next, palm: goal);
         if (shown.Arm == best.Pose.Arm)
             return best with { Pose = shown };
         var point = shown.Arm.Wrist + Vector3.Transform(goal.InHand, shown.Arm.Hand);
         return new(shown, ArmLimits.Take(arm.Angles(shown.Arm) with { Aside = 0 }), point, Vector3.Distance(goal.Point, point),
             TurnMiss(wanted, shown.Arm.Hand), distance) { Unpaced = best.Settled, RollGap = rollGap };
+    }
+
+    // Both stops can be near the turn asked for, but only one may put the palm on the spot.
+    private static bool BetterRoll(ArmBones arm, in ArmTurns bent, Vector3 wrist, in PalmGoal goal)
+    {
+        var wanted = ArmPose.Jointed(arm.Zero.HandRest, bent.Fore, wrist);
+        var kept = ArmPose.Jointed(arm.Zero.HandRest, bent.Fore, wrist with { X = -wrist.X });
+        var miss = Vector3.Distance(goal.Point, bent.Wrist + Vector3.Transform(goal.InHand, wanted));
+        var before = Vector3.Distance(goal.Point, bent.Wrist + Vector3.Transform(goal.InHand, kept));
+        return before - miss > MissMargin || miss <= before + 1e-5f && TurnMiss(goal.Hand, kept) - TurnMiss(goal.Hand, wanted) > TurnMargin;
     }
 
     private static float TurnMiss(Quaternion wanted, Quaternion got)

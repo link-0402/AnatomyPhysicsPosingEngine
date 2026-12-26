@@ -203,6 +203,8 @@ requested wrist position.
 When the hand turns as asked, the first arm stands, even out of reach. Otherwise the solver tries moving the wrist by the
 whole change in the offset, halving a step that made things worse. It chooses the closest of at most four tries
 with `default` history, then paces just that wrist from the last arm shown. This keeps the previous correction out of the next search.
+When both ends of the wrist's roll fall short, a palm keeps its side unless the other stop saves over 1 mm of
+miss or gives over 5 degrees more turn without losing contact. The wrist goes round at its usual pace.
 `Actual` is the point reached, `Miss` its distance from the goal in metres and `TurnMiss` the remaining turn in degrees.
 `AskedDistance` stays the distance from the shoulder to the first wrist request. Use `Take` for starting a reach and
 `Pose.Strain` for keeping it.
@@ -255,13 +257,16 @@ Give `Place` the hang after any collar follow, the same links as for `Penetratio
 
 Up to 10 mm of extra depth counts as touching. This is measured after the allowed press and the overlap in the
 drawn pose. `Depth` still reports that extra depth. `Place` eases a new correction in from 10 to 13 mm.
-Once the arm is clear it keeps a useful correction through a sway, letting it unwind when the ordinary arm
-would be at most 5 mm in. `Prefer` accepts a way up to 10 mm in and gives the current way another 1 mm.
+Once the arm is clear it keeps a useful correction through a sway, even if a fresh search would fail. The
+correction must still keep the hand in place, respect the joint limits and leave at most 10 mm of extra depth.
+It unwinds when the ordinary arm would be at most 5 mm in. `Prefer` accepts a way up to 10 mm in and gives
+the current way another 1 mm.
 
 When the ordinary arm crosses a body, `Place` tries to keep the last repair. It then tries both ways from the unswung arm, up to 90 degrees,
-checking every five degrees and narrowing the first clear stretch. The price includes both how far the elbow
+checking every five degrees and narrowing the first clear stretch. The search and the paced step both allow
+up to 1 mm more depth than the ordinary arm on the way out. The price includes both how far the elbow
 goes round and how far it travels from last frame. If neither way pays, the optional `collar` lets the shoulder
-follow the game's fit by up to the given number of extra degrees. If nothing clears, the arm returns to the
+follow the game's fit by up to the given number of extra degrees. If no repair works or can be kept, the arm returns to the
 ordinary pose. Once there, it skips the failed search until the request, hang or capsules change.
 
 Apply `got.CollarDelta` about `pivot` after the original follow and before writing `got.Pose`. Keep `next`

@@ -85,7 +85,7 @@ public static partial class ArmPlacer
     }
 
     internal static PlacedArm Trial(ArmBones arm, in ArmHang hang, in ArmAsked asked, in ArmPlaceHistory previous, float seconds, out ArmPlaceHistory state,
-        bool followTurn = true)
+        bool followTurn = true, in PalmGoal palm = default)
     {
         state = previous;
         if (!Usable(hang, asked.Wrist, asked.Elbow, asked.Hand))
@@ -119,12 +119,13 @@ public static partial class ArmPlacer
         var hinged = bent.Fore;
         var turned = Quaternion.Normalize(Quaternion.Inverse(hinged) * bent.Hand);
         var free = ArmPose.Wrist(arm.Zero.HandRest, hinged, bent.Hand);
-        if (state.Wrist is { } before && MathF.Abs(free.X) > MostRoll && MathF.Abs(before.Shown.X) > RoundBack * ArmRig.Degree && free.X * before.Shown.X < 0)
-            free.X += MathF.Tau * MathF.Sign(before.Shown.X);
         var wrist = new Vector3(Math.Clamp(free.X, -MostRoll, MostRoll), free.Y, free.Z);
         var bend = MathF.Sqrt(wrist.Y * wrist.Y + wrist.Z * wrist.Z);
         if (bend > WristBend * ArmRig.Degree)
             wrist = wrist with { Y = wrist.Y * WristBend * ArmRig.Degree / bend, Z = wrist.Z * WristBend * ArmRig.Degree / bend };
+        if (state.Wrist is { } before && MathF.Abs(free.X) > MostRoll && MathF.Abs(before.Shown.X) > RoundBack * ArmRig.Degree &&
+            free.X * before.Shown.X < 0 && (palm.Hand == default || !BetterRoll(arm, bent, wrist, palm)))
+            wrist.X = -wrist.X;
         // Past those ends the nearest turn a wrist has can lie far from the last one: there it goes over at its own pace, not at once.
         if (state.Wrist is { } last)
         {
