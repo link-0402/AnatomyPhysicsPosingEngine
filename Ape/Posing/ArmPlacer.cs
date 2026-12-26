@@ -11,6 +11,14 @@ public readonly record struct ArmAsked(Vector3 Wrist, Quaternion Hand, Vector3 E
 /// <summary>What an arm for a placed hand keeps from one frame to the next. One per arm, used by one thread; a new one, or a reset one, goes straight to what is asked.</summary>
 public sealed class ArmPlaceState
 {
+    internal ArmPlaceHistory History { get; set; }
+
+    public void Reset() => History = default;
+}
+
+// Each trial starts from the same frame. Only the arm that is shown carries its history forward.
+internal record struct ArmPlaceHistory
+{
     /// <summary>The way from the shoulder to the wrist and the elbow's way off it before the user's swing, in the chest's frame.</summary>
     internal (Vector3 Way, Vector3 Elbow)? Elbow { get; set; }
     internal float? Swing { get; set; }
@@ -18,8 +26,6 @@ public sealed class ArmPlaceState
     internal float? Roll { get; set; }
     /// <summary>How the hand was asked to be turned on the forearm, and how it was: its roll and its bend, in radians.</summary>
     internal (Quaternion Asked, Vector3 Shown)? Wrist { get; set; }
-
-    public void Reset() => (Elbow, Swing, Roll, Wrist) = (null, null, null, null);
 }
 
 /// <summary>
@@ -64,6 +70,14 @@ public static class ArmPlacer
     /// <param name="seconds">Since the last frame.</param>
     public static PlacedArm Solve(ArmBones arm, in ArmHang hang, in ArmAsked asked, ArmPlaceState state, float seconds)
     {
+        var placed = Trial(arm, hang, asked, state.History, seconds, out var next);
+        state.History = next;
+        return placed;
+    }
+
+    internal static PlacedArm Trial(ArmBones arm, in ArmHang hang, in ArmAsked asked, in ArmPlaceHistory previous, float seconds, out ArmPlaceHistory state)
+    {
+        state = previous;
         if (!Usable(hang, asked.Wrist, asked.Elbow, asked.Hand))
             return default;
         seconds = seconds > 0 ? MathF.Min(seconds, .1f) : 0;

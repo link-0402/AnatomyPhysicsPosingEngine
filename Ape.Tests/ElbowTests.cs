@@ -33,6 +33,7 @@ static class ElbowTests
         PlacedLimitToLimit();
         PlacedTrembling();
         PlacedPastHalfTurn();
+        PlacedTrials();
         PlacedBreathing();
         PlacedBadly();
         SwungHelper();
@@ -661,6 +662,44 @@ static class ElbowTests
         }
         Check("a hand begun past a half turn ends as asked", off < .1f, $"{off:F2} degrees off at most");
         Check("a hand swaying about a half turn stays on its side", over == 0, $"{over} frames going over");
+    }
+
+    static void PlacedTrials()
+    {
+        const float seconds = 1 / 60f;
+        var body = PosingTests.Read.Value.Idle;
+        foreach (var side in new[] { "_l", "_r" })
+        {
+            var arm = Arm(body, side);
+            var (start, hang) = (ArmTurns.Of(arm, body.Pose), Hang(body, arm));
+            var fore = ArmPlacer.Bend(arm, hang, start.Wrist, start.Off, arm.Zero.HandRest).Arm.Fore;
+            ArmAsked other = new(Vector3.Lerp(hang.Shoulder, start.Wrist, .7f), start.Hand, -start.Off, 90);
+            var control = new ArmPlaceState();
+            ArmPlaceHistory kept = default;
+            bool same = true;
+            foreach (int roll in new[] { 172, 179, 181, 190, 163 })
+            {
+                var hand = Quaternion.Normalize(fore * arm.Zero.HandRest * Quaternion.CreateFromAxisAngle(Vector3.UnitX, roll * Degree));
+                ArmAsked ask = new(start.Wrist, hand, start.Off, 0);
+                var discarded = ArmPlacer.Trial(arm, hang, other, kept, seconds, out var rejected);
+                var trial = ArmPlacer.Trial(arm, hang, ask, kept, seconds, out var next);
+                same &= discarded.Found && rejected != next && kept == control.History;
+                var shown = ArmPlacer.Solve(arm, hang, ask, control, seconds);
+                same &= trial.Found && trial == shown && next == control.History;
+                // Starting anew here would put the hand on the other side.
+                if (roll == 181)
+                {
+                    var fresh = ArmPlacer.Trial(arm, hang, ask, default, seconds, out _);
+                    same &= Degrees(trial.Arm.Hand, fresh.Arm.Hand) > 10;
+                }
+                kept = next;
+            }
+            Check($"discarded trials leave the arm and its history unchanged past a half turn {side}", same);
+            var missing = ArmPlacer.Trial(arm, hang with { Fore = 0 }, other, kept, seconds, out var after);
+            Check($"a missing arm keeps the last frame's history {side}", !missing.Found && after == kept && kept != default);
+            control.Reset();
+            Check($"reset forgets the whole arm {side}", control.History == default);
+        }
     }
 
     /// <summary>A still arm on a breathing body, its elbow swung by hand: it breathes too, and doesn't wave.</summary>
