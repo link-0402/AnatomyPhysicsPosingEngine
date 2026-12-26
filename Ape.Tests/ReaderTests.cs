@@ -1,4 +1,5 @@
 using Ape;
+using Ape.Game;
 using System.Numerics;
 using static MadeFiles;
 
@@ -55,8 +56,8 @@ static class ReaderTests
         var drawn = model.Draw(new(3, 0), null);
         var measured = model.Draw(new(3, 0), new Scratch());
         Check("a measuring has its own projection even while a full read is using the model",
-            drawn.Meshes[0].Triangles.Array != measured.Meshes[0].Triangles.Array &&
-            drawn.Meshes[0].Triangles.SequenceEqual(measured.Meshes[0].Triangles));
+            !drawn.Meshes[0].View.Triangles.Equals(measured.Meshes[0].View.Triangles) &&
+            drawn.Meshes[0].View.Triangles.Span.SequenceEqual(measured.Meshes[0].View.Triangles.Span));
         Check("opaque keys are distinct and V5 can be opened beside a body", reader.OpenModel("1").Version == DecodedModel.V5 &&
             reader.OpenModel("0") == model && calls == 2 && new BodyReader(_ => old).OpenModel("0").Version == DecodedModel.V5);
 
@@ -146,6 +147,234 @@ static class ReaderTests
             !missed.Whole && missed.Problems.Single().Contains("changed") && attempts == 3 && changingOften.Read(one).Whole && attempts == 4);
     }
 
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+    static (BodyMeasures, WeakReference, WeakReference) KeepMeasures(BodyReader reader, OutfitInput input)
+    {
+        var outfit = reader.Open(input);
+        return (outfit.Measures, new(outfit), new(outfit.Slots.Span[0].Meshes.Span[0]));
+    }
+
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+    static WeakReference Inspect(Outfit outfit)
+    {
+        var body = outfit.Body;
+        if (body != outfit.Body || body.Shape() != outfit.Measures.Shape || body.Parts() != outfit.Measures.Parts)
+            throw new InvalidOperationException("The inspector measured the same outfit again.");
+        return new(body);
+    }
+
+    static void Binding(Action<string, bool, string> check, byte[] masked, byte[] old)
+    {
+        void Check(string name, bool ok) => check("outfit: " + name, ok, "");
+        const string top = "c0801e0001_top.mdl";
+        var shirt = new ModelInput("0", top, 3);
+        var input = new OutfitInput(801, [new(0, Body), new(3, Face)], [
+            new(4, shirt), new(7, shirt with { Attributes = 1, Shapes = 1 }), new(8, shirt),
+            new(9, new("hidden", top, Hidden: true)), new(10, new("1", top, 2))]);
+        int calls = 0;
+        var reader = new BodyReader(key => { Interlocked.Increment(ref calls); return key == "0" ? masked : old; });
+        var opened = new Outfit[6];
+        Parallel.For(0, opened.Length, i => opened[i] = reader.Open(input.Copy()));
+        var outfit = opened[0];
+        var slots = outfit.Slots.Span;
+        Check("simultaneous jobs share one binding, with a gap in the partials", opened.All(o => o == outfit) &&
+            outfit.Input.Partials[1].Ordinal == 3 && calls == 2 && reader.FilesRead == 2);
+        var first = slots[0].Meshes.Span[0];
+        var second = slots[1].Meshes.Span[0];
+        Check("one file in order, different shapes and a hidden slot", slots is [{ Slot: 4 }, { Slot: 7 }, { Slot: 8 },
+            { Slot: 9, Model: null, Meshes.IsEmpty: true }, { Slot: 10 }] && slots[0].Model == slots[1].Model &&
+            slots[2].Meshes.Span[0] == first && second.Source == first.Source && slots[1].Meshes.Span[1].Drawn.Hidden &&
+            first.Drawn.OriginalVertices.Span.SequenceEqual([0, 1, 2, 3]) && second.Drawn.OriginalVertices.Span.SequenceEqual([0, 1, 4]) &&
+            second.Vertices.Span[2].Rest == first.Source.Positions.Span[4]);
+        var oldCloth = slots[4].Meshes.Span[1];
+        Check("V5 keeps its material, parts and original vertices", oldCloth.Source.Material == "布" &&
+            oldCloth.Source.Parts.Span[oldCloth.Drawn.FirstPart.Span[0]].Attributes == 2 &&
+            slots[4].Model!.Attributes.Span[1] == "裾" && oldCloth.Drawn.OriginalVertices.Span.SequenceEqual([0, 2, 3]));
+        var blend = first.Vertices.Span[1];
+        var holds = first.Influences.Span.Slice(blend.FirstInfluence, blend.Count);
+        Check("the missing eighth bone leaves seven in order", holds.Length == 7 &&
+            holds[0] == new BoundInfluence(1, 0, 65f / 245) && holds[6] == new BoundInfluence(6, 6, 15f / 245) &&
+            first.Vertices.Span[2].FirstInfluence == blend.FirstInfluence + 7);
+        Check("rigid has no weights but the body gives it the root", slots[0].Meshes.Span[1].Influences.IsEmpty &&
+            outfit.Body.SkinWeights[outfit.Body.Meshes[1].FirstVertex * CharacterBody.Slots] == 255);
+        var ready = OutfitAnswer.Ready(new(1, 1), outfit);
+        var buffers = new Scratch();
+        var late = ready.Read(Make.Hits, buffers);
+        var together = ready.Read(Make.Both, buffers);
+        Check("late hits and measures use the same body", late.Measures == null && late.Surface != null &&
+            late.Bones == outfit.Body.Bones && together.Measures == outfit.Measures && outfit.Measures.Shape == outfit.Body.Shape() &&
+            outfit.Measures.Parts == outfit.Body.Parts() && calls == 2);
+
+        var changed = input.Copy();
+        changed.Partials[1] = new(2, Face);
+        var reordered = input with { Slots = [.. input.Slots.Reverse()] };
+        var switched = input.Copy();
+        switched.Slots[1] = new(7, shirt);
+        ulong Content(OutfitInput one) => reader.PrepareMeasures(new(2, 0), one).Version.Content;
+        var content = OutfitAnswer.Ready(new(1, 0), outfit).Version.Content;
+        Check("copies share content across draws, binding and eviction", content != 0 && content == Content(input.Copy()) &&
+            content != OutfitAnswer.Ready(new(1, 1), outfit).Version.Content);
+        var parent = input.Copy();
+        parent.Partials[0].Skeleton.Parents[2] = 0;
+        var reference = input.Copy();
+        reference.Partials[0].Skeleton.Reference[2] = Up(.4f);
+        Check("ordinals, parents and local references enter the content",
+            Content(changed) != content && Content(parent) != content && Content(reference) != content);
+        var hidden = input.Copy();
+        hidden.Slots[3] = new(9, hidden.Slots[3].Model with { Hidden = false });
+        Check("slots, masks, hidden gear and the race file enter the content", Content(reordered) != content &&
+            Content(switched) != content && Content(hidden) != content && Content(input with { RaceFile = "other" }) != content);
+        Check("ordinals, order and masks enter the revision", reader.Open(changed) != outfit && reader.Open(reordered) != outfit &&
+            reader.Open(switched) != outfit && reader.Open(input) == outfit);
+        reader.Invalidate("0");
+        var newer = reader.Open(input);
+        Check("a replaced file leaves the old binding intact", newer.Revision != outfit.Revision &&
+            newer.Slots.Span[0].Model != slots[0].Model && newer.Slots.Span[4].Model == slots[4].Model &&
+            first == outfit.Slots.Span[0].Meshes.Span[0] && calls == 3);
+
+        var separate = new BodyReader(_ => masked);
+        var one = input with { Slots = [input.Slots[0]] };
+        var (measures, previous, mesh) = KeepMeasures(separate, one);
+        GC.Collect();
+        Check("keeping measures lets the binding go and the file can be used again",
+            !previous.IsAlive && !mesh.IsAlive && separate.Open(one).Measures != measures && separate.FilesRead == 1);
+
+        // A turned child of a scaled bone must not shear. Its extra chain repeats the parent in another place.
+        var turn = Quaternion.CreateFromAxisAngle(Vector3.UnitZ, MathF.PI / 2);
+        var main = new SkeletonInput(["root", "joint"], [-1, 0], [
+            new(new(1, 2, 3), Quaternion.Identity, new(2, 3, 4)), new(Vector3.UnitY, turn, Vector3.One)]);
+        var extra = new SkeletonInput(["joint", "end"], [-1, 0], [Up(9), Still with { At = Vector3.UnitX }]);
+        var rig = new OutfitInput(801, [new(0, main), new(2, extra)], [new(1, new("piece", null), 101)]);
+        var file = Model([], new Mesh("cloth", [Vector3.One, Vector3.UnitX, Vector3.UnitY, Vector3.Zero],
+            [Vector3.One, Vector3.One, Vector3.One, Vector3.One],
+            [[("root", 255)], [("end", 255)], [("gone", 50), ("joint", 205)], [("gone", 255)]],
+            [new([0, 1, 2, 0, 1, 3])]));
+        var races = Races((101, -1, []), (201, 0, [("root", Matrix4x4.CreateScale(2, 1, 1)), ("end", Matrix4x4.CreateScale(3))]),
+            (801, 1, [("root", Matrix4x4.CreateTranslation(0, 1, 0))]));
+        var other = new BodyReader(key => key == "piece" ? file : races);
+        var worn = other.Open(rig);
+        extra.Reference[1] = Up(8);
+        var bound = worn.Slots.Span[0].Meshes.Span[0];
+        Check("the primary joint anchors the extra chain before scale and turn", worn.Bones.Length == 3 &&
+            worn.Bones.Span[2].Parent == 1 && Vector3.Distance(worn.Rest.Span[2].At, new(1, 7, 3)) < 1e-5f &&
+            worn.Rest.Span[2].Scale == new Vector3(2, 3, 4) && worn.Bones.Span[2].Reference.Translation == new Vector3(1, 9, 0));
+        Check("the race steps move the point and normal, leaving an ancestor-only bone still",
+            bound.Vertices.Span[0].Rest == new Vector3(2, 2, 1) && bound.Vertices.Span[1].Rest == Vector3.UnitX &&
+            Vector3.Distance(bound.Vertices.Span[0].Normal, Vector3.Normalize(new(2, 1, 1))) < 1e-5f);
+        Check("a missing first influence keeps the second, a missing last bone drops the triangle",
+            bound.Influences.Span[2] == new BoundInfluence(1, 1, 1) && bound.Vertices.Span[3].Count == 0 &&
+            worn.Body.Corners.SequenceEqual([0, 1, 2]) && worn.Body.Problems.Any(p => p.Contains("gone")));
+        var low = other.Open(rig with { Slots = [new(1, new("piece", "c0101b0003_top.mdl"))] });
+        Check("b0003 has reshaped points but contributes no triangles or missing bones to the body",
+            low.Slots.Span[0].Meshes.Span is [var points] && points.Vertices.Span[0] == bound.Vertices.Span[0] &&
+            points.Influences.Span.SequenceEqual(bound.Influences.Span) && low.Body.Meshes.Length == 0 &&
+            low.Body.Problems.Length == 0);
+        var both = other.Open(rig with { Slots = [low.Input.Slots[0], new(2, new("piece", "c0101e0001_top.mdl"))] });
+        Check("a visible slot sharing the low-poly file keeps its triangles and diagnostics",
+            both.Slots.Span[0].Meshes.Span[0] == both.Slots.Span[1].Meshes.Span[0] &&
+            both.Body.Corners.SequenceEqual(worn.Body.Corners) && both.Body.Problems.SequenceEqual(worn.Body.Problems));
+        var different = other.Open(rig);
+        var inspected = Inspect(different);
+        var kept = different.Measures;
+        var meshBefore = different.Slots.Span[0].Meshes.Span[0];
+        GC.Collect();
+        Check("the binding can outlive the projection and measurements survive another inspection",
+            !inspected.IsAlive && different.Body.Shape() == kept.Shape && different.Body.Parts() == kept.Parts &&
+            different.Body.Problems.SequenceEqual(kept.Problems) && different.Slots.Span[0].Meshes.Span[0] == meshBefore);
+        other.Invalidate(RaceDeformer.GamePath);
+        Check("a changed reference or race file needs another outfit", different != worn && different.Rest.Span[2] != worn.Rest.Span[2] &&
+            other.Open(rig) != different && worn.Input.Partials[1].Skeleton.Reference[1].At == Vector3.UnitX);
+    }
+
+    static void Capture(Action<string, bool, string> check, byte[] masked)
+    {
+        void Check(string name, bool ok) => check("capture: " + name, ok, "");
+        static DrawScan Scan(bool copy = false, bool human = true, int character = 1, int drawn = 2,
+            int face = 3, int handle = 4, uint flags = 0, uint shapes = 1)
+        {
+            var scan = new DrawScan(human ? (ushort)801 : (ushort)0, human, copy);
+            if (character != 0) scan.Owner(character, 201, 0xE0000000, drawn, 5);
+            scan.Slot(1, 1, 1, default, 0, 0, 0);
+            scan.Slot(4, 2, handle, "0"u8, 3, 0, 1);
+            scan.Slot(7, 3, handle, "0"u8, 1, shapes, 1);
+            scan.Slot(9, 4, 6, "hidden"u8, 2, 0, flags);
+            scan.Slot(10, 5, handle, "0"u8, 1, 0, 0);
+            scan.Partial(0, new(7, Body.Bones.Length, 8), 9, "body"u8, copy ? Body : null);
+            scan.Partial(1, default, 0, default, null);
+            scan.Partial(2, new(face, Face.Bones.Length, 10), 11, "face"u8, copy ? Face : null);
+            return scan;
+        }
+
+        var empty = new DrawScan(801, true, true);
+        empty.Slot(0, 1, 1, "0"u8, 1, 0, 1);
+        empty.Partial(0, default, 0, default, null);
+        empty.Partial(1, new(1, 2, 1), 1, "face"u8, Face);
+        Check("a face without the body isn't ready", empty.Signature == 0 && empty.Snapshot() == null);
+        var draw = Scan(true).Snapshot()!;
+        Check("a missing partial keeps its place and two slots keep their masks", draw.Signature == Scan().Signature &&
+            draw.Partials is [{ Ordinal: 0 }, { Ordinal: 2 }] && draw.Slots is
+            [{ Slot: 4, File: "0", Attributes: 3 }, { Slot: 7, File: "0", Attributes: 1, Shapes: 1 },
+             { Slot: 9, Hidden: true }, { Slot: 10, Hidden: false }]);
+        Check("only human gear has the hidden bit", Scan(true, false).Snapshot() is { Race: 0 } minion &&
+            minion.Slots.All(s => !s.Hidden) && Scan(flags: 1).Signature != draw.Signature);
+        Check("the editors' signature still goes by files alone", Scan(character: 0).Signature == 0x0841A9DCC979318A &&
+            Scan(character: 0, drawn: 10, face: 20, handle: 30).Signature == 0x0841A9DCC979318A);
+
+        var reader = new BodyReader(key => key == "0" ? masked : throw new Exception("Hidden file opened."));
+        var input = new OutfitInput(draw.Race, draw.Partials, Array.ConvertAll(draw.Slots, s => new ModelSlot(s.Slot,
+            new(s.File, "c0801e0001_top.mdl", s.Attributes, s.Shapes, s.Hidden))));
+        var outfit = reader.Open(input);
+        var pose = new LivePose(outfit, draw);
+        Check("gear another piece hides has no geometry", outfit.Slots.Span[2] is { Model: null, Meshes.IsEmpty: true } &&
+            outfit.Body.Whole && reader.FilesRead == 1);
+        Check("the first anchor wins and the eye uses partial two", pose.Bones.Length == 7 &&
+            pose.Map is [_, _, _, (0, 3), _, _, (2, 1)]);
+        var copy = Scan(true, character: 20).Snapshot()!;
+        var other = new LivePose(outfit, copy);
+        bool Animated(ulong current) => pose.Matches(outfit, current, true, 0);
+        Check("a prepared pose skips the first animated frame and starts over after a gap",
+            !Animated(draw.Signature) && Animated(draw.Signature) && !Animated(0) && !Animated(draw.Signature) && Animated(draw.Signature));
+        Check("each draw waits for its own animation", !other.Matches(outfit, copy.Signature, true, 0));
+        var waiting = new LivePose(outfit, draw);
+        bool WithoutControls(long now) => waiting.Matches(outfit, draw.Signature, false, now);
+        Check("a readable pose without controls is accepted after a second",
+            !WithoutControls(10) && !WithoutControls(1009) && WithoutControls(1010));
+        Check("a missing pose or another draw starts the wait again",
+            !waiting.Ready(0, false, 2010) && !WithoutControls(2011) && !waiting.Ready(copy.Signature, false, 3011) &&
+            !waiting.Ready(copy.Signature, false, 4010) && waiting.Ready(copy.Signature, false, 4011));
+        Check("controls arriving during the wait still skip their first frame",
+            !WithoutControls(4100) && !waiting.Matches(outfit, draw.Signature, true, 4150) &&
+            waiting.Matches(outfit, draw.Signature, true, 4160));
+        Check("group pose copies share an outfit but their poses are separate", Animated(draw.Signature) &&
+            !Animated(copy.Signature) && other.Matches(outfit, copy.Signature, true, 0) && other.Bones != pose.Bones);
+        Check("a redraw, a new handle, a mask or a replaced partial rejects the old pose",
+            !Animated(Scan(drawn: 20).Signature) && !Animated(Scan(handle: 20).Signature) &&
+            !Animated(Scan(shapes: 0).Signature) && !Animated(Scan(face: 20).Signature));
+        bool Refused(DrawSnapshot snapshot)
+        {
+            try { _ = new LivePose(outfit, snapshot); return false; }
+            catch (ArgumentException) { return true; }
+        }
+        var changed = Face with { Reference = [Up(9), Up(.05f) with { Scale = new(1, 2, 1) }] };
+        Check("a different ordinal, reference or slot cannot prepare the same outfit",
+            Refused(draw with { Partials = [new(0, Body), new(1, Face)] }) &&
+            Refused(draw with { Partials = [new(0, Body), new(2, changed)] }) && Refused(Scan(true, flags: 1).Snapshot()!));
+        reader.Invalidate("0");
+        Check("a replacement binding needs its own map", !Animated(draw.Signature) &&
+            Animated(draw.Signature) && !pose.Matches(reader.Open(input), draw.Signature, true, 0));
+        var extra = new SkeletonInput(["耳"], [-1], [Still]);
+        Check("a changed name, parent or local reference fails even with the same bone count",
+            LivePose.SameBone(extra, 0, "耳"u8, -1, Still) && !LivePose.SameBone(extra, 0, "目"u8, -1, Still) &&
+            !LivePose.SameBone(Face, 1, "j_f_eye_l"u8, -1, Up(.05f)) &&
+            !LivePose.SameBone(Face, 1, "j_f_eye_l"u8, 0, changed.Reference[1]));
+        long start = GC.GetAllocatedBytesForCurrentThread();
+        bool good = true;
+        for (int i = 0; i < 1000; i++)
+            good &= Animated(Scan().Signature) && LivePose.SameBone(extra, 0, "耳"u8, -1, Still) &&
+                LivePose.SameBone(Face, 1, "j_f_eye_l"u8, 0, Up(.05f));
+        Check("checking a prepared draw each frame allocates nothing", good && GC.GetAllocatedBytesForCurrentThread() == start);
+    }
+
     public static void Run(Action<string, bool, string> check)
     {
         void Check(string name, bool ok, string detail = "") => check(name, ok, detail);
@@ -180,7 +409,14 @@ static class ReaderTests
         const string top = "c0801e0001_top.mdl";
         ReaderReference.Check(check, "masks and shapes", new(801, [Body, Face],
             [new("0", top, 3), new("0", top, 1, 1), new("0", top, 0), new("1", top, 1, 1)]),
-            file => file == "0" ? masked : damaged, 0xE7ACAF3B46E63569, 0xC951E24266035A47, 0xBD78BF5B4FEAE3B2);
+            file => file == "0" ? masked : damaged, 0xE7ACAF3B46E63569, 0xC951E24266035A47, 0xBD78BF5B4FEAE3B2, 0x78F9374E136C578F);
+
+        var shape = ShapeTests.Bare();
+        ReaderReference.Check(check, "shape", shape.Input, file => shape.Files[file],
+            0x3D57D8F396F0C0B7, 0x5C48DE9EC4C27FC3, 0x7AAB01BAED933EBF, 0x46FD241B57F5F1AC);
+        var details = PartsTests.Everything();
+        ReaderReference.Check(check, "parts", details.Input, file => details.Files[file],
+            0xB1FF913B482B5CF8, 0x0C96975C1986EDB7, 0xE20E7F7FB1C6F9EF, 0x06645D292DFE7F44);
 
         var partial = new BodyReader(_ => damaged).Read(new(801, [Body, Face], [new("0", top, 3)]));
         Check("reader: a broken visible mesh is reported and the other one stands", !partial.Whole &&
@@ -192,6 +428,8 @@ static class ReaderTests
         string[] labels = ["atr_a", "裾"];
         byte[] old = Model(true, labels, rigid, cloth);
         Sharing(check, masked, old);
+        Binding(check, masked, old);
+        Capture(check, masked);
         string refused = "";
         try { DrawnModel.Read(old, 1, 0); } catch (NotSupportedException e) { refused = e.Message; }
         var oldBody = new BodyReader(_ => old).Read(new(801, [Body], [new("0", top)]));
@@ -265,6 +503,17 @@ static class ReaderTests
         var intact = DecodedModel.Read(badLength);
         Check("reader: a broken palette cannot take the next one's bones or shapes", intact.Meshes.Span[0].Palette.IsEmpty &&
             intact.Meshes.Span[1].Palette.Length == 8 && intact.Meshes.Span[1].View(new(3, 3)).Corners.Span[0] == 4);
+
+        var emptyTable = Model(labels, rigid with { Weights = [] }, cloth);
+        emptyTable[meshes + 36 + 14] = 0; // The cloth names the rigid mesh's empty table.
+        var unbound = new BodyReader(_ => emptyTable).Read(new(801, [Body], [new("0", top)]));
+        Check("reader: an empty bone table leaves the body whole but its weighted triangles still drop out",
+            unbound is { Whole: true, Meshes: [{ Material: "metal", CornerCount: 3 }] } &&
+            unbound.Problems is [var lost] && lost.Contains("2 triangles follow no bone"));
+        emptyTable[meshes + 36 + 14] = 2;
+        var missingTable = new BodyReader(_ => emptyTable).Read(new(801, [Body], [new("0", top)]));
+        Check("reader: a bone table past the last one leaves the body incomplete",
+            !missingTable.Whole && missingTable.Problems.Any(p => p.Contains("bone table")));
 
         byte[] odd = [.. current];
         odd[meshes + 12] = 0; // No parts on the first mesh.

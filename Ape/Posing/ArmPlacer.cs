@@ -11,15 +11,30 @@ public readonly record struct ArmAsked(Vector3 Wrist, Quaternion Hand, Vector3 E
 /// <summary>What an arm for a placed hand keeps from one frame to the next. One per arm, used by one thread; a new one, or a reset one, goes straight to what is asked.</summary>
 public sealed class ArmPlaceState
 {
+    internal ArmPlaceHistory History { get; set; }
+
+    public void Reset() => History = default;
+}
+
+/// <summary>Start each trial from the same frame. Keep the history of the arm shown, or use default to start anew.</summary>
+public record struct ArmPlaceHistory
+{
     /// <summary>The way from the shoulder to the wrist and the elbow's way off it before the user's swing, in the chest's frame.</summary>
     internal (Vector3 Way, Vector3 Elbow)? Elbow { get; set; }
     internal float? Swing { get; set; }
+    // The extra turn toward the fitted collar, after any turn the caller gave it.
+    internal Quaternion Fit { get; set; }
+    internal Vector3 FitPivot { get; set; }
+    // Only an automatic repair should stay when the arm is just touching.
+    internal bool Clearing { get; set; }
+    internal int? Blocked { get; set; }
+    // The wrist requested and the joints actually shown, for pacing a repair.
+    internal Vector3 Aim { get; set; }
+    internal (Vector3 Wrist, Vector3 Elbow, Quaternion Hand) Shown { get; set; }
     /// <summary>The upper arm's roll as the shoulder's helper goes by it, radians: on from the last, not starting anew at a half turn.</summary>
     internal float? Roll { get; set; }
     /// <summary>How the hand was asked to be turned on the forearm, and how it was: its roll and its bend, in radians.</summary>
     internal (Quaternion Asked, Vector3 Shown)? Wrist { get; set; }
-
-    public void Reset() => (Elbow, Swing, Roll, Wrist) = (null, null, null, null);
 }
 
 /// <summary>
@@ -38,7 +53,7 @@ public readonly record struct PlacedArm(ArmTurns Arm, Quaternion ShoulderHelper,
 /// its range too if it is turned so; what the user swings the elbow on top stops where the shoulder or the wrist would leave theirs. For a hand on
 /// skin, which may be refused, use <see cref="ArmSolver"/>. Pure.
 /// </summary>
-public static class ArmPlacer
+public static partial class ArmPlacer
 {
     /// <summary>How far the hand rolls about the forearm and how far the forearm then rolls with it, degrees. The game's own never does; a hand asked further round has to.</summary>
     public const float HandRoll = 98, ForeRoll = 70;
@@ -64,8 +79,21 @@ public static class ArmPlacer
     /// <param name="seconds">Since the last frame.</param>
     public static PlacedArm Solve(ArmBones arm, in ArmHang hang, in ArmAsked asked, ArmPlaceState state, float seconds)
     {
+        var placed = Trial(arm, hang, asked, state.History, seconds, out var next);
+        state.History = next;
+        return placed;
+    }
+
+    internal static PlacedArm Trial(ArmBones arm, in ArmHang hang, in ArmAsked asked, in ArmPlaceHistory previous, float seconds, out ArmPlaceHistory state,
+        bool followTurn = true, in PalmGoal palm = default)
+    {
+        state = previous;
         if (!Usable(hang, asked.Wrist, asked.Elbow, asked.Hand))
             return default;
+        state.Fit = default;
+        state.FitPivot = default;
+        state.Clearing = false;
+        state.Blocked = null;
         seconds = seconds > 0 ? MathF.Min(seconds, .1f) : 0;
         var pace = SwingPace * seconds;
         var (way, far) = Line(hang, asked.Wrist);
@@ -91,16 +119,20 @@ public static class ArmPlacer
         var hinged = bent.Fore;
         var turned = Quaternion.Normalize(Quaternion.Inverse(hinged) * bent.Hand);
         var free = ArmPose.Wrist(arm.Zero.HandRest, hinged, bent.Hand);
-        if (state.Wrist is { } before && MathF.Abs(free.X) > MostRoll && MathF.Abs(before.Shown.X) > RoundBack * ArmRig.Degree && free.X * before.Shown.X < 0)
-            free.X += MathF.Tau * MathF.Sign(before.Shown.X);
         var wrist = new Vector3(Math.Clamp(free.X, -MostRoll, MostRoll), free.Y, free.Z);
         var bend = MathF.Sqrt(wrist.Y * wrist.Y + wrist.Z * wrist.Z);
         if (bend > WristBend * ArmRig.Degree)
             wrist = wrist with { Y = wrist.Y * WristBend * ArmRig.Degree / bend, Z = wrist.Z * WristBend * ArmRig.Degree / bend };
+        if (state.Wrist is { } before && MathF.Abs(free.X) > MostRoll && MathF.Abs(before.Shown.X) > RoundBack * ArmRig.Degree &&
+            free.X * before.Shown.X < 0 && (palm.Hand == default || !BetterRoll(arm, bent, wrist, palm)))
+            wrist.X = -wrist.X;
         // Past those ends the nearest turn a wrist has can lie far from the last one: there it goes over at its own pace, not at once.
         if (state.Wrist is { } last)
         {
-            var most = TurnPace * seconds * ArmRig.Degree + 2 * MathF.Acos(Math.Clamp(MathF.Abs(Quaternion.Dot(turned, last.Asked)), 0, 1)) * 1.5f;
+            var most = TurnPace * seconds * ArmRig.Degree;
+            // A paced change of grip already has its share of the frame. Don't add the whole jump again.
+            if (followTurn)
+                most += 2 * MathF.Acos(Math.Clamp(MathF.Abs(Quaternion.Dot(turned, last.Asked)), 0, 1)) * 1.5f;
             var (roll, aside) = (wrist.X - last.Shown.X, (wrist - last.Shown) with { X = 0 });
             if (MathF.Abs(roll) > most)
                 wrist.X = last.Shown.X + most * MathF.Sign(roll);
@@ -127,6 +159,8 @@ public static class ArmPlacer
             upperRoll = rolled + Math.Clamp(to - rolled, -TurnPace * seconds * ArmRig.Degree, TurnPace * seconds * ArmRig.Degree);
         }
         state.Roll = upperRoll;
+        state.Aim = asked.Wrist;
+        state.Shown = (bent.Wrist, bent.Elbow, bent.Hand);
         return Whole(arm, bent, hinged, upperRoll, wrist.X, swing, room);
     }
 
@@ -146,9 +180,9 @@ public static class ArmPlacer
 
     private static bool Usable(in ArmHang hang, Vector3 wrist, Vector3 elbow, Quaternion hand) => hang.Upper > Tiny && hang.Fore > Tiny &&
         float.IsFinite(hang.Upper + hang.Fore + hang.Shoulder.LengthSquared() + wrist.LengthSquared() + elbow.LengthSquared()) &&
-        Turn(hang.Chest) && Turn(hang.Collar) && Turn(hand);
+        ValidTurn(hang.Chest) && ValidTurn(hang.Collar) && ValidTurn(hand);
 
-    private static bool Turn(Quaternion q) => q.LengthSquared() is > 1e-6f and < float.PositiveInfinity;
+    private static bool ValidTurn(Quaternion q) => q.LengthSquared() is > 1e-6f and < float.PositiveInfinity;
 
     /// <summary>The arm with its helper bones as the game's clips have them, for an upper arm and a hand rolled so (radians).</summary>
     private static PlacedArm Whole(ArmBones arm, in ArmTurns bent, Quaternion hinged, float upperRoll, float handRoll, float swing, ElbowRoom room)

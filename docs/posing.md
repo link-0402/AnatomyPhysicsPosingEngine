@@ -356,6 +356,181 @@ var got = ArmPlacer.Solve(arm, hang, new(wrist, hand, elbowWay, swing), state, s
 - `ArmPlacer.Bend` only bends the arm to a spot and leaves the hand on the forearm as it is.
 - For an arm the game's animation has, `ElbowSolver.Follow` keeps a swing on it from frame to frame and `ElbowSolver.Swung` gives the turns, in model space.
 
+### Letting the collarbone follow the hand
+
+Start with the collar and shoulder as drawn in this frame. Keep the last turn per arm, starting at `Quaternion.Identity`.
+
+```csharp
+var rule = new CollarRule(bodyUp, share, DropShare: .2f, TurnMost: 10, RiseFrom: 60, RiseMost: 40);
+var blend = 1 - MathF.Exp(-Math.Clamp(seconds, 0, .1f) * speed);
+var delta = ArmPlacer.Follow(hang, pivot, goal, rule, previous, blend);
+var moved = ArmPlacer.Turn(hang, pivot, delta);
+```
+
+`pivot` is the collarbone's position and `goal` the place the hand is reaching for, both in model space. Here the collar follows a fifth of
+the drop in model Y before taking its share of the turn, up to 10 degrees. From 60 degrees above hanging down it rises another degree for
+every three the arm rises, up to 40 more. This rise follows the body's own up direction. A share of zero leaves the collar alone.
+
+Use `moved.Shoulder` when choosing the elbow's direction and pass `moved` to `Solve`. An animated elbow goes to
+`pivot + Vector3.Transform(elbow - pivot, delta)`. Apply the same turn to the collar before writing the arm. Keep `delta` only for
+the pose shown. For a turn already chosen, use `Turn` alone.
+
+### Placing a palm or knuckle
+
+Measure from the wrist to the point on the hand as drawn, including scale. For a palm centre use a point six tenths of the way
+to the middle knuckle. Express that offset in the hand's axes before turning it toward the goal.
+
+```csharp
+ArmPlaceHistory history = default;   // once per arm
+
+var offset = Vector3.Transform(contact - wrist, Quaternion.Inverse(hand));
+var goal = new PalmGoal(point, wantedHand, offset, elbowWay, swing);
+var got = ArmPlacer.Trial(arm, hang, goal, history, seconds, out var next);
+if (got.Pose.Found)
+    history = next;                  // only for the pose shown
+```
+
+`point` and the unit turn `wantedHand` are in model space. Use `ArmPlacer.Wrist(goal)` if choosing the elbow's way from the
+requested wrist position.
+
+When the hand turns as asked, the first arm stands, even out of reach. Otherwise the solver tries moving the wrist by the
+whole change in the offset, halving a step that made things worse. It chooses the closest of at most four tries
+with `default` history, then paces just that wrist from the last arm shown. This keeps the previous correction out of the next search.
+When both ends of the wrist's roll fall short, a palm keeps its side unless the other stop saves over 1 mm of
+miss or gives over 5 degrees more turn without losing contact. The wrist goes round at its usual pace.
+`Actual` is the point reached, `Miss` its distance from the goal in metres and `TurnMiss` the remaining turn in degrees.
+`AskedDistance` stays the distance from the shoulder to the first wrist request. Use `Take` for starting a reach and
+`Pose.Strain` for keeping it.
+
+For a separate shoulder check, `ArmPlacer.ShoulderOver(rest, local, limit, room)` gives the largest excess in degrees
+across twist and both swings. Pass the upper arm's rest and final turns relative to the collar, the measured `JointLimit`
+and the extra degrees allowed on each side.
+
+### Checking a placed arm against bodies
+
+Prepare each body once from the rig and, if available, its measured `BodyShape`. Keep that thickness through the reach.
+The links are tapered capsules. They estimate overlap with the body even when their thickness comes from measurements.
+
+```csharp
+var self = ObstacleBody.Prepare(rig, shape);
+var other = ObstacleBody.Prepare(otherRig);
+var buffer = new BodyLink[self.Capacity + other.Capacity];
+
+// Each frame, before moving this arm
+var count = self.Pose(1, model, Matrix4x4.Identity, buffer);
+count += other.Pose(2, otherModel, otherToSelf, buffer.AsSpan(count));
+var links = buffer.AsSpan(0, count);
+var depth = ArmPlacer.Penetration(links, 1, BodySide.Left, drawnHand, placed.Arm);
+```
+
+Supply drawn model matrices in each rig's order. Their positions already include the parent's scale on the child's offset.
+Here `otherToSelf` takes the other actor's model space into this arm's, including the two root transforms. Radii grow by
+the largest stretch. Missing bones leave gaps in the estimate. Use only the links written this frame.
+
+`drawnHand` is the hand's model turn before placement. Keep its arm in the list so each moving link has its original
+thickness and depth against each obstacle. The result is the greatest depth in metres beyond both that original depth
+and the allowed press. By default the upper arm gets 10 mm, the forearm 6 mm and the palm 7 mm. Set `allowance` to
+give them all the same room.
+
+Use `otherPending: true` while the opposite arm of the same actor awaits placement. Pose the links again with the first
+arm in place for the second. For intended contact pass `held: (link.Part, point, radius)`. Within that radius the hand
+and forearm may touch any link of `link.Part.Actor`, since several capsules can overlap at the same spot. Outside the
+ball every link still counts. The upper arm and contact with other actors get no exemption.
+For a point kept outside a series of capsules, `ArmPlacer.Outside` pushes it out of each in the order given.
+
+### Taking the elbow round a body
+
+```csharp
+var got = ArmPlacer.Place(arm, hang, goal, history, seconds, out var next,
+    links, actor, drawnHand, collar: (pivot, 10));
+```
+
+Give `Place` the hang after any collar follow, the same links as for `Penetration` and the same optional
+`otherPending`, `held` and `allowance`. A nonzero swing belongs to the user.
+
+Up to 10 mm of extra depth counts as touching. This is measured after the allowed press and the overlap in the
+drawn pose. `Depth` still reports that extra depth. `Place` eases a new correction in from 10 to 13 mm.
+Once the arm is clear it keeps a useful correction through a sway, even if a fresh search would fail. The
+correction must still keep the hand in place, respect the joint limits and leave at most 10 mm of extra depth.
+It unwinds when the ordinary arm would be at most 5 mm in. `Prefer` accepts a way up to 10 mm in and gives
+the current way another 1 mm.
+
+When the ordinary arm crosses a body, `Place` tries to keep the last repair. It then tries both ways from the unswung arm, up to 90 degrees,
+checking every five degrees and narrowing the first clear stretch. The search and the paced step both allow
+up to 1 mm more depth than the ordinary arm on the way out. The price includes both how far the elbow
+goes round and how far it travels from last frame. If neither way pays, the optional `collar` lets the shoulder
+follow the game's fit by up to the given number of extra degrees. If no repair works or can be kept, the arm returns to the
+ordinary pose. Once there, it skips the failed search until the request, hang or capsules change.
+
+Apply `got.CollarDelta` about `pivot` after the original follow and before writing `got.Pose`. Keep `next`
+only for the pose shown. A new arm goes straight to its placement. The extra collar turn then moves at 30 degrees
+a second both ways. Even if the links or collar option go away, apply the remaining turn until it reaches identity.
+With the option omitted the last pivot still applies.
+
+For small movements `Place` paces the automatic swing at 120 degrees a second. It tries slowing the elbow first
+to keep the hand on its spot. Larger moves of the requested wrist give the arm proportionally more room.
+When changing grips it keeps aiming for the requested hand turn and paces the wrist's roll and bend.
+The shortest turn between the two hands can run into the wrist's roll limit.
+`got.Depth` measures the pose returned, so it can still be positive on the way out. `AskedDistance` stays
+that of the first wrist request before repair.
+
+For two ways round, start with the one you'd normally pick and keep its identity as the target moves.
+Judge both from `default` history so the way the hand turned last frame cannot favour one over the other.
+Use `Place` for both trials when checking clearance. Only the winner uses the history of the last arm shown.
+
+```csharp
+var current = ArmPlacer.Trial(arm, hang, kept, default, 0, out _);
+var other = ArmPlacer.Trial(arm, hang, alternative, default, 0, out _);
+if (ArmPlacer.Prefer(current, other))
+    kept = alternative;
+var shown = ArmPlacer.Trial(arm, hang, kept, history, seconds, out var next);
+if (shown.Pose.Found)
+    history = next;
+```
+
+`Prefer` compares the palm miss, turn and strain before pacing. The measures on `shown` describe this frame.
+A clear hold within `Keep` stays while it reaches the point and turn. Otherwise a clear alternative can win on
+palm miss, then hand turn left, then clearance and strain. Changing sides takes a gain of more than 1 mm,
+5 degrees or .05 of a joint's range. A smaller gain needs help from a later measure. Lower strain alone
+can't win at the expense of the turn. Near a half turn a small sway can move the correction from one end
+of the wrist's roll to the other. The margin on palm miss includes the distance between those two spots.
+
+## Showing a grasp
+
+For a hand round a tube or fingers in an opening use [`ArmGrasp`](arm.md#round-a-shaft-into-an-opening) in
+`Ape`. Keep one per hand. Call `Tube`, `TubeToward` or `Finger` once a frame, then `Show` in every state.
+Give it the same animated model matrices and root transform that `rig.Read` used, before writing the arm.
+
+```csharp
+// Once per hand
+var grasp = new ArmGrasp(rig) { Regrip = true };
+
+// Each frame
+var frame = rig.Read(model, modelToWorld);
+var state = grasp.Tube(frame, tube, share, thumbToTip, clearance, own, tubeParts, seconds);
+var shown = grasp.Show(frame, model, modelToWorld, seconds);
+if (shown.Reaches)
+    shown.Write(rig, frame, model, modelToWorld);
+```
+
+| State | What to write |
+| --- | --- |
+| `None` | Leave the animation alone. |
+| `Searching` | Leave the animation alone on a first search. After `Lost`, keep writing the last arm shown. |
+| `Held` | Write the pose from `Show`. The first hold, including the first after `Refused`, starts from the arm in this frame's animation. A hold taken again after `Lost` starts from the last arm shown. |
+| `Lost` | Write the last arm shown, held still in body space. Keep asking each frame. |
+| `Refused` | Leave the animation alone, including during retries. The next hold starts afresh. |
+
+`Show` uses [`ArmFlow`](arm.md#the-last-step) internally. Apply it only once. `Pose` remains the last solved arm,
+available through a loss. Only call `Tell()` while held. It describes the solved grasp so each screen can ease
+the change itself. Call `Release()` when the hold ends.
+
+With `Regrip` enabled, more than 30 mm of arm depth beyond the allowed press starts another search.
+The old grip keeps following the stroke and the state stays `Held`. A replacement must work at the place
+still held and leave at least 3 mm to spare under that limit, so breathing needn't switch the grip back.
+`Show` eases over to it. If none works, the arm keeps its grip and can try again after a second.
+By default a held arm only adjusts its choices locally.
+
 ## Contact with bodies
 
 ```csharp
@@ -545,6 +720,8 @@ For glides in 200 steps the bound is 20 mm above the idle. With a head goal, one
 each test goes from the animation to a standing reach, squat, tiptoe or kneel and back, then reverses
 halfway. The kneels include upright and both extremes of `Sit`. The tests check the foot or toe pins
 until the knees take the weight, then both knees against the floor. They also cover transfers from a squat.
+
+`-- elbowtests` covers the placed arm, palm and collar, capsule clearance, swing repairs and choice of grip.
 
 `-- steadytests` runs what a swing has to be worth and when the one kept is left: a body whose depth is told by how far the knee has swung.
 

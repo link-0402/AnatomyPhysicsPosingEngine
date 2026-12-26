@@ -1,5 +1,4 @@
 using System.Diagnostics;
-using System.Text;
 using Dalamud.Plugin;
 using Dalamud.Plugin.Ipc;
 using Dalamud.Plugin.Services;
@@ -20,7 +19,7 @@ namespace Ape.Game;
 /// </summary>
 public sealed unsafe class CharacterCapture {
     internal const int MaxPartials = 64;
-    const int MaxBones = 4096, MaxModels = 64, GearSlots = 10;
+    const int MaxBones = 4096, MaxModels = 64;
     /// <summary>Render.Model's flags, which ClientStructs doesn't name. Bit 0 is off for gear that another piece hides.</summary>
     const int ModelFlags = 0x28;
     const long AskAgainMs = 10_000;
@@ -58,22 +57,12 @@ public sealed unsafe class CharacterCapture {
         answered = true;
         var human = Drawn(character);
         if (human == null) return null;
-        ushort race = human->RaceSexId;
-        var loaded = new List<ModelInput>();
-        for (int slot = 0; slot < Slots(human); slot++) {
-            var model = human->Models[slot];
-            if (model == null || model->ModelResourceHandle == null) continue;
-            string file = Encoding.UTF8.GetString(FileName(&model->ModelResourceHandle->ResourceHandle));
-            if (file.Length > 0)
-                loaded.Add(new(file, null, model->EnabledAttributeIndexMask, model->EnabledShapeKeyIndexMask, Hidden(model, slot)));
-        }
-        if (loaded.Count == 0) return null;
-
-        var skeletons = Skeletons(human->Skeleton).OfType<SkeletonInput>().ToArray();
+        if (Scan(&human->CharacterBase, 0, true).Snapshot() is not { } draw) return null;
         ushort index = ((GameObject*)character)->ObjectIndex;
-        answered = AskGamePaths(index, (nint)human, race, loaded);
-        var models = loaded.Select(m => m with { GamePath = gamePaths.GetValueOrDefault((index, m.File, race)) }).ToArray();
-        return new(race, skeletons, models, RaceFile(index));
+        answered = AskGamePaths(index, (nint)human, draw.Race, draw.Slots);
+        var models = Array.ConvertAll(draw.Slots, m => new ModelInput(m.File,
+            gamePaths.GetValueOrDefault((index, m.File, draw.Race)), m.Attributes, m.Shapes, m.Hidden));
+        return new(draw.Race, Array.ConvertAll(draw.Partials, p => p.Skeleton), models, RaceFile(index));
     }
 
     /// <summary>Forgets what Penumbra said about files, so the next Copy asks again.</summary>
@@ -97,27 +86,38 @@ public sealed unsafe class CharacterCapture {
     /// </summary>
     public ulong Signature(nint character) {
         var human = Drawn(character);
-        if (human == null) return 0;
-        ulong hash = Mix(14695981039346656037, human->RaceSexId);
-        bool any = false;
-        for (int slot = 0; slot < Slots(human); slot++) {
-            var model = human->Models[slot];
+        return human == null ? 0 : Scan(&human->CharacterBase, 0, false).Signature;
+    }
+
+    /// <summary>For one occupant and draw, including copies in group pose. Zero while Snapshot would give null.</summary>
+    public ulong DrawSignature(nint character) => Scan(DrawnBase(character), character, false).Signature;
+
+    /// <summary>Copies the drawn slots and bones, including on an unanimated character or minion. No IPC.</summary>
+    public DrawSnapshot? Snapshot(nint character) => Scan(DrawnBase(character), character, true).Snapshot();
+
+    static DrawScan Scan(CharacterBase* drawn, nint character, bool copy) {
+        if (drawn == null) return default;
+        bool human = drawn->GetModelType() == CharacterBase.ModelType.Human;
+        var skeleton = drawn->Skeleton;
+        var scan = new DrawScan(human ? ((Human*)drawn)->RaceSexId : (ushort)0, human, copy);
+        if (character != 0)
+            scan.Owner(character, ((GameObject*)character)->ObjectIndex, Person(character), (nint)drawn, (nint)skeleton);
+        int slots = Math.Min(drawn->SlotCount, MaxModels);
+        for (int slot = 0; slot < slots; slot++) {
+            var model = drawn->Models[slot];
             if (model == null || model->ModelResourceHandle == null) continue;
             var file = FileName(&model->ModelResourceHandle->ResourceHandle);
-            if (file.Length == 0) continue;
-            any = true;
-            hash = Mix(Mix(hash, (uint)slot), file);
-            hash = Mix(Mix(Mix(hash, model->EnabledAttributeIndexMask), model->EnabledShapeKeyIndexMask), Hidden(model, slot) ? 1u : 0);
+            scan.Slot(slot, (nint)model, (nint)model->ModelResourceHandle, file, model->EnabledAttributeIndexMask,
+                model->EnabledShapeKeyIndexMask, *(uint*)((byte*)model + ModelFlags));
         }
-        if (!any) return 0;
-        var skeleton = human->Skeleton;
         for (int p = 0; p < Partials(skeleton); p++) {
             var partial = &skeleton->PartialSkeletons[p];
             var havok = Readable(partial->GetHavokPose(0));
-            hash = Mix(Mix(hash, (uint)p), havok != null ? (uint)havok->Bones.Length : 0);
-            if (partial->SkeletonResourceHandle != null) hash = Mix(hash, FileName((ResourceHandle*)partial->SkeletonResourceHandle));
+            var handle = partial->SkeletonResourceHandle;
+            scan.Partial(p, Identity(partial, havok), (nint)handle, handle != null ? FileName((ResourceHandle*)handle) : default,
+                copy && havok != null ? CopySkeleton(havok) : null);
         }
-        return hash == 0 ? 1 : hash;
+        return scan;
     }
 
     /// <summary>
@@ -134,17 +134,42 @@ public sealed unsafe class CharacterCapture {
     /// </summary>
     public bool Pose(nint character, BodyMeasures body, LivePose into, int[]? only = null) => Pose(character, body.Bones, only ?? body.Needed, into);
 
+    /// <summary>
+    /// For a LivePose prepared with this outfit and its snapshot. False leaves the last pose intact, including
+    /// when a redraw has replaced the character or one of its skeletons. Call once a frame, after animation.
+    /// </summary>
+    public bool Pose(nint character, Outfit outfit, LivePose into, int[]? only = null) {
+        var drawn = ReadableDraw(character, out bool controls);
+        if (!into.Matches(outfit, drawn == null ? 0 : Scan(drawn, character, false).Signature, controls, Environment.TickCount64)) return false;
+        return Fits(drawn->Skeleton, outfit.Map!, into) && ReadPose(drawn->Skeleton, Partials(drawn->Skeleton), only, into);
+    }
+
+    internal static bool Pose(nint character, ulong draw, ushort race, OutfitMap map, LivePose into, int[] only, out bool misfit) {
+        misfit = false;
+        var drawn = ReadableDraw(character, out bool controls);
+        if (!into.Ready(drawn == null ? 0 : draw, controls, Environment.TickCount64)) return false;
+        ushort actual = drawn->GetModelType() == CharacterBase.ModelType.Human ? ((Human*)drawn)->RaceSexId : (ushort)0;
+        misfit = race != actual || !Fits(drawn->Skeleton, map, into);
+        return !misfit && ReadPose(drawn->Skeleton, Partials(drawn->Skeleton), only, into);
+    }
+
+    static bool Fits(Skeleton* skeleton, OutfitMap map, LivePose into) {
+        if (map.Indices != into.Map) return false;
+        int count = Partials(skeleton);
+        foreach (var (ordinal, expected) in map.Partials) {
+            if ((uint)ordinal >= count) return false;
+            var havok = Readable(skeleton->PartialSkeletons[ordinal].GetHavokPose(0));
+            if (havok == null || havok->Bones.Length != expected.Bones.Length) return false;
+            for (int b = 0; b < havok->Bones.Length; b++)
+                if (!LivePose.SameBone(expected, b, Name(havok, b), havok->ParentIndices[b], Transform(havok->ReferencePose[b]))) return false;
+        }
+        return true;
+    }
+
     bool Pose(nint character, Bone[] body, int[]? only, LivePose into) {
-        var human = Drawn(character);
-        if (human == null) {
-            into.Drawn = 0;
-            return false;
-        }
-        // The first frame can still be the bind pose.
-        if (into.Drawn != (nint)human) {
-            into.Drawn = (nint)human;
-            return false;
-        }
+        var human = ReadableDraw(character, out bool controls);
+        if (human != null && human->GetModelType() != CharacterBase.ModelType.Human) human = null;
+        if (!into.Ready((ulong)human, controls, Environment.TickCount64)) return false;
         var skeleton = human->Skeleton;
         int count = Partials(skeleton);
         bool same = into.Body == body && into.Partials.Count == count;
@@ -154,6 +179,10 @@ public sealed unsafe class CharacterCapture {
             for (int p = 0; p < count; p++) into.Partials.Add(Identity(&skeleton->PartialSkeletons[p]));
             into.Fit(body, Find(body, skeleton, count));
         }
+        return ReadPose(skeleton, count, only, into);
+    }
+
+    static bool ReadPose(Skeleton* skeleton, int count, int[]? only, LivePose into) {
         // A skeleton that doesn't fit is remembered too.
         if (into.Map is not { } map) return false;
 
@@ -162,10 +191,15 @@ public sealed unsafe class CharacterCapture {
         // First the skeletons they are in, as a pose that isn't whole must change nothing.
         int needed = only?.Length ?? map.Length;
         for (int i = 0; i < needed; i++) {
-            int p = map[only != null ? only[i] : i].Partial;
+            int b = only != null ? only[i] : i;
+            if ((uint)b >= map.Length) return false;
+            int p = map[b].Partial;
             if (poses[p] != null) continue;
-            var pose = skeleton->PartialSkeletons[p].GetHavokPose(0)->GetSyncedPoseModelSpace();
-            if (pose == null || pose->Data == null || pose->Length != into.Partials[p].Bones) return false;
+            var current = skeleton->PartialSkeletons[p].GetHavokPose(0);
+            var havok = Readable(current);
+            if (havok == null) return false;
+            var pose = current->GetSyncedPoseModelSpace();
+            if (pose == null || pose->Data == null || pose->Length != havok->Bones.Length) return false;
             poses[p] = pose->Data;
         }
         for (int i = 0; i < needed; i++) {
@@ -177,39 +211,40 @@ public sealed unsafe class CharacterCapture {
         return true;
     }
 
-    // The character's draw object when it is a person's and stands there, all of it: the game makes the object first,
-    // then loads into it, and gives the body its first animation in the frame it shows it or the next.
-    static Human* Drawn(nint character) {
+    static CharacterBase* DrawnBase(nint character) {
         if (character == 0) return null;
         var drawn = ((GameObject*)character)->DrawObject;
         if (drawn == null || drawn->Object.GetObjectType() != ObjectType.CharacterBase) return null;
-        var human = (Human*)drawn;
-        if (human->CharacterBase.GetModelType() != CharacterBase.ModelType.Human || human->Models == null) return null;
-        if (Partials(human->Skeleton) == 0) return null;
-        var body = &human->Skeleton->PartialSkeletons[0];
-        var animated = body->GetHavokAnimatedSkeleton(0);
-        return animated != null && animated->AnimationControls.Length > 0 && Readable(body->GetHavokPose(0)) != null ? human : null;
+        var body = (CharacterBase*)drawn;
+        return body->Models != null && Partials(body->Skeleton) > 0 ? body : null;
     }
 
-    static int Slots(Human* human) => Math.Min(human->SlotCount, MaxModels);
+    // The game makes the object first, then loads into it, and gives the body its first animation
+    // in the frame it shows it or the next.
+    static Human* Drawn(nint character) {
+        var drawn = ReadableDraw(character, out bool controls);
+        return controls && drawn->GetModelType() == CharacterBase.ModelType.Human ? (Human*)drawn : null;
+    }
+
+    static CharacterBase* ReadableDraw(nint character, out bool controls) {
+        controls = false;
+        var drawn = DrawnBase(character);
+        if (drawn == null) return null;
+        var body = &drawn->Skeleton->PartialSkeletons[0];
+        if (Readable(body->GetHavokPose(0)) == null) return null;
+        var animated = body->GetHavokAnimatedSkeleton(0);
+        controls = animated != null && animated->AnimationControls.Length > 0;
+        return drawn;
+    }
 
     static int Partials(Skeleton* skeleton) =>
         skeleton == null || skeleton->PartialSkeletons == null ? 0 : Math.Min((int)skeleton->PartialSkeletonCount, MaxPartials);
-
-    static bool Hidden(Model* model, int slot) => slot < GearSlots && (*(uint*)((byte*)model + ModelFlags) & 1) == 0;
 
     // UTF-8, as mod folders have names in any language. Penumbra can put "|collection|" in front.
     static ReadOnlySpan<byte> FileName(ResourceHandle* handle) {
         ReadOnlySpan<byte> name = handle->FileName.AsSpan();
         if (name.Length > 0 && name[0] == '|' && name[1..].IndexOf((byte)'|') is var end and >= 0) name = name[(end + 2)..];
         return name;
-    }
-
-    static ulong Mix(ulong hash, uint value) => (hash ^ value) * 1099511628211;
-
-    static ulong Mix(ulong hash, ReadOnlySpan<byte> text) {
-        foreach (byte b in text) hash = Mix(hash, b);
-        return Mix(hash, (uint)text.Length);
     }
 
     // The pose's skeleton when its arrays can be read.
@@ -220,11 +255,16 @@ public sealed unsafe class CharacterCapture {
         return count is > 0 and <= MaxBones && havok->ParentIndices.Length >= count && havok->ReferencePose.Length == count ? havok : null;
     }
 
-    static PartialIdentity Identity(PartialSkeleton* partial) {
-        var havok = Readable(partial->GetHavokPose(0));
+    static PartialIdentity Identity(PartialSkeleton* partial) => Identity(partial, Readable(partial->GetHavokPose(0)));
+
+    static PartialIdentity Identity(PartialSkeleton* partial, hkaSkeleton* havok) {
         var handle = partial->SkeletonResourceHandle;
         return new((nint)havok, havok != null ? havok->Bones.Length : 0, handle != null ? handle->Id : 0);
     }
+
+    // The lowest bit is a flag.
+    static ReadOnlySpan<byte> Name(hkaSkeleton* havok, int bone) =>
+        System.Runtime.InteropServices.MemoryMarshal.CreateReadOnlySpanFromNullTerminated((byte*)((nint)havok->Bones[bone].Name.StringAndFlag & ~1));
 
     // Where the body's bones are in these skeletons, null when they aren't its own.
     (int Partial, int Bone)[]? Find(Bone[] body, Skeleton* skeleton, int count) {
@@ -232,31 +272,21 @@ public sealed unsafe class CharacterCapture {
         for (int p = 0; p < count; p++) {
             var havok = Readable(skeleton->PartialSkeletons[p].GetHavokPose(0));
             if (havok == null) continue;
-            for (int b = 0; b < havok->Bones.Length; b++) {
-                // The lowest bit is a flag.
-                var name = System.Runtime.InteropServices.MemoryMarshal.CreateReadOnlySpanFromNullTerminated((byte*)((nint)havok->Bones[b].Name.StringAndFlag & ~1));
-                if (!finder.Add(p, b, name, havok->ParentIndices[b], Transform(havok->ReferencePose[b]))) return null;
-            }
+            for (int b = 0; b < havok->Bones.Length; b++)
+                if (!finder.Add(p, b, Name(havok, b), havok->ParentIndices[b], Transform(havok->ReferencePose[b]))) return null;
         }
         return finder.Finish();
     }
 
-    // The partial skeletons at rest, the body's first, null for one that isn't loaded.
-    static SkeletonInput?[] Skeletons(Skeleton* skeleton) {
-        var skeletons = new SkeletonInput?[Partials(skeleton)];
-        for (int p = 0; p < skeletons.Length; p++) {
-            var havok = Readable(skeleton->PartialSkeletons[p].GetHavokPose(0));
-            if (havok == null) continue;
-            int count = havok->Bones.Length;
-            var input = new SkeletonInput(new string[count], new int[count], new BoneTransform[count]);
-            for (int b = 0; b < count; b++) {
-                input.Bones[b] = havok->Bones[b].Name.String ?? "";
-                input.Parents[b] = havok->ParentIndices[b];
-                input.Reference[b] = Transform(havok->ReferencePose[b]);
-            }
-            skeletons[p] = input;
+    static SkeletonInput CopySkeleton(hkaSkeleton* havok) {
+        int count = havok->Bones.Length;
+        var input = new SkeletonInput(new string[count], new int[count], new BoneTransform[count]);
+        for (int b = 0; b < count; b++) {
+            input.Bones[b] = havok->Bones[b].Name.String ?? "";
+            input.Parents[b] = havok->ParentIndices[b];
+            input.Reference[b] = Transform(havok->ReferencePose[b]);
         }
-        return skeletons;
+        return input;
     }
 
     static BoneTransform Transform(in hkQsTransformf t) => new(new(t.Translation.X, t.Translation.Y, t.Translation.Z),
@@ -265,7 +295,7 @@ public sealed unsafe class CharacterCapture {
     // What each file was asked for as says the race it is made for. A mod's file can have any name, and a file of the
     // game's own can stand in for another race's, so only Penumbra knows. Without its answer the reader goes by the file.
     // False: it is there and gave none.
-    bool AskGamePaths(ushort index, nint drawn, ushort race, List<ModelInput> models) {
+    bool AskGamePaths(ushort index, nint drawn, ushort race, CapturedSlot[] models) {
         if (models.All(m => gamePaths.ContainsKey((index, m.File, race)))) return true;
         if (!resourcePaths.HasFunction) return true;
         long now = Environment.TickCount64;

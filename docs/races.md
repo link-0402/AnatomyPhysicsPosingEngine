@@ -1,8 +1,8 @@
 # Bones missing from the race file
 
-The base skeletons don't settle how the game draws a model when the wearer's step in `human.pbd` skips a bone.
-Only five tail bones let us try an earlier step's matrix. Which rule comes closest changes with the race.
-The reader still leaves these bones and bones missing from every step where they are.
+When the wearer's step in `human.pbd` skips a bone, the game leaves what is weighted to it where it is, even
+if an earlier step lists the bone. That was seen in the game on 2026-12-26 (last section), and the reader
+does the same. The base skeletons alone didn't settle it: which rule comes closest changes with the race.
 
 Run `dotnet run --project Ape.Tests -c Debug -- races <folder>` with the same folder as `reader`.
 It needs the 18 `vanilla_cXXXX.json` cases and `files/chara/xls/boneDeformer/human.pbd` outside the repository.
@@ -86,9 +86,11 @@ Both Viera entries list `j_kosi`, `j_mune_l` and `j_mune_r`. From c0101 the hip 
 below 0.001 mm on c1801. The five keys c0201 has that c1801 lacks are tail bones absent from the Viera
 base skeleton. Vanilla Viera can't show what happens when an earlier step alone lists a chest or hip bone.
 
-To settle it, draw a test model with a marker weighted entirely to `n_sippo_e` on c0801. Confirm which model
-the game loaded. Compare the drawn vertex at rest in model space with the three predictions for a c0101 model,
-then repeat with c0201 to compare just still and parent. At the source joint the first three predictions are
-at least 159 mm apart and the second two are 35 mm apart. A marker on a listed bone checks the pose and scale.
-For a Viera chest or hip, repeat with the affected collection's model, skeleton and race file after checking
-which steps actually list the bone.
+Settled with a test model on c0801: one ring weighted entirely to `n_sippo_e`, another to `j_kosi` as a
+control, loaded once as a c0101 and once as a c0201 model. The tail ring was drawn at the same pixel both
+times, 2 px (about 3 mm) from where leaving it still puts it. The parent rule would have moved it by 67 px
+between the two, and the earlier step's matrix by about 100 px. The control moved by 17 px as
+predicted, so the c0101 model did go through both steps.
+
+One bone of one race was looked at. A Viera chest or hip that only an earlier step lists, which takes a
+modded race file, wasn't.

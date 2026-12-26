@@ -92,10 +92,17 @@ static partial class ArmTests
         foreach (bool left in new[] { false, true })
         {
             var b = Bare.Of("a Miqo'te's", body, [.. idle.Pose.Select(Placed)], left);
+            var hands = new List<object>();
+            void Keep(ArmGrasp grasp, GraspTube tube)
+            {
+                var told = grasp.Tell();
+                hands.Add(GraspFrame(grasp, told, ArmGrasp.Build(b.Rig, b.Frame, tube, grasp.Along, told)));
+            }
             foreach (float radius in new[] { .02f, .027f, .034f })
             {
                 var tube = b.Tube(radius, radius);
                 var state = Take(b, tube, true, out var grasp);
+                if (state == ArmState.Held) Keep(grasp, tube);
                 var (wrong, said, second) = state == ArmState.Held ? Thumb(b, tube, grasp) : ("not held", $"{state}", 0);
                 check($"{b.Name} hand round {radius * 1000:F0} mm: the thumb against the fingers, its end bent on", wrong == "" && second > 10, $"{wrong} {said}");
             }
@@ -103,6 +110,9 @@ static partial class ArmTests
             var thin = b.Tube(.014f, .009f);
             var held = Take(b, thin, true, out var going);
             var (step, closes, deep) = held == ArmState.Held ? Fingertips(b, thin, true, going) : default;
+            if (held == ArmState.Held) Keep(going, thin);
+            var bits = CrowdBench.Digest(hands.ToArray());
+            check($"{b.Name} grasps unchanged on the recorded rig", bits == (left ? 0x9051219679F31F65UL : 0x0CD61D3B48A7931AUL), $"{bits:X16}");
             check($"{b.Name} hand round a thin shaft: no finger jumps along strokes", held == ArmState.Held && step < 5 && closes <= 4.01f && deep < 1.6f, $"{held}, an end {step:F1} mm a frame at most, a joint closes {closes:F1} degrees, {deep:F1} mm in the tube");
         }
     }

@@ -91,7 +91,7 @@ public readonly partial struct ArmPose {
         }
 
         // The elbow's natural side, likewise.
-        var pole = Sided(rig, NaturalElbow(Sided(rig, line) / length));
+        var pole = Sided(rig.Out, NaturalElbow(Sided(rig.Out, line) / length));
         pole -= way * Vector3.Dot(pole, way);
         if (pole.LengthSquared() < 1e-6f) return default;
         pole = Vector3.Transform(Vector3.Normalize(pole), Quaternion.CreateFromAxisAngle(way, s.Swing * rig.Out * ArmRig.Degree));
@@ -111,17 +111,20 @@ public readonly partial struct ArmPose {
         -.284f - .109f * v.X - .269f * v.Y - .665f * v.Z, .117f - .934f * v.X + .848f * v.Y - .126f * v.Z);
 
     // The collarbone follows the wrist, as in the game's clips.
-    static Quaternion Collared(ArmRig rig, in ArmFrame frame, Vector3 wrist, in ArmSetting s) {
-        var v = Sided(rig, wrist) / (frame.Upper + frame.Fore);
+    static Quaternion Collared(ArmRig rig, in ArmFrame frame, Vector3 wrist, in ArmSetting s) =>
+        Collared(rig.Out, rig.CollarWay, rig.CollarBody, wrist, frame.Upper + frame.Fore, s);
+
+    internal static Quaternion Collared(float side, Vector3 way, Quaternion rest, Vector3 wrist, float length, in ArmSetting s) {
+        var v = Sided(side, wrist) / length;
         float raise = 14.16f + 1.3f * v.X + 15.28f * v.Y - 5.47f * v.Z + s.Raise;
         float forward = 1.7f - 4.84f * v.X - .69f * v.Y + 12.9f * v.Z + s.Forward;
         var (sinR, cosR) = MathF.SinCos(raise * ArmRig.Degree);
         var (sinF, cosF) = MathF.SinCos(forward * ArmRig.Degree);
-        return Shortest(rig.CollarWay, Sided(rig, new(cosR * cosF, sinR, cosR * sinF))) * rig.CollarBody;
+        return Shortest(way, Sided(side, new(cosR * cosF, sinR, cosR * sinF))) * rest;
     }
 
     /// <summary>Body axes to (out, up, front), and back: the same mirror.</summary>
-    static Vector3 Sided(ArmRig rig, Vector3 v) => new(v.X * rig.Out, v.Y, v.Z);
+    static Vector3 Sided(float side, Vector3 v) => new(v.X * side, v.Y, v.Z);
 
     internal static Quaternion Shortest(Vector3 from, Vector3 to) {
         var q = new Quaternion(Vector3.Cross(from, to), 1 + Vector3.Dot(from, to));

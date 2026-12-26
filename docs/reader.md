@@ -22,6 +22,39 @@ one file. A reader keeps up to 32 MiB of decoded files, including up to 2 MiB of
 first. A file still held by a caller can be reused even then. `Measure` keeps only race files. It reuses buffers for disk
 reads, the drawn triangles, mapping bones and measuring. Decoded models have their own arrays so other callers can use them.
 
+## One outfit for several uses
+
+On a worker, give `reader.Open` an `OutfitInput` with the race, the partial skeletons and the slots in order,
+and optionally the race file. Each `CapturedPartial` carries the partial's number in the draw object. Start with
+the body at 0 and keep gaps. A `ModelSlot` holds the slot number and the usual `ModelInput`. Give it `MadeFor`
+when the path doesn't say which race the model was made for.
+
+```csharp
+var outfit = reader.Open(new(801, partials, slots, raceFile));
+foreach (var slot in outfit.Slots.Span)
+    foreach (var mesh in slot.Meshes.Span) {
+        if (mesh.Drawn.Hidden) continue;
+        var vertices = mesh.Vertices.Span;
+        // For vertex v, mesh.Drawn.OriginalVertices.Span[v] indexes mesh.Source.Positions.
+    }
+var measures = outfit.Measures;
+var body = outfit.Body;
+```
+
+A hidden slot keeps its number and has no meshes. Two slots can use the same file with different masks.
+The low-poly body `b0003` has bound meshes for point readers. The visible body, measures and hits leave it out.
+Each bound vertex has a rest position and normal in the wearer's race. Take `Count` entries of `mesh.Influences`
+from `FirstInfluence`. Bones the skeleton lacks leave their weight to the others, in file order. Each influence's
+`Slot` still indexes the original vertex's weights. A rigid mesh has no influences here and follows the root in
+the body. `outfit.Rest` gives the skin transforms in `outfit.Bones` order, with extra chains attached to the nearest
+body bone. For measuring and posing, `Bone.Reference` keeps each partial's own reference matrix.
+
+Keep the outfit while using its skin. Equal requests on the same reader share the binding and its revision as
+long as it is alive and its files haven't changed. Missing files are tried again on the next request.
+Keep `outfit.Body` while inspecting it. The outfit shares a live body and keeps the measures after the
+body goes. Another inspection projects the same bound meshes again and reuses the shape and parts.
+Keeping just the measures lets the binding go. For measures alone, `reader.Measure` uses temporary buffers throughout.
+
 ## In the game
 
 `Ape.Game` fills these records from a drawn character and gives its live pose. It is the only project here that
@@ -53,14 +86,42 @@ it. In a hook on the bone update Customize+ hasn't run yet: put its change on yo
 what is drawn over it from the UI draw needs the bones of the UI draw before, with the camera of now.
 
 A `LiveBody` keeps 1 to 14 MB. For more than a few people there is `LiveCrowd`, below.
+Changing draws or calling `ReadAgain` while a read is running discards that worker's answer, even for the same file names.
 
 `CharacterCapture` has the parts for doing it otherwise: `Copy`, `Signature` and `Pose`. A copy takes a third of a
 millisecond, and a few when there are files Penumbra has to be asked about.
 
+### Following an outfit
+
+On the frame thread, `capture.Snapshot(address)` copies a draw without asking Penumbra. It also works in group
+pose and on minions, with no animation required. A missing body skeleton or no loaded files gives null. Keep
+each slot in order, even a hidden slot or a file used twice. Add game paths and the race file when known.
+
+```csharp
+// On a worker, with the snapshot and any path answers for that draw
+var slots = Array.ConvertAll(draw.Slots, s => new ModelSlot(s.Slot,
+    new(s.File, GamePathFor(s), s.Attributes, s.Shapes, s.Hidden)));
+var outfit = capture.Reader.Open(new(draw.Race, draw.Partials, slots, raceFile));
+var pose = new LivePose(outfit, draw);
+
+// Each frame, on the frame thread
+if (capture.Pose(address, outfit, pose))
+    Use(pose.Bones, pose.World);
+```
+
+`DrawSignature(address)` gives the snapshot's signature without making a copy, or zero while unavailable.
+It distinguishes occupants, draw objects, model handles and partial skeletons. A file overwritten in place
+still needs explicit invalidation. Two copies of a character can share an outfit. Give each its own pose.
+Preparing it checks the slots, partial numbers and local references against the binding. Each update checks
+the draw and the live skeleton before writing. Call once a frame. Pose skips the first frame with animation
+controls, which can still show the bind pose. If the same draw has a readable pose for a second without
+controls, Pose accepts it. A redraw or an unreadable pose resets the wait. A failed update leaves the last
+matrices intact.
+
 ## Many people
 
 `LiveCrowd` keeps the measures of everybody around (`Shape` and `Parts`, below) without their bodies. It is made for 48
-people, all dressed differently and all in use.
+people, all dressed differently and all in use. By itself it takes its own copies from the game.
 
 ```csharp
 var crowd = new LiveCrowd(capture);                           // one per plugin, Dispose it with the plugin
@@ -113,6 +174,37 @@ After releasing the buffers, all the measures and poses together with the reader
 race files. Reading the bones needed and 827 spots took 0.12 ms a frame at the median, with no allocations in 2,000
 frames. A copy from the game and Penumbra's answers come on top.
 
+### Sharing a plugin's outfits
+
+Use `new LiveCrowd(capture, source)` when the plugin already follows outfits. Implement `IOutfitSource` with
+two immediate calls on the frame thread. The crowd uses the same worker, priority and expiry as above.
+It never copies models or asks for paths in this mode.
+
+- `Current(address)` returns `default` while undrawn. Start with `new OutfitVersion(draw, files)`.
+  Give each occupant and draw its own nonzero `Draw`, changing it even on a redraw at the same address.
+  Use the same `Files` for the same file versions across draws. Change it when a file is replaced under
+  the same path, including the race file. Pending requests have zero `Content` and stay separate by draw.
+- `Acquire(address, hits)` requests a measurement, with a surface if `hits` is true. Return
+  `OutfitAnswer.Pending` while preparing. The next person can go first and this one can be asked again
+  next frame. `OutfitAnswer.Failed(version, reason)` uses the ordinary retry delay.
+- For a skin in use, return `OutfitAnswer.Ready(version, outfit)`. The job keeps its own reference.
+  Measures, late hits and an inspector using `outfit.Body` share that binding. Without a live inspector
+  body the worker projects into its reusable buffers for the duration of the request.
+- For measures alone, make the answer once on a worker with `capture.Reader.PrepareMeasures(version, input)`.
+  This copies the resolved slots and skeletons. Keep that answer for a later request. The reading thread uses
+  an existing binding if one is alive, otherwise it binds in temporary buffers. After measuring, only the
+  measures and pose map stay in the crowd. Later hits can bind again from the same copy.
+
+Once ready, return the answer's `Version` from `Current`, even after letting the skin go. APE computes
+`Content` from the race, partial skeletons and their reference transforms, ordered slots, masks, hidden
+gear, resolved paths and `Files`. Actor scale comes from the live pose. Draws with the same content get
+known measures immediately. The crowd checks the version on acquisition and again before publication.
+A mismatch shows in `Failure` until the next pending or matching answer. If the live race or skeleton
+doesn't fit the prepared map, `Pose` returns null and sets `Failure` on that draw alone.
+On the same draw the old measures, pose map and requested surface stay until replaced, including during
+`ReadAgain`. The source owns file invalidation. Disposing the crowd drops queued and completed jobs.
+A running job finishes unseen and lets go of its buffers.
+
 ## A model before it is worn
 
 `reader.OpenModel(file)` opens the highest detail of a V5 or V6 file. `Read`, `Measure` and `OpenModel` share one
@@ -130,6 +222,7 @@ For bytes already in hand use `DecodedModel.Read(bytes)` directly. `Meshes` incl
 meshes and spare vertices. For vertex `v`, read `Slots` bytes of `Weights` and `Indices` starting at `v * Slots`.
 Weights are out of 255. Indices go through the mesh's `Palette` into the model's `AllBones`. A rigid mesh has
 zero slots and may still have a palette. Allow for missing bones and short palettes on damaged files.
+An empty bone table leaves the body whole. Weighted triangles that follow no bone still drop out.
 
 ```csharp
 var model = reader.OpenModel(file);
@@ -147,8 +240,8 @@ view's vertices in file order. `FirstPart` gives the first shown part using each
 Read its mask from `mesh.Parts.Span[part].Attributes`. A short file can leave vertices without triangles, an
 incomplete triangle or a corner of -1 for a missing vertex.
 
-The body reader still takes V6 only. It keeps whole triangles, puts rigid meshes on the root and reports a
-damaged visible mesh in `Problems` while keeping the other meshes.
+`Open` accepts V5 and V6. `Read` and `Measure` on `CharacterInput` still take V6 only. The body keeps whole
+triangles, puts rigid meshes on the root and reports a damaged visible mesh in `Problems` while keeping the others.
 
 ## What the caller gives
 
@@ -235,8 +328,9 @@ var (side, facing) = shape.Waist!.Left.At(model);
   with `Rebind`: measure that one. Its size grows with the bones that carry it. A body without butt bones, as all vanilla
   ones, has its cheeks found by their place: the back of the hips and the top of the thighs, each side.
 - **Nipple**: where bare skin stands out the most over the ring of skin 8 to 14 mm round it. It has to be 3 mm at least and 1.3
-  times the next best place's; real ones are 3.5 to 6.7 mm. It is looked for within 35 mm of the breast's front, and without a breast on that side of
-  the chest. Null on most of the game's own chests, which are smooth, where the skin ends beside it, and under cloth, even if the
+  times the next best place's; real ones are 3.5 to 6.7 mm. It is looked for within 35 mm of the breast's front. Without a breast
+  the search on that side of the chest starts at the ribs. If the search would end below them, it returns null.
+  Null on most of the game's own chests, which are smooth, where the skin ends beside it, and under cloth, even if the
   whole skin is there below it. A piercing doesn't count as cloth over it. `Breast.Front` stays what it was, up to 11 mm away.
 
 `On` says what a measure rests on. Skin counts where it goes all the way round, whatever is worn over it. Where it doesn't,
@@ -309,10 +403,15 @@ float half = parts.Front!.HalfWidth(model, at, way);          // how far its sid
 
 `readertests` runs on made-up files, damaged ones included. It checks the exact output for a model worn with
 different masks and shapes, including a broken mesh hidden by its attribute. It also checks concurrent reads, retries
-and replacing a file while it is being read. `crowdtests` covers eviction and which files stay alive.
-`readertests <root>` also checks the
-54 outfits in `reader`, `reader-builds` and `reader-tops` under that folder. It compares the drawn meshes, the
-body and both ways of measuring it to the bit against the results from before the reader was split.
+and replacing a file while it is being read. Made-up draws check slot visibility, gaps in the partials, group
+pose copies, replacement and the allocations of the frame checks. `crowdtests` covers eviction and which files stay alive.
+
+`readertests <root>` adds the 54 outfits in `reader`, `reader-builds` and `reader-tops` under that folder. The drawn
+meshes, body and both ways of measuring it must match the results from before the reader was split to the bit.
+For these outfits and three made-up cases it also checks the exact hit surface and the first touch on 120 paths
+from the front. It makes the surface from the body, together with the measures and on its own after measuring.
+It asks a shared outfit for hits first, then checks the measures and body against the same references.
+The copied input for a measurement alone must give those same measures and hits too.
 
 `reader <folder>` reads real characters kept outside the
 repository, as they hold game meshes: all 18 races in smallclothes, in men's gloves
@@ -326,7 +425,9 @@ aside), a cheek's front lies near the body's middle, left and right differ by ov
 off the mesh or faces in. A grown body needs a neck, and nipples have to be there on the bare chests and nowhere else. A second folder has 11 more: body mods of other sizes, men, a coat, a skirt.
 A third has one body in six of the game's tops.
 
-`crowdtests` measures made-up bodies the light way and runs `LiveCrowd`'s rules on a made-up game, those for surfaces included. `crowd <folder>...` compares both
+`crowdtests` measures made-up bodies the light way and runs `LiveCrowd`'s rules on a made-up game. It checks
+pending requests, failure and retry, late surfaces, shared clothes, redraw during a job, file changes and disposal.
+`crowd <folder>...` compares both
 ways on the real ones to the bit and measures a crowd. `crowddigest <folder>...` prints a number for everything read, to compare
 two versions of the library.
 

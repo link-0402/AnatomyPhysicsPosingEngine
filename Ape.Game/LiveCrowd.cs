@@ -11,6 +11,8 @@ public readonly record struct CrowdTimes(double Update, double Penumbra, double 
 /// <summary>Somebody of a LiveCrowd. Measures can be handed to any thread, Pose is the frame thread's.</summary>
 public sealed class LivePerson : CrowdPerson {
     public LivePose Pose { get; } = new();
+
+    internal override void PreparePose(BodyMeasures measures, OutfitMap map) => Pose.Fit(measures.Bones, map.Indices);
 }
 
 /// <summary>
@@ -24,18 +26,23 @@ public sealed class LiveCrowd : IDisposable {
 
     readonly CharacterCapture capture;
     readonly Crowd<LivePerson> crowd;
+    readonly IOutfitSource? source;
 
-    public LiveCrowd(CharacterCapture capture) {
+    public LiveCrowd(CharacterCapture capture) : this(capture, null) { }
+
+    /// <summary>With a source, use its resolved outfits for both measures and late hits. The source owns redraw and file revisions.</summary>
+    public LiveCrowd(CharacterCapture capture, IOutfitSource? source) {
         this.capture = capture;
-        crowd = new(new Seen(capture), capture.Reader.Measure, capture.Reader.Release, Most, capture.Reader.MeasureHits);
+        this.source = source;
+        crowd = new(new Seen(capture), capture.Reader.Measure, capture.Reader.Release, Most, capture.Reader.MeasureHits, source);
     }
 
     public CrowdTimes Times { get; private set; }
 
     /// <summary>
     /// Call once a frame with the addresses of everybody of interest that exist this frame, the most important first: the order
-    /// they are read in. It copies or looks at one of them a call, so a crowd is looked through in about a second. Somebody who
-    /// isn't named for two seconds is forgotten, but not what they wore.
+    /// they are read in. With a source it checks the published versions. Otherwise it copies or looks at one person a call.
+    /// Somebody who isn't named for two seconds is forgotten, but not what they wore.
     /// </summary>
     public void Update(ReadOnlySpan<nint> characters) {
         double asked = capture.Asking;
@@ -56,9 +63,13 @@ public sealed class LiveCrowd : IDisposable {
     public LivePerson? Pose(nint character, int[]? only = null) {
         if (crowd.Find(character) is not { Measures: { } measures } person) return null;
         long start = Stopwatch.GetTimestamp();
-        bool good = capture.Pose(character, measures, person.Pose, only);
+        bool misfit = false;
+        bool good = source == null ? capture.Pose(character, measures, person.Pose, only) :
+            person.Map is { } map && person.Version.Draw == source.Current(character).Draw &&
+            CharacterCapture.Pose(character, person.Version.Draw, measures.Race, map, person.Pose, only ?? measures.Needed, out misfit);
         Times = Times with { Pose = Times.Pose + Stopwatch.GetElapsedTime(start).TotalMilliseconds };
-        if (!good && person.Pose.Misfit(measures.Bones)) crowd.Misfit(person);
+        if (good) person.WrongMap = false;
+        else if (misfit || person.Pose.Misfit(measures.Bones)) crowd.Misfit(person);
         return good ? person : null;
     }
 
@@ -75,7 +86,7 @@ public sealed class LiveCrowd : IDisposable {
     /// is noticed. The old measures stay until then.
     /// </summary>
     public void ReadAgain(nint character) {
-        capture.Forget();
+        if (source == null) capture.Forget();
         crowd.ReadAgain(character);
     }
 

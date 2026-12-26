@@ -16,6 +16,9 @@
 
   <ItemGroup>
     <ProjectReference Include="..\Ape\Ape.csproj" />
+    <!-- Exercise the frame checks without loading Dalamud. -->
+    <Compile Include="..\Ape.Game\DrawSnapshot.cs" Link="Game\DrawSnapshot.cs" />
+    <Compile Include="..\Ape.Game\LivePose.cs" Link="Game\LivePose.cs" />
   </ItemGroup>
 
   <ItemGroup>
