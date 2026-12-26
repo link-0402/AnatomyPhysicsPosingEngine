@@ -144,6 +144,8 @@ or too little space. Both buffers then stay untouched.
 - By default each back joint has 32° for a head goal, the neck 40° and the head 36°. Facing allows 35° more
   at the head and 10° more at each joint below. For hands alone the three back joints have 30° each.
   If the head is present it turns three quarters of the way back up, up to 55°.
+  For one hand the back pitches first. If the hand still falls short, the shoulder can dip sideways
+  within the remaining bend at each joint.
   With two hands the solver damps opposing corrections and gradually uses less of a joint near its limit.
 - To prescribe the shape and room to bend, supply five `BackJoint` values from `j_sebo_a` through `j_kao`.
   For hands alone you can give just the three back joints to leave the neck and head to the caller.
@@ -181,6 +183,12 @@ the first goal. Failure leaves both output spans alone.
   an explicit stop. `PreferredSit` centres the sitting cost around an angle and `FromBelow` penalizes reaching
   down from above a head target. `SitForHeight` converts a hip joint height to an angle for a given spread.
 - The cost includes the bend needed from the hips, the amount of leg movement and the predicted shortfall.
+  For one hand or a head point with the usual back and no knee spread, compare stances in side view
+  on the resting skeleton. This keeps the idle's sway and a shoulder's sideways reach out of the price.
+  The estimate for a heel rise brings the hips forward by 30% of the rise and measures the knee from the
+  standing ankle. The live pose still pivots about the ball of the foot.
+  On a new search, check contact in the live pose. If the cheapest stance misses and another reaches,
+  take the cheapest one that reaches. Allow 0.002 beyond a hand's radius and 0.03 for a head point at size one.
   For two hands it charges the shared bend once and both shortfalls separately. The live back reaches from
   the first back joint. On the knees, `Hinge` reports the forward turn already applied at `n_hara`. It carries
   the pelvis and back together. The legs reach their supports from the tipped hips. Supplying `BackJoint`
@@ -512,6 +520,8 @@ the hips and knees against 24 side views.
 It checks three recorded head reaches, turns about a prescribed pose, separate arm lengths and bounded pitch.
 It also replays 75 stance choices on three body shapes, compares each with the same prescribed stance,
 and checks the pelvis turn, knee stop, a blocking plane and retention.
+On the recorded skeleton, 110 targets for each hand and for a head point with and without a facing
+are checked at rest and in the idle. A different stance must recover a miss in the original one.
 
 `-- bodytests <reader folder> <idle recording> [more idle recordings]` runs each idle's local turns and body
 shift on all 18 vanilla skeletons. For each joint from the hips down to the toes and up to the shoulders and

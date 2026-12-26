@@ -115,6 +115,7 @@ static class BodyReachTests
         HandSteps(Check, idle, rig);
         Pitch(Check);
         Choices(Check);
+        Grid(Check, idle, rig);
     }
 
     static bool Near(Vector3 a, Vector3 b) => Vector3.Distance(a, b) < 1e-5f;
@@ -612,6 +613,17 @@ static class BodyReachTests
         check("one shoulder takes only the bend it needs and the head comes partway back up",
             used == 5 && misses[0].Remaining.Length() < .002f && bent[rig.LeftShoulder].Position.Z > l.Z + .08f &&
             MathF.Abs(bent[head].Rotation.W) > MathF.Abs(bent[rig.Back[2]].Rotation.W), $"{misses[0]}");
+        var ahead = left with { Target = left.Target - Vector3.UnitX * l.X };
+        used = BodyReach.BendBack(frame, [ahead], moves, misses);
+        bent = Apply(skeleton, rig.Rest, moves[..used]);
+        var shoulder = bent[rig.LeftShoulder].Position;
+        check("one hand needs no sideways dip when pitch reaches", used == 5 &&
+            MathF.Abs(shoulder.X - l.X) < 1e-5f && misses[0].Remaining.Length() < .002f, $"{shoulder}, {misses[0]}");
+        var aside = left with { Target = l + .2f * Vector3.UnitX, Radius = .15f };
+        used = BodyReach.BendBack(frame, [aside], moves, misses);
+        bent = Apply(skeleton, rig.Rest, moves[..used]);
+        check("one hand can still dip sideways for the rest", used == 5 && bent[rig.LeftShoulder].Position.X > l.X + .045f &&
+            misses[0].Remaining.Length() < .002f, $"{misses[0]}");
 
         used = BodyReach.BendBack(frame, [right, headGoal, left], moves, misses);
         check("a head goal reserves the back and both hands still report their own shortfall", used == 5 &&
@@ -759,6 +771,101 @@ static class BodyReachTests
             BodyReach.PitchForReach(pivots, shares, Vector3.UnitX, shoulder, target, .1f, maximum) == maximum, "");
     }
 
+    // Side-view choices on the recorded skeleton. Rows run from high to low, columns from near to far.
+    static void Grid(Action<string, bool, string> check, PosingTests.Figure idle, ReachRig rig)
+    {
+        var still = new ReachPosture();
+        var up = new ReachPosture(Rise: .055f);
+        var half = new ReachPosture(Rise: .0275f);
+        var low = new ReachPosture(Drop: .06f);
+        var lower = new ReachPosture(Drop: .12f);
+        var deep = new ReachPosture(Drop: .28f);
+        static ReachPosture K(int milliradians) => new(Sit: MathF.Min(milliradians * .001f, 68 * MathF.PI / 180));
+        ReachPosture[] hand = [
+            still, still, still, still, still, still, still, still, still, still,
+            still, still, still, still, still, still, still, still, still, still,
+            still, still, still, still, still, still, still, still, still, still,
+            K(0), still, still, still, still, still, still, still, still, still,
+            K(0), still, still, still, still, still, still, still, still, still,
+            K(0), still, still, still, still, still, still, still, still, K(-209),
+            K(0), still, still, still, still, still, low, lower, K(0), K(-209),
+            K(0), K(0), K(0), K(0), low, lower, deep, K(0), K(0), K(-209),
+            K(0), K(0), K(0), K(0), K(0), K(0), K(0), K(0), K(-209), K(-209),
+            K(0), K(0), K(0), K(0), K(0), K(0), K(0), K(-209), K(-209), K(-209),
+            K(838), K(838), K(838), K(1187), K(1187), K(1187), K(-209), K(-209), K(-209), K(-209),
+        ];
+        Compare(ReachPoint.LeftHand, default, hand);
+        Compare(ReachPoint.RightHand, default, hand);
+        Compare(ReachPoint.HeadPoint, default, [
+            up, up, up, up, up, up, up, up, up, up,
+            half, up, up, up, up, up, up, up, up, up,
+            half, half, half, up, up, up, up, up, up, up,
+            still, still, still, still, still, half, up, up, up, up,
+            still, still, still, still, low, still, up, up, up, up,
+            K(73), K(73), K(34), still, low, low, still, still, K(-209), K(-209),
+            K(304), K(304), K(264), K(174), K(49), K(-100), K(-209), K(-209), K(-209), K(-209),
+            K(668), K(668), K(621), K(525), K(398), K(266), K(-21), K(-209), K(-209), K(-209),
+            K(912), K(913), K(851), K(724), K(565), K(406), K(95), K(-209), K(-209), K(-209),
+            K(1110), K(1110), K(1012), K(818), K(575), K(365), K(12), K(-209), K(-209), K(-209),
+            K(1187), K(1187), K(1187), K(924), K(542), K(-93), K(-209), K(-209), K(-209), K(-209),
+        ]);
+        Compare(ReachPoint.HeadPoint, Vector3.UnitZ, [
+            up, up, up, up, up, up, up, up, up, up,
+            up, up, up, up, up, up, up, up, up, up,
+            half, half, half, half, up, up, up, up, up, up,
+            still, still, still, still, still, still, up, up, up, up,
+            still, still, still, still, low, low, half, up, up, up,
+            K(18), K(18), still, still, low, lower, still, still, still, K(-209),
+            K(348), K(348), K(327), K(270), K(15), K(-197), K(-209), K(-209), K(-209), K(-209),
+            K(865), K(865), K(808), K(718), K(599), K(475), K(205), K(-85), K(-209), K(-209),
+            K(1140), K(1140), K(1081), K(947), K(777), K(610), K(291), K(-10), K(-209), K(-209),
+            K(1187), K(1187), K(1187), K(1069), K(815), K(606), K(226), K(-82), K(-209), K(-209),
+            K(1187), K(1187), K(1187), K(971), K(591), K(323), K(-42), K(-209), K(-209), K(-209),
+        ]);
+
+        void Compare(ReachPoint point, Vector3 facing, ReachPosture[] expected)
+        {
+            float unit = rig.Rest[rig.Body].Position.Y / .95f;
+            bool head = point == ReachPoint.HeadPoint;
+            var offset = head ? Vector3.Transform(new Vector3(0, -.034f, .09f) * unit,
+                Quaternion.Conjugate(rig.Rest[rig.Back[4]].Rotation)) : default;
+            var bounds = new ReachBounds(0, Rise: .055f);
+            Span<ReachMove> moves = stackalloc ReachMove[BodyReach.MaxMoves];
+            Span<ReachMiss> misses = stackalloc ReachMiss[1];
+            ReadOnlySpan<float> heights = [1.55f, 1.4f, 1.35f, 1.25f, 1.15f, 1, .85f, .7f, .55f, .4f, .25f];
+            ReadOnlySpan<float> depths = [.08f, .12f, .16f, .2f, .25f, .3f, .4f, .5f, .6f, .7f];
+            foreach (bool live in new[] { false, true })
+            {
+                var frame = new ReachFrame(rig, live ? idle.Pose : rig.Rest, MotionTransform.Identity, unit);
+                int i = 0, wrong = 0, recovered = 0;
+                string first = "";
+                foreach (float y in heights)
+                    foreach (float z in depths)
+                    {
+                        var goal = new ReachGoal(point, new Vector3(0, y, z) * unit, offset, facing, Radius: head ? 0 : .5f * unit);
+                        var want = expected[i++];
+                        if (want.Sit != null)
+                            want = want with { KneeAhead = MathF.Min(.12f, z - .02f) };
+                        var result = BodyReach.Solve(frame, [goal], bounds, moves, misses);
+                        if (result.Next.Posture is { } got && got.Drop == want.Drop && got.Rise == want.Rise &&
+                            got.Sit.HasValue == want.Sit.HasValue && MathF.Abs((got.Sit ?? 0) - (want.Sit ?? 0)) < .002f &&
+                            MathF.Abs(got.KneeAhead - want.KneeAhead) < .0001f)
+                            continue;
+
+                        var same = BodyReach.SolvePosture(frame, [goal], bounds, want, moves, misses);
+                        float reach = (head ? .03f : .002f) * unit;
+                        if (result.Found && same.Found && same.Remaining.Length() > reach && result.Remaining.Length() <= reach)
+                            recovered++;
+                        else if (++wrong == 1)
+                            first = $"at {y} by {z} expected {want}, got {result.Next.Posture}";
+                    }
+                // Each head grid includes close targets the side view alone leaves out of reach.
+                check($"stance grid for {point}, facing {facing.Z}, idle {live}", i == expected.Length && wrong == 0 && (!head || recovered > 0),
+                    $"{wrong} of {i} wrong, {recovered} misses recovered. {first}");
+            }
+        }
+    }
+
     static void Choices(Action<string, bool, string> check)
     {
         // Recorded side views, in order of decreasing target height. Negative drop means tiptoe.
@@ -828,6 +935,11 @@ static class BodyReachTests
         Vector3 offset = new(0, -.034f, .09f);
         Put(15, p + offset);
         Put(16, p + offset);
+        // These are also the lengths and offsets the chooser sees at rest.
+        skeleton = new(skeleton.Name, [.. skeleton.Bones.Select((b, n) => b with {
+            Reference = b.Parent < 0 ? model[n] : ReachMath.Relative(model[b.Parent], model[n]),
+        })]);
+        rig = ReachRig.Prepare(skeleton);
         var bias = new BackJoint[5];
         int j = 0;
         foreach (var (turn, room) in new[] { (14, 25), (-16, 5), (19, 5), (-16, 0), (-46, 0) })
@@ -891,7 +1003,7 @@ static class BodyReachTests
                 Near(result.Hips, pose[rig.Body].Position) && Near(goal.Target - misses[0].At, result.Remaining) &&
                 MathF.Abs(chosen.Drop - chosen.Rise - was.Drop) < .001f && chosen.Sit.HasValue == was.Sit.HasValue &&
                 MathF.Abs((chosen.Sit ?? 0) - (was.Sit ?? 0)) < .002f && MathF.Abs(chosen.KneeAhead - was.Knees) < .001f &&
-                (rise != 0 || MathF.Abs(result.Cost - was.Cost) < .003f),
+                MathF.Abs(result.Cost - was.Cost) < .003f,
                 $"was {was}, now {chosen}, cost {result.Cost:F4}, replay {matches}");
         }
     }
@@ -995,6 +1107,12 @@ static class BodyReachTests
             MathF.Abs(deep.Cost - (.7f + 30 * (knee - .01f))) < 1e-4f, $"{deep.Cost}, knee {knee}");
 
         var low = new ReachGoal(ReachPoint.HeadPoint, new(0, .52f, .1f), new(0, -.034f, .09f));
+        var fixedLegs = new ReachBounds(0, Drop: 0, Sit: null);
+        var free = BodyReach.Solve(frame, [low], fixedLegs, moves, misses);
+        var across = BodyReach.Solve(frame, [low with { Facing = new(1, .01f, 0) }], fixedLegs, moves, misses);
+        check("a sideways look turns the head without pricing a vertical bend",
+            free.Found && across.Found && free.Cost == across.Cost && misses[0].FacingError > 0 &&
+            !Near(across.Remaining, free.Remaining), $"{free.Cost}, {across.Cost}");
         var kneel = BodyReach.Solve(frame, [low], new(0), moves, misses);
         var nearer = low with { Target = low.Target - .002f * Vector3.UnitZ };
         var held = BodyReach.Solve(frame, [nearer], new(0), moves, misses, kneel.Next);
@@ -1022,7 +1140,9 @@ static class BodyReachTests
         long before = GC.GetAllocatedBytesForCurrentThread();
         bool ok = true;
         for (int i = 0; i < 50; i++)
-            ok &= BodyReach.Solve(frame, [a, b], new(0), moves, misses).Found &&
+            ok &= BodyReach.Solve(frame, [a], new(0), moves, misses).Found &&
+                BodyReach.Solve(frame, [low], new(0), moves, misses).Found &&
+                BodyReach.Solve(frame, [a, b], new(0), moves, misses).Found &&
                 BodyReach.Solve(frame, [a, b], new(0), moves, misses, pair.Next).Found;
         long bytes = GC.GetAllocatedBytesForCurrentThread() - before;
         check("searching and retaining allocate nothing", ok && bytes == 0, $"{bytes} B");

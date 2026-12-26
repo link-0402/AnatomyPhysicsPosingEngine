@@ -109,7 +109,12 @@ public static partial class BodyReach
                 if (left >= 0 && right >= 0)
                     BothShoulders(chain, l, r);
                 else
-                    ReachPasses(chain, 2, left >= 0 ? l : r, count: 3, passes: 4, share: .4f);
+                {
+                    // Bow first. Spend what's left of each joint's room on a sideways reach only if needed.
+                    var hand = left >= 0 ? l : r;
+                    ReachPasses(chain, 2, hand, count: 3, passes: 8, share: .4f, pitch: true);
+                    ReachPasses(chain, 2, hand, count: 3, passes: 4, share: .4f);
+                }
 
                 // Keep the head most of the way up as the shoulders go forward.
                 if (chain.Length == BackMoves)
@@ -215,7 +220,7 @@ public static partial class BodyReach
     private static float Angle(Vector3 a, Vector3 b) =>
         MathF.Acos(Math.Clamp(Vector3.Dot(Vector3.Normalize(a), Vector3.Normalize(b)), -1, 1));
 
-    private static void ReachPasses(Span<Pivot> chain, int end, in BackTarget point, int count, int passes, float share)
+    private static void ReachPasses(Span<Pivot> chain, int end, in BackTarget point, int count, int passes, float share, bool pitch = false)
     {
         for (int pass = 0; pass < passes; pass++)
             for (int i = 0; i < count; i++)
@@ -234,16 +239,20 @@ public static partial class BodyReach
                 }
                 var from = at - joint.At;
                 var to = want - joint.At;
+                if (pitch)
+                    from.X = to.X = 0;
                 if (from.LengthSquared() < 1e-8f || to.LengthSquared() < 1e-8f)
                     continue;
+                // A tiny pitch can be all that keeps the second pass from swinging a shoulder sideways.
+                bool hand = end == 2;
                 float dot = Vector3.Dot(Vector3.Normalize(from), Vector3.Normalize(to));
-                float angle = MathF.Acos(Math.Clamp(dot, -1, 1));
+                float angle = hand ? MathF.Atan2(Vector3.Cross(from, to).Length(), Vector3.Dot(from, to)) :
+                    MathF.Acos(Math.Clamp(dot, -1, 1));
                 float step = MathF.Min(angle * (pass == passes - 1 ? 1 : share), joint.Room);
-                if (!(step > .0005f))
+                if (!(step > (hand ? .00001f : .0005f)))
                     continue;
                 joint.Room -= step;
-                // Leave very small changes alone, as in the live reach.
-                if (dot <= .99999f)
+                if (hand || dot <= .99999f)
                     Rotate(chain, i, Quaternion.Slerp(Quaternion.Identity, Aim(from, to, Vector3.UnitZ), step / angle));
             }
     }

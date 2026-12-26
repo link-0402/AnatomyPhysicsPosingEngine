@@ -120,7 +120,10 @@ public static partial class BodyReach
         private readonly Span<ReachMove> best;
         private readonly Span<ReachMiss> ends;
         private ReachResult winner;
+        private ReachPosture? contact;
+        private float contactCost;
         private bool Hands => head < 0 && spots.Hips == null;
+        private bool SideView => goals.Length == 1 && spots.Hips == null && joints.IsEmpty && bounds.Spread == 0;
 
         public Search(ReachFrame frame, ReadOnlySpan<ReachGoal> goals, ReachBounds bounds, ReachState previous,
             ReadOnlySpan<BackJoint> joints, ReachSpots spots, int head, Span<ReachMove> best, Span<ReachMiss> ends)
@@ -179,7 +182,7 @@ public static partial class BodyReach
                 Try(new(Drop: bounds.Drop), margin);
             }
             if (bounds.Sit is not { } maximum)
-                return winner;
+                return Finish();
 
             if (head >= 0 && bounds.Spread > 0)
             {
@@ -211,7 +214,24 @@ public static partial class BodyReach
             }
             if (winner.Next.Posture is { Sit: { } angle } kneel && !Hands && bounds.PreferredSit == null)
                 Refine(kneel, MathF.Max(-12 * Degree, angle - 12 * Degree), MathF.Min(maximum, angle + 12 * Degree), margin);
+            return Finish();
+        }
+
+        // Keep the side view's choice wherever it reaches. Only the live pose can tell us that.
+        private ReachResult Finish()
+        {
+            if (contact is { } pose && !Reached(ends[0]))
+            {
+                winner = default;
+                Try(pose);
+            }
             return winner;
+        }
+
+        private bool Reached(ReachMiss miss)
+        {
+            float room = (Hands ? .002f : .03f) * frame.Unit;
+            return Vector3.DistanceSquared(frame.ToModel(miss.At), frame.ToModel(goals[0].Target)) <= room * room;
         }
 
         // A stop inferred from a moving goal may sway a little. The caller's limits still hold through ahead.
@@ -265,12 +285,19 @@ public static partial class BodyReach
             Span<ReachMiss> misses = stackalloc ReachMiss[3];
             bool pair = Hands && goals.Length == 2;
             float cost = 0, hinge = shownHinge ?? 0;
+            float depth = 0;
+            if (SideView && shownHinge == null)
+            {
+                var forecast = SideShift(pose, out depth);
+                cost = Effort(pose, forecast, out hinge);
+                hinge *= transfer;
+            }
             ReachResult legs = default;
             if (pose.Sit is { } angle)
             {
                 var target = new KneelTarget(bounds.GroundY, angle, pose.KneeAhead, pose.Spread, bounds.KneeHeight,
                     bounds.AnkleHeight, pose.Drop);
-                if (shownHinge == null && spots.Hips == null && !pair)
+                if (!SideView && shownHinge == null && spots.Hips == null && !pair)
                 {
                     // Price the full sit before tipping the pelvis, then place the supports under the tipped hips.
                     legs = Kneel(frame, target, trial, previous);
@@ -295,7 +322,8 @@ public static partial class BodyReach
                 Plane.DotCoordinate(plane, frame.ToWorld(right)) < 0))
                 return float.PositiveInfinity;
 
-            float depth = MathF.Max(floor.Depth(left), floor.Depth(right)) / frame.Unit;
+            if (!SideView)
+                depth = MathF.Max(floor.Depth(left), floor.Depth(right)) / frame.Unit;
             cost += pose.Sit is { } sit ? KneelCost(sit, pose.KneeAhead) :
                 3.5f * pose.Drop + 6 * pose.Rise + 30 * MathF.Max(0, depth - (stop - .10f));
             int count = legs.MoveCount;
@@ -306,7 +334,7 @@ public static partial class BodyReach
             }
             else
             {
-                if (!pair && pose.Sit == null)
+                if (!SideView && !pair && pose.Sit == null)
                     cost += Effort(pose, shift, out hinge);
 
                 var root = frame.Root with { Position = frame.ToWorld(shift) };
@@ -324,6 +352,12 @@ public static partial class BodyReach
             }
             if (!float.IsFinite(cost))
                 return float.PositiveInfinity;
+            if (SideView && Reached(misses[0]) &&
+                (contact == null || cost + (contact == previous.Posture ? margin : 0) < contactCost))
+            {
+                contact = pose;
+                contactCost = cost;
+            }
             if (!winner.Found || cost + (winner.Next.Posture == previous.Posture ? margin : 0) < winner.Cost)
             {
                 trial[..count].CopyTo(best);
@@ -347,6 +381,35 @@ public static partial class BodyReach
         {
             float part = bounds.PreferredSit is { } preferred ? (sit - preferred) / (30 * Degree) : sit / (68 * Degree);
             return (Hands ? 1.6f : .8f) + .5f * part * part + (bounds.PreferredSit == null ? .6f : .1f) * MathF.Max(0, z - .15f);
+        }
+
+        // Compare stances in the forward plane of the resting body. A heel rise counts as a negative
+        // drop here, including its forward travel. The actual feet still roll about their toes.
+        private Vector3 SideShift(ReachPosture pose, out float depth)
+        {
+            var leg = frame.Rig.Left;
+            var rest = frame.Rig.Rest;
+            var hip = rest[leg.Thigh].Position with { X = 0 };
+            var knee = rest[leg.Knee].Position with { X = 0 };
+            float thigh = Vector3.Distance(hip, knee);
+            if (pose.Sit is { } sit)
+            {
+                depth = pose.KneeAhead;
+                float low = floor.Knee - hip.Y;
+                float height = low + thigh * MathF.Cos(sit);
+                float back = MathF.CopySign(Flat(thigh, height - low), sit);
+                return new(0, height, depth * frame.Unit - back - hip.Z);
+            }
+
+            var ankle = rest[leg.Ankle].Position with { X = 0 };
+            float shin = Vector3.Distance(knee, ankle);
+            float down = (pose.Drop - pose.Rise) * frame.Unit;
+            var shift = new Vector3(0, -down, -.3f * down);
+            var line = ankle - (hip + shift);
+            float far = MathF.Max(.0001f * frame.Unit, MathF.Min(line.Length(), thigh + shin - .0001f * frame.Unit));
+            float along = Math.Clamp((thigh * thigh + far * far - shin * shin) / (2 * far), -thigh, thigh);
+            depth = (hip.Z + shift.Z + (line.Z * along - line.Y * Flat(thigh, along)) / far) / frame.Unit;
+            return shift;
         }
 
         // Price the bend from the hips, where a kneeling body can hinge. The live reach starts higher up
@@ -374,6 +437,8 @@ public static partial class BodyReach
             for (int i = 0; i < count; i++)
                 chain[i].At += shift;
             var target = frame.ToModel(goal.Target);
+            if (SideView)
+                target.X = 0;
             bool held = !Hands && positive[3] == 0 && positive[4] == 0;
             if (held)
             {
@@ -384,12 +449,23 @@ public static partial class BodyReach
                 PricePasses(chain, point, target, Hands ? goal.Radius : 0, positive, negative, angles,
                     count, Hands ? 10 : 8, .4f);
 
-            if (!Hands && goal.Facing != default && (joints.IsEmpty || joints[4].Extra > 0))
+            var onto = goal.Facing;
+            if (!Hands && onto != default)
+            {
+                onto = Vector3.Transform(onto, Quaternion.Conjugate(Quaternion.Normalize(frame.Root.Rotation))) / frame.Root.Scale;
+                if (SideView)
+                {
+                    // A nearly sideways look has no reliable pitch.
+                    var flat = onto with { X = 0 };
+                    onto = flat.LengthSquared() > .04f * onto.LengthSquared() ? flat : default;
+                }
+            }
+            if (!Hands && onto != default && (joints.IsEmpty || joints[4].Extra > 0))
             {
                 var bone = frame.Rig.Back[4];
-                var face = Quaternion.Normalize(frame.Model[bone].Rotation * Quaternion.Conjugate(frame.Rig.Rest[bone].Rotation));
+                var face = SideView ? Quaternion.Identity :
+                    Quaternion.Normalize(frame.Model[bone].Rotation * Quaternion.Conjugate(frame.Rig.Rest[bone].Rotation));
                 var looks = Vector3.Transform(Vector3.UnitZ, chain[4].Turn * bias * face);
-                var onto = Vector3.Transform(goal.Facing, Quaternion.Conjugate(Quaternion.Normalize(frame.Root.Rotation))) / frame.Root.Scale;
                 var turn = Aim(looks, onto, Vector3.UnitY);
                 float limit = joints.IsEmpty ? 40 * Degree : joints[4].Extra;
                 float by = MathF.Abs(TurnAngle(turn));
@@ -454,11 +530,18 @@ public static partial class BodyReach
         {
             bias = Quaternion.Identity;
             var bones = frame.Rig.Back;
-            chain[0] = new(frame.Model[frame.Rig.Body].Position, 0);
+            var model = SideView ? frame.Rig.Rest : frame.Model;
+            chain[0] = new(model[frame.Rig.Body].Position, 0);
             for (int i = 1; i < chain.Length; i++)
-                chain[i] = new(frame.Model[bones[i]].Position, 0);
-            var point = Hands ? frame.Model[goal.Point == ReachPoint.LeftHand ? frame.Rig.LeftShoulder : frame.Rig.RightShoulder].Position -
-                chain[2].At : Vector3.Transform(goal.Offset, Quaternion.Normalize(frame.Model[bones[4]].Rotation));
+                chain[i] = new(model[bones[i]].Position, 0);
+            var point = Hands ? model[goal.Point == ReachPoint.LeftHand ? frame.Rig.LeftShoulder : frame.Rig.RightShoulder].Position -
+                chain[2].At : Vector3.Transform(goal.Offset, Quaternion.Normalize(model[bones[4]].Rotation));
+            if (SideView)
+            {
+                for (int i = 0; i < chain.Length; i++)
+                    chain[i].At.X = 0;
+                point.X = 0;
+            }
             if (!joints.IsEmpty)
             {
                 for (int i = 0; i < chain.Length; i++)
