@@ -17,6 +17,7 @@ static partial class ArmTests
     {
         NeutralGrasps(check, s);
         DirectedGrasps(check, s);
+        RefusedGrasps(check, s);
         // Your own, out of the front of the hips; somebody's, pointing back at you from 40 cm ahead.
         GraspOn(check, s, "own shaft", new(0, .86f, .1f), new(0, .9f, .28f));
         GraspOn(check, s, "a shaft ahead", new(0, .95f, .36f), new(0, .95f, .16f));
@@ -154,6 +155,53 @@ static partial class ArmTests
             Vector3 Root(int f) => ArmPose.FingerSweep(s.Rig, s.Frame, f, 0, p.Grip[f], p.WristAt, p.Hand, p.Opposed).A;
             return Vector3.Dot(Root(ArmRig.Fingers - 1) - Root(ArmRig.Fingers - 2), axis) > 0;
         }
+    }
+
+    static void RefusedGrasps(Action<string, bool, string> check, Scene s)
+    {
+        const float at = .45f, dt = 1 / 16f;
+        var hand = new ArmGrasp(s.Rig);
+        var tube = TubeOf(s, new(0, .86f, .1f), new(0, .9f, .28f), 0);
+        var up = Vector3.UnitY;
+        var axis = tube.At(at).Way;
+        var blocked = new Says(s.Points, (_, _) => new(-.1f, 0, default, Quality.ProvenInside));
+        ArmState Take(IBodyClearance body, Vector3 side, float seconds, float share = at) =>
+            hand.TubeToward(s.Frame, tube, share, true, side, body, s.Own, default, seconds, int.MaxValue);
+        bool Refuse()
+        {
+            hand.Release();
+            return Take(blocked, up, 0) == ArmState.Searching && Take(blocked, up, 0) == ArmState.Refused && hand.Queries > 0;
+        }
+
+        // The obstruction is gone. Turn the ask half round, then leave time for an early retry to take hold.
+        bool refused = Refuse();
+        int waited = 0;
+        long before = GC.GetAllocatedBytesForCurrentThread();
+        for (int i = 1; i < 16; i++)
+        {
+            var side = i < 8 ? Vector3.Transform(up, Quaternion.CreateFromAxisAngle(axis, i * MathF.PI / 8)) : -up;
+            if (Take(s.Points, side, dt) == ArmState.Refused && hand.Queries == 0) waited++;
+        }
+        long bytes = GC.GetAllocatedBytesForCurrentThread() - before;
+        var retry = Take(s.Points, -up, dt);
+        var held = Take(s.Points, -up, 0);
+        var choice = hand.Setting;
+        hand.Release();
+        bool same = Take(s.Points, -up, 0) == ArmState.Searching && Take(s.Points, -up, 0) == ArmState.Held && choice == hand.Setting;
+        check($"{s} a turning side waits one second and retries with the latest side",
+            refused && waited == 15 && bytes == 0 && retry == ArmState.Refused && held == ArmState.Held && same,
+            $"{waited} quiet frames, {bytes} B, {retry} then {held}, same choice {same}");
+
+        // Moving along the tube starts a retry. Turning during that search invalidates only its list.
+        refused = Refuse();
+        float moved = at + .021f / tube.Length;
+        var near = Take(s.Points, up, dt, at + .019f / tube.Length);
+        retry = Take(s.Points, up, dt, moved);
+        var turned = Take(s.Points, -up, dt, moved);
+        held = Take(s.Points, -up, dt, moved);
+        check($"{s} a retry after moving 2 cm stays refused when the side changes",
+            refused && near == ArmState.Refused && retry == ArmState.Refused && turned == ArmState.Refused && held == ArmState.Held,
+            $"{near}, {retry}, {turned}, {held}");
     }
 
     // The shaft is a region of its own only when asked for, with every bone below its first.

@@ -437,8 +437,9 @@ On the made-up body, strokes of 11 cm twice a second, once in 6 seconds, on a tu
 and going out again, and with all of it at once: held every frame and at the ask wherever the joints allow it. By its own choices the wrist
 moves 1 mm a frame at most at 60 frames a second, 1.6 at 24. With the body still, an arm that can be clear is clear a second or two after the
 strokes begin. With it moving the arm is 4 to 18 mm in it at the lowest, and at a twentieth of your own shaft, with the hand itself in the
-belly, up to 48. A frame costs 0.17 to 0.35 ms with other programs busy, and allocates nothing. A search takes 1 to 6 calls, up to 40 where no arm is clear. A refused grasp is looked for again after a
-second, or at once when the ask moves 2 cm; meanwhile it says Refused, not Searching. On a shaft pointing at you the thumb
+belly, up to 48. A frame costs 0.17 to 0.35 ms with other programs busy, and allocates nothing. A search takes 1 to 6 calls, up to 40 where no arm is clear.
+A refused grasp tries again after a second, or at once when the ask moves 2 cm. Turning the preferred side leaves the wait
+alone. The retry uses the latest side and keeps reporting `Refused` until the hand takes hold. On a shaft pointing at you the thumb
 toward its root needs the palm up, past that body's joints. Low on the front of the hips that body reaches no opening without leaning: the arm would lie in it.
 
 ## Tests

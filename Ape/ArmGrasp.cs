@@ -272,12 +272,12 @@ public sealed class ArmGrasp {
         (kind, this.tube, asked, toTip) = (Kind.Tube, tube, Math.Clamp(share, 0, 1), thumbToTip);
         if (!frame.IsValid || tube.Count < 2 || !float.IsFinite(share)) return State = ArmState.None;
         radial = preferredRadial;
-        if (searching || refused || held && half) {
+        if (searching || held && half) {
             // Compare at the same place, even on a bend. Allow half a search step so a moving tube can still be taken.
             var now = Preferred(frame, weighed.At);
             if (now.HasValue != weighed.Around.HasValue || MathF.Abs(MathF.IEEERemainder((now - weighed.Around) ?? 0, 360)) > 180f / Arounds) {
                 if (held) half = false;
-                else Release();
+                else built = false; // Only the list is stale. A retry still counts as refused.
             }
         }
         Leave(own, tubeParts);
