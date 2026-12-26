@@ -35,7 +35,8 @@ public static partial class ArmPlacer
     /// <summary>
     /// The greatest extra depth in metres of a placed arm, beyond both the allowed press and the depth already
     /// in the drawn pose. Supply all links in the arm's model space, including the original arm, and its drawn hand turn.
-    /// Leave out the other arm of this actor only while it awaits placement. The held part is allowed near the contact point.
+    /// Leave out the other arm of this actor only while it awaits placement. Inside the held ball the hand and forearm
+    /// may touch any link of the held actor.
     /// A null allowance uses the usual press for each part of the arm.
     /// </summary>
     public static float Penetration(ReadOnlySpan<BodyLink> links, int actor, BodySide side, Quaternion drawnHand, in ArmTurns placed,
@@ -61,7 +62,8 @@ public static partial class ArmPlacer
             {
                 if (other.Part.Actor == actor && Arm(other.Area) && (other.Side == side || otherPending))
                     continue;
-                var local = held is { } spot && spot.Part == other.Part && own.Area != BodyArea.UpperArm ? held : null;
+                // Neighbouring capsules overlap at the same spot, as at the hip and thigh.
+                var local = held is { } spot && spot.Part.Actor == other.Part.Actor && own.Area != BodyArea.UpperArm ? held : null;
                 float depth = Depth(now, other.Shape, allow + worst, local);
                 if (depth > allow + worst)
                 {

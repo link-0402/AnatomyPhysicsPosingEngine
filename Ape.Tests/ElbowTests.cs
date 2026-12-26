@@ -43,6 +43,7 @@ static class ElbowTests
         ArmDepth();
         OutsideInOrder();
         ClearAsPlaced();
+        CloseHolds();
         ElbowAround();
         CollarAround();
         KeptWay();
@@ -997,6 +998,15 @@ static class ElbowTests
         Check("the held spot leaves the rest of the same thigh and other bodies in play", Depth([fore, at]) > .05f &&
             Depth([fore, at], held: held) == 0 && Depth([fore, along], held: held) > .05f &&
             Depth([fore, new(3, at.Area, at.Side, at.Shape)], held: held) > .05f);
+        var hip = new BodyLink(2, BodyArea.Hips, BodySide.Middle, at.Shape);
+        var belly = new BodyLink(2, BodyArea.Belly, BodySide.Middle, at.Shape);
+        var onHip = (hip.Part, placed.Wrist, .08f);
+        Check("a hand on a hip may touch the belly and thigh only inside the held ball",
+            Depth([fore, hip, belly, at], held: onHip) == 0 && Depth([fore, hip, belly, along], held: onHip) > .05f &&
+            Depth([fore, hip, belly, at, other], held: onHip) > 0);
+        BodyLink upper = new(1, BodyArea.UpperArm, BodySide.Left, fore.Shape);
+        Check("the upper arm still counts inside the held ball",
+            Depth([upper, Ball(-.1f, 0)], held: (hip.Part, new(-.1f, 0, 0), .08f)) > .049f);
         BodyLink palm = new(1, BodyArea.Hand, BodySide.Left, new(placed.Wrist, new(.4f, 0, 0), .02f, .02f));
         var turned = placed with { Hand = Quaternion.CreateFromAxisAngle(Vector3.UnitZ, MathF.PI / 2) };
         Check("a turned hand carries its knuckle with it", MathF.Abs(ArmPlacer.Penetration([palm, Ball(.3f, .1f)],
@@ -1047,7 +1057,88 @@ static class ElbowTests
                 frames++;
             }
         }
-        Check("checking the recorded holds leaves every clear arm and its history unchanged", frames == 30 && changed == 0, $"{changed} of {frames} frames changed");
+        Check("checking an arm where the game put it leaves it unchanged", frames == 30 && changed == 0, $"{changed} of {frames} frames changed");
+    }
+
+    static void CloseHolds()
+    {
+        const float seconds = 1 / 60f;
+        var body = PosingTests.Read.Value.Idle;
+        var prepared = ObstacleBody.Prepare(body.Rig);
+        var links = new BodyLink[2 * prepared.Capacity];
+        static Matrix4x4 Matrix(MotionTransform b) =>
+            Matrix4x4.CreateScale(b.Scale) * Matrix4x4.CreateFromQuaternion(b.Rotation) * Matrix4x4.CreateTranslation(b.Position);
+        int own = prepared.Pose(1, Array.ConvertAll(body.Pose, Matrix), Matrix4x4.Identity, links);
+        var partner = Matrix4x4.CreateRotationY(MathF.PI) * Matrix4x4.CreateTranslation(0, 0, .26f);
+        int both = own + prepared.Pose(2, Array.ConvertAll(body.Rig.RestModel(), Matrix), partner, links.AsSpan(own));
+        BodyLink Link(int actor, BodyArea area) => links.Single(l => l.Part.Actor == actor && l.Area == area);
+        var hip = Link(1, BodyArea.Hips);
+        var waist = Link(2, BodyArea.Belly);
+        var chest = Link(2, BodyArea.Chest);
+        var up = Vector3.UnitY;
+        var front = Vector3.UnitZ;
+        var root = (hip.Shape.A + hip.Shape.B) / 2 + .02f * up + .05f * front;
+        BodyLink shaft = new(1, BodyArea.Groin, BodySide.Middle, new(root, root + .15f * front + .03f * up, .02f, .02f));
+        BodyLink[] withShaft = [.. links[..own], shaft];
+        foreach (var side in new[] { "_l", "_r" })
+        {
+            var arm = Arm(body, side);
+            var hang = Hang(body, arm);
+            var start = ArmTurns.Of(arm, body.Pose);
+            var offset = Vector3.Transform(.6f * (body.Place("j_naka_a" + side) - start.Wrist), Quaternion.Inverse(start.Hand));
+            var which = arm.Left ? BodySide.Left : BodySide.Right;
+            var collar = (body.Pose[arm.Collar].Position, 10f);
+            var outward = arm.Out * Vector3.UnitX;
+            var joint = arm.Left ? hip.Shape.A : hip.Shape.B;
+            var pair = links.AsSpan(0, both);
+            Hold("on the hip", links.AsSpan(0, own), hip, joint, outward, .7f * front - up, outward - .7f * front);
+            Hold("shaft from the side", withShaft, shaft, Vector3.Lerp(shaft.Shape.A, shaft.Shape.B, .45f), outward, .2f * front - up, outward);
+            Hold("on a partner's waist", pair, waist, waist.Shape.B, outward, front - .5f * up, outward - .6f * up);
+            var back = Vector3.Lerp(chest.Shape.A, chest.Shape.B, .5f);
+            var hug = Hold("a hug", pair, chest, back, .6f * outward + front, -outward, outward - .5f * up);
+
+            // Reach higher up the same back and the forearm crosses the partner's upper arm outside the ball.
+            var higher = hug with { Point = hug.Point + (chest.Shape.B - back) };
+            var held = (chest.Part, higher.Point, .08f);
+            var before = ArmPlacer.Trial(arm, hang, higher, default, seconds, out _);
+            var fore = links.Single(l => l.Part.Actor == 1 && l.Area == BodyArea.Forearm && l.Side == which);
+            var upper = links.Single(l => l.Part.Actor == 2 && l.Area == BodyArea.UpperArm && l.Side != which);
+            float crossing = ArmPlacer.Penetration([fore, upper], 1, which, start.Hand, before.Pose.Arm, held: held);
+            var after = ArmPlacer.Place(arm, hang, higher, default, seconds, out _, pair, 1, start.Hand, held: held, collar: collar);
+            Check($"a higher hug {side} clears the other arm without moving the hand", crossing > .01f && after.Depth <= LimbClear.Sinks &&
+                after.Pose.Found && after.Miss < .0001f && after.TurnMiss == 0 && after.Pose.Arm.Elbow != before.Pose.Arm.Elbow,
+                $"{crossing * 1000:F1} to {after.Depth * 1000:F1} mm");
+
+            PalmGoal Hold(string name, ReadOnlySpan<BodyLink> obstacles, BodyLink link, Vector3 centre, Vector3 normal, Vector3 fingers, Vector3 elbow)
+            {
+                normal = Vector3.Normalize(normal);
+                fingers = Vector3.Normalize(fingers - normal * Vector3.Dot(normal, fingers));
+                var hand = ArmRig.Basis(fingers, Vector3.Cross(arm.Out * normal, fingers));
+                var point = centre + normal * link.Shape.RadiusB;
+                var goal = new PalmGoal(point, hand, offset, elbow, 0);
+                var control = new ArmPlaceState();
+                ArmPlaceHistory history = default;
+                bool same = true;
+                float depth = 0, left = 0;
+                long bytes = 0;
+                for (int i = 0; i < 3; i++)
+                {
+                    var plain = ArmPlacer.Solve(arm, hang, new(ArmPlacer.Wrist(goal), hand, elbow, 0), control, seconds);
+                    long had = GC.GetAllocatedBytesForCurrentThread();
+                    var got = ArmPlacer.Place(arm, hang, goal, history, seconds, out history, obstacles, 1, start.Hand,
+                        held: (link.Part, point, .08f), collar: collar);
+                    bytes += GC.GetAllocatedBytesForCurrentThread() - had;
+                    depth = ArmPlacer.Penetration(obstacles, 1, which, start.Hand, plain.Arm);
+                    left = MathF.Max(left, got.Depth);
+                    same &= plain.Found && plain.Strain.Most <= 1 && Vector3.Distance(start.Wrist, plain.Arm.Wrist) > .05f &&
+                        depth > LimbClear.Sinks && got.Miss < .0001f && got.TurnMiss == 0 && got.CollarDelta == Quaternion.Identity &&
+                        CrowdBench.Digest((got.Pose, history)) == CrowdBench.Digest((plain, control.History));
+                }
+                Check($"close hold {side} {name} keeps the ordinary arm and its history", same && left <= LimbClear.Sinks && bytes == 0,
+                    $"{depth * 1000:F1} mm at contact, {left * 1000:F1} mm left, {bytes} B");
+                return goal;
+            }
+        }
     }
 
     // The upper arm points along X, the forearm straight down. The animated arm hung below the reach.

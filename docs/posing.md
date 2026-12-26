@@ -238,9 +238,10 @@ and the allowed press. By default the upper arm gets 10 mm, the forearm 6 mm and
 give them all the same room.
 
 Use `otherPending: true` while the opposite arm of the same actor awaits placement. Pose the links again with the first
-arm in place for the second. For intended contact pass `held: (link.Part, point, radius)`. Only the stretch of hand or
-forearm within that radius of the point may sink into that part. A link's `Part` identifies actor, area and side within
-this list. For a point kept outside a series of capsules, `ArmPlacer.Outside` pushes it out of each in the order given.
+arm in place for the second. For intended contact pass `held: (link.Part, point, radius)`. Within that radius the hand
+and forearm may touch any link of `link.Part.Actor`, since several capsules can overlap at the same spot. Outside the
+ball every link still counts. The upper arm and contact with other actors get no exemption.
+For a point kept outside a series of capsules, `ArmPlacer.Outside` pushes it out of each in the order given.
 
 ### Taking the elbow round a body
 
