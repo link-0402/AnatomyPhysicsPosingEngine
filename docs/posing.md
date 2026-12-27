@@ -114,6 +114,11 @@ Give each solve the original pose and vary the amount on the way up or down. The
   `KneeAhead` sets the forward limit from the root. Leave it out to keep the depth of a straight squat at `Drop`.
   `Spread` sets how far to each side the knees go. At zero they part a little as the body sits back.
   The longer thigh can go farther out so both knees reach the floor.
+- To put the knees a given distance apart, use `new KneelTarget(groundY, sit, KneeWidth: .185f)`.
+  This is the full distance across the body at size one, centred between the hip joints. Each thigh goes
+  as far forward as its length allows, so one knee can land ahead of the other. `KneeAhead` and `Spread`
+  still place the hips. Near upright the hips can come down up to 0.002 to make room, unless you give
+  `HipY`. Each knee stops at the edge of its own reach. Leave `KneeWidth` out for the usual spread.
 - For a handover set `Drop` to the squat depth and `HipY` to the squat result's world `Hips.Y`. This height
   overrides `Sit`. Vary `Transfer` from 0 (straight squat) through 0.5 (both knees down, feet still pinned)
   to 1 (kneeling, the default). The knees stay at support height while the feet turn back. Raise `HipY` to rise
@@ -190,6 +195,9 @@ the first goal. Failure leaves both output spans alone.
   to disable that movement and `Sit` to null to forbid kneeling. Distances are at size one, angles in radians.
   The ground height and optional `Surface` plane are in world space. Both knees must stay on the positive side
   of the plane. Automatic tiptoe needs both toes and a head or hip goal.
+- Give `ReachBounds` a `KneeWidth` for `Solve` to keep in the chosen `ReachPosture`. For `SolvePosture` and
+  `Glide`, a kneel takes its width from the posture first, then the bounds. The glide keeps that width on
+  the way back. An explicit `KneeStop` holds the farther knee back too.
 - `KneeStop` measures forward from the root. By default the stop is 0.02 short of the target, at most 0.60.
   A standing knee closer than 0.10 to the stop adds cost. Kneeling normally puts the knees up to 0.12 ahead.
   A kept kneel allows 0.03 of sway at the inferred stop. An explicit stop still applies in full.
@@ -812,7 +820,8 @@ body and on a real Miqo'te rig.
 
 `-- bodytests` checks live poses on the recorded rig and on uneven legs, including missing joints and scaled roots.
 It replays the moves through full extension, deep squats, a toe rise and a transfer onto both knees, and checks
-the hips and knees against 24 side views.
+the hips and knees against 24 side views. It checks knee widths with uneven hips and turned-out feet,
+then sweeps the width on a swaying body and glides down, holds and rises again.
 It checks three recorded head reaches, turns about a prescribed pose, separate arm lengths and bounded pitch.
 It also replays 75 stance choices on three body shapes, compares each with the same prescribed stance,
 and checks the pelvis turn, knee stop, a blocking plane and retention.

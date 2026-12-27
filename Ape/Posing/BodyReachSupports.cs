@@ -5,10 +5,12 @@ namespace Ape.Posing;
 /// <summary>
 /// Sit back in radians from upright. GroundY and the optional height of n_hara (HipY) are world heights.
 /// Other distances are at size one. KneeAhead measures from the root, Spread from the centre to each knee.
+/// KneeWidth sets the full distance across the knees about the middle of the hips instead.
 /// Without KneeAhead keep the depth of the straight squat at Drop. Transfer goes from that squat to both knees.
 /// </summary>
 public readonly record struct KneelTarget(float GroundY, float Sit, float? KneeAhead = null, float Spread = 0,
-    float KneeHeight = .055f, float AnkleHeight = .045f, float Drop = 0, float Transfer = 1, float? HipY = null);
+    float KneeHeight = .055f, float AnkleHeight = .045f, float Drop = 0, float Transfer = 1, float? HipY = null,
+    float? KneeWidth = null);
 
 public static partial class BodyReach
 {
@@ -99,16 +101,19 @@ public static partial class BodyReach
     /// all bear weight. Supply the same starting pose throughout, including on the way back.
     /// </summary>
     public static ReachResult Kneel(in ReachFrame frame, in KneelTarget target, Span<ReachMove> moves, in ReachState previous = default) =>
-        Kneel(frame, target, moves, previous, true, Quaternion.Identity);
+        Kneel(frame, target, moves, previous, true, Quaternion.Identity, null);
+
+    private static bool ValidWidth(float? width, float unit) =>
+        width is not { } value || value >= 0 && float.IsFinite(value * unit);
 
     private static ReachResult Kneel(in ReachFrame frame, in KneelTarget target, Span<ReachMove> moves, in ReachState previous,
-        bool straight, Quaternion hinge)
+        bool straight, Quaternion hinge, float? kneeStop)
     {
         if (moves.Length < LegMoves || !frame.Valid || !(target.Transfer is >= 0 and <= 1) ||
             !(MathF.Abs(target.Sit) <= MathF.PI / 2) || !(target.Drop >= 0 && target.Spread >= 0 &&
             target.KneeHeight >= 0 && target.AnkleHeight >= 0) ||
             !float.IsFinite((target.Drop + target.Spread + target.KneeHeight + target.AnkleHeight) * frame.Unit) ||
-            !float.IsFinite(target.GroundY) ||
+            !float.IsFinite(target.GroundY) || !ValidWidth(target.KneeWidth, frame.Unit) ||
             !float.IsFinite(target.HipY ?? 0) || !float.IsFinite(target.KneeAhead ?? 0))
             return default;
         if (target.Transfer == 0)
@@ -160,9 +165,34 @@ public static partial class BodyReach
             ahead = -ahead;
         float depth = target.KneeAhead is { } z ? z * frame.Unit - ahead - MathF.Max(floor.Depth(left.Hip), floor.Depth(right.Hip)) :
             floor.Depth(start[0].Translation);
+        Vector3 lk, rk;
+        bool back = false;
+        if (target.KneeWidth is { } apart)
+        {
+            // Equal and opposite offsets keep the centre with the hips, even on a swaying idle.
+            float side = .5f * (apart * frame.Unit - floor.Side(left.Hip - right.Hip));
+            if (target.HipY == null)
+            {
+                // A vertical thigh has no room sideways. Give it up to 2 mm of height, so asking for
+                // a width beyond reach cannot turn an upright kneel into a sit.
+                float limit = MathF.Min(l + left.HeightAt(side), r + right.HeightAt(side));
+                height = Math.Clamp(limit, MathF.Max(low, height - .002f * frame.Unit), height);
+            }
+            // Pick the direction of the final sit even while passing through upright. The thigh
+            // with room left mustn't flip from in front of the hip to behind it in one frame.
+            back = target.HipY == null && target.Sit < 0;
+            lk = left.AtWidth(floor, height - l, side, back);
+            rk = right.AtWidth(floor, height - r, -side, back);
+            // KneeAhead still places the hips. Only an explicit stop holds the farther knee back.
+            if (kneeStop is { } stop)
+                depth = MathF.Min(depth, stop * frame.Unit - MathF.Max(floor.Depth(left.Hip + lk), floor.Depth(right.Hip + rk)));
+        }
+        else
+        {
+            lk = left.Kneeling(floor, leftHeight, ahead, spread, false);
+            rk = right.Kneeling(floor, rightHeight, ahead, spread, true);
+        }
         var shift = floor.Up * height + floor.Forward * depth;
-        var lk = left.Kneeling(floor, leftHeight, ahead, spread, false);
-        var rk = right.Kneeling(floor, rightHeight, ahead, spread, true);
 
         Turns first, second;
         Vector3 lc = default, rc = default;
@@ -209,8 +239,10 @@ public static partial class BodyReach
             t = MotionMath.SmoothStep(t);
             shift = Vector3.Lerp(touch, shift, t);
         }
-        first = left.Settle(frame, floor, shift, lc, lk, -.2f * spread, t);
-        second = right.Settle(frame, floor, shift, rc, rk, .2f * spread, t);
+        first = left.Settle(frame, floor, shift, lc, lk, -.2f * spread, t,
+            target.KneeWidth != null, back ? floor.Left : floor.Forward);
+        second = right.Settle(frame, floor, shift, rc, rk, .2f * spread, t,
+            target.KneeWidth != null, back ? -floor.Left : floor.Forward);
         Vector3? goal = want == height ? null : frame.ToWorld(body + shift) + Vector3.UnitY * ((want - height) * floor.Scale * t);
         return Supported(frame, moves, shift, first, second, goal, hinge);
     }
@@ -238,6 +270,16 @@ public static partial class BodyReach
         {
             float side = spread == 0 ? 0 : spread - MathF.Abs(floor.Side(hip));
             return MathF.Abs(side) <= thigh ? Flat(thigh, side) : float.NaN;
+        }
+
+        public float HeightAt(float side) => Flat(thigh, side);
+
+        public Vector3 AtWidth(in Floor floor, float height, float side, bool back)
+        {
+            float radius = Flat(thigh, height);
+            side = Math.Clamp(side, -radius, radius);
+            float ahead = Flat(radius, side);
+            return floor.Left * side + floor.Forward * (back ? -ahead : ahead) - floor.Up * height;
         }
 
         // The shorter thigh sets the depth. The longer one bends farther out to keep both knees level.
@@ -311,7 +353,8 @@ public static partial class BodyReach
             return Bend(frame, shift, toward, right, Vector3.Lerp(from, toward, t));
         }
 
-        public Turns Settle(in ReachFrame frame, in Floor floor, Vector3 shift, Vector3 contact, Vector3 goal, float inward, float t)
+        public Turns Settle(in ReachFrame frame, in Floor floor, Vector3 shift, Vector3 contact, Vector3 goal,
+            float inward, float t, bool width, Vector3 around)
         {
             float high = floor.Height(hip + shift) - floor.Knee;
             var knee = goal;
@@ -324,9 +367,10 @@ public static partial class BodyReach
                 float opposed = -Vector3.Dot(from, to);
                 if (opposed > 0)
                 {
-                    // Opposite offsets would cancel. Take the knee round the front.
+                    // Opposite offsets would cancel. Go round the front, or outwards for a knee
+                    // headed behind its hip so a little sway can't send it round the other way.
                     var via = Vector3.Cross(from - to, floor.Up);
-                    if (floor.Depth(via) < 0)
+                    if (Vector3.Dot(via, around) < 0)
                         via = -via;
                     way += Unit(via, floor.Forward) * (2 * t * (1 - t) * MathF.Sqrt(opposed));
                 }
@@ -349,6 +393,9 @@ public static partial class BodyReach
             float rise = ankle - floor.Knee;
             float side = float.Lerp(floor.Side(pin - at), inward, t);
             float flat = Flat(shin, rise);
+            // Once the sole is free a knee moving across can carry the ankle with it.
+            if (width)
+                side = Math.Clamp(side, -flat, flat);
             if (MathF.Abs(rise) > shin || MathF.Abs(side) > flat + Roundoff)
                 return new(default, default, default, default, float.NaN);
             var toFoot = floor.Up * rise + floor.Left * side - floor.Forward * Flat(flat, side);

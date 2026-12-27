@@ -6,13 +6,19 @@ namespace Ape.Posing;
 /// <summary>
 /// Limits at size one, except GroundY and Surface in world space and Sit and PreferredSit in radians.
 /// Zero Drop or Rise forbids that movement. Null Sit forbids kneeling. The positive side of Surface is clear.
+/// KneeWidth gives the full distance across both knees for a chosen kneel.
 /// </summary>
 public readonly record struct ReachBounds(float GroundY, float Drop = .28f, float Rise = 0, float? Sit = 68 * MathF.PI / 180,
     float? KneeStop = null, float KneeAhead = .12f, float Spread = 0, float KneeHeight = .055f, float AnkleHeight = .045f,
-    float? PreferredSit = null, bool FromBelow = false, Plane? Surface = null, float Margin = .05f);
+    float? PreferredSit = null, bool FromBelow = false, Plane? Surface = null, float Margin = .05f, float? KneeWidth = null);
 
 /// <summary>One of standing, dropping, rising or sitting back on both knees. A zero sit is an upright kneel.</summary>
-public readonly record struct ReachPosture(float Drop = 0, float Rise = 0, float? Sit = null, float KneeAhead = 0, float Spread = 0);
+public readonly record struct ReachPosture(float Drop = 0, float Rise = 0, float? Sit = null, float KneeAhead = 0,
+    float Spread = 0, float? KneeWidth = null)
+{
+    internal ReachPosture WithWidth(in ReachBounds bounds) =>
+        Sit == null || KneeWidth != null ? this : this with { KneeWidth = bounds.KneeWidth };
+}
 
 /// <summary>One body's glide. Start at default. Copy before a trial and keep only the copy shown.</summary>
 public struct ReachGlide
@@ -79,7 +85,7 @@ public static partial class BodyReach
     public static ReachResult SolvePosture(in ReachFrame frame, ReadOnlySpan<ReachGoal> goals, in ReachBounds bounds,
         in ReachPosture posture, Span<ReachMove> moves, Span<ReachMiss> misses, in ReachState previous = default,
         ReadOnlySpan<BackJoint> joints = default, float transfer = 1, float? hinge = null) =>
-        SolveCore(frame, goals, bounds, moves, misses, previous, joints, posture, transfer, hinge);
+        SolveCore(frame, goals, bounds, moves, misses, previous, joints, posture.WithWidth(bounds), transfer, hinge);
 
     /// <summary>
     /// Advance by step (zero to one) from the current animation. Empty goals release the reach. On a change
@@ -95,14 +101,15 @@ public static partial class BodyReach
 
         // The two paths meet in the animation. Even at full reach, switching the bend or the supports
         // under a moving body can take the head across the target in one frame.
-        bool release = shown.Progress > 0 && (shown.Releasing || !shown.Matches(goals, destination, joints.Length));
+        var pose = destination.WithWidth(bounds);
+        bool release = shown.Progress > 0 && (shown.Releasing || !shown.Matches(goals, pose, joints.Length));
         // Accumulate in double so even many equal steps arrive within one float rounding error.
         double amount = shown.Amount + (release ? -step : step);
         if (release ? amount < 1e-7 : amount > 1 - 1e-7)
             amount = release ? 0 : 1;
         var result = SolveCore(frame, release ? shown.Goals[..shown.GoalCount] : goals, bounds, moves, misses,
             shown.Previous, release ? shown.Joints[..shown.JointCount] : joints,
-            release ? shown.Posture : destination, 1, null, (float)amount);
+            release ? shown.Posture : pose, 1, null, (float)amount);
         if (!result.Found)
             return default;
         if (!release)
@@ -111,7 +118,7 @@ public static partial class BodyReach
             joints.CopyTo(shown.Joints);
             shown.GoalCount = goals.Length;
             shown.JointCount = joints.Length;
-            shown.Posture = destination;
+            shown.Posture = pose;
         }
         shown.Previous = result.Next;
         shown.Amount = amount;
@@ -128,7 +135,8 @@ public static partial class BodyReach
             bounds.KneeHeight >= 0 && bounds.AnkleHeight >= 0 && bounds.Margin >= 0) ||
             !float.IsFinite(bounds.Drop + bounds.Rise + bounds.KneeAhead + bounds.Spread + bounds.KneeHeight +
                 bounds.AnkleHeight + bounds.Margin) || !float.IsFinite(bounds.GroundY) ||
-            !float.IsFinite(bounds.KneeStop ?? 0) || !((bounds.Sit ?? 0) is >= 0 and <= MathF.PI / 2) ||
+            !ValidWidth(bounds.KneeWidth, frame.Unit) || !float.IsFinite(bounds.KneeStop ?? 0) ||
+            !((bounds.Sit ?? 0) is >= 0 and <= MathF.PI / 2) ||
             !float.IsFinite(bounds.PreferredSit ?? 0) || bounds.Surface is { } plane &&
                 (!(plane.Normal.LengthSquared() is > 0 and < float.PositiveInfinity) || !float.IsFinite(plane.D)))
             return default;
@@ -224,7 +232,7 @@ public static partial class BodyReach
                 transfer is >= 0 and <= 1 && progress is >= 0 and <= 1 && (hinge ?? 0) is >= 0 and <= MathF.PI / 2) ||
                 pose.Rise > 0 && (pose.Drop > 0 || pose.Sit != null) ||
                 pose.Sit is { } angle && !(angle >= -12 * Degree && angle <= bounds.Sit) ||
-                pose.Sit == null && (pose.KneeAhead != 0 || pose.Spread != 0 || transfer != 1) ||
+                pose.Sit == null && (pose.KneeAhead != 0 || pose.Spread != 0 || pose.KneeWidth != null || transfer != 1) ||
                 (hinge ?? 0) != 0 && (pose.Sit == null || transfer == 0))
                 return default;
 
@@ -241,7 +249,8 @@ public static partial class BodyReach
             float hinge = winner.Hinge * progress;
             var legs = pose.Sit is { } sit
                 ? Kneel(frame, new(bounds.GroundY, sit, pose.KneeAhead, pose.Spread, bounds.KneeHeight,
-                    bounds.AnkleHeight, Transfer: progress), best, previous, false, Quaternion.CreateFromAxisAngle(floor.Left, hinge))
+                    bounds.AnkleHeight, Transfer: progress, KneeWidth: pose.KneeWidth), best, previous, false,
+                    Quaternion.CreateFromAxisAngle(floor.Left, hinge), bounds.KneeStop)
                 : pose.Rise > 0 ? Tiptoe(frame, pose.Rise * amount, best, previous)
                 : Squat(frame, pose.Drop * amount, false, best, previous);
             if (!legs.Found || !Clear(best, out _, out _))
@@ -336,18 +345,19 @@ public static partial class BodyReach
         // A stop inferred from a moving goal may sway a little. The caller's limits still hold through ahead.
         private bool Allowed(ReachPosture pose) =>
             pose.Drop <= bounds.Drop && pose.Rise <= bounds.Rise && (pose.Rise == 0 || !Hands && frame.Rig.CanTiptoe) &&
-            (pose.Sit == null || pose.Sit <= bounds.Sit && pose.Spread == bounds.Spread && pose.KneeAhead <= ahead &&
-                (pose.Spread > 0 || pose.KneeAhead <= MathF.Max(0, stop) + .03f));
+            (pose.Sit == null || pose.Sit <= bounds.Sit && pose.Spread == bounds.Spread && pose.KneeWidth == bounds.KneeWidth &&
+                pose.KneeAhead <= ahead && (pose.Spread > 0 || pose.KneeAhead <= MathF.Max(0, stop) + .03f));
 
         private void Sitting(float sit, float margin)
         {
             float z = MathF.Min(.12f, MathF.Min(ahead, MathF.Max(0, stop)));
-            var pose = new ReachPosture(Sit: sit, KneeAhead: z, Spread: bounds.Spread);
+            var pose = new ReachPosture(Sit: sit, KneeAhead: z, Spread: bounds.Spread, KneeWidth: bounds.KneeWidth);
             Try(pose, margin);
             if (bounds.Spread > 0 && ahead > z && head >= 0)
             {
                 Span<ReachMove> legs = stackalloc ReachMove[LegMoves];
-                if (!Kneel(frame, new(bounds.GroundY, sit, z, pose.Spread, bounds.KneeHeight, bounds.AnkleHeight), legs).Found)
+                if (!Kneel(frame, new(bounds.GroundY, sit, z, pose.Spread, bounds.KneeHeight, bounds.AnkleHeight,
+                    KneeWidth: pose.KneeWidth), legs, default, true, Quaternion.Identity, bounds.KneeStop).Found)
                     return;
                 float fit = Math.Clamp(z + floor.Depth(toShape - legs[0].Translation) / frame.Unit, 0, ahead);
                 if (MathF.Abs(fit - z) >= .01f)
@@ -395,11 +405,11 @@ public static partial class BodyReach
             if (pose.Sit is { } angle)
             {
                 var target = new KneelTarget(bounds.GroundY, angle, pose.KneeAhead, pose.Spread, bounds.KneeHeight,
-                    bounds.AnkleHeight, pose.Drop);
+                    bounds.AnkleHeight, pose.Drop, KneeWidth: pose.KneeWidth);
                 if (!SideView && shownHinge == null && spots.Hips == null && !pair)
                 {
                     // Price the full sit before tipping the pelvis, then place the supports under the tipped hips.
-                    legs = Kneel(frame, target, trial, previous);
+                    legs = Kneel(frame, target, trial, previous, true, Quaternion.Identity, bounds.KneeStop);
                     if (!legs.Found)
                         return float.PositiveInfinity;
                     cost = Effort(pose, trial[0].Translation, out hinge);
@@ -407,7 +417,7 @@ public static partial class BodyReach
                 }
                 if (!legs.Found || hinge != 0 || transfer != 1)
                     legs = Kneel(frame, target with { Transfer = transfer }, trial, previous, false,
-                        Quaternion.CreateFromAxisAngle(floor.Left, hinge));
+                        Quaternion.CreateFromAxisAngle(floor.Left, hinge), bounds.KneeStop);
             }
             else
                 legs = pose.Rise > 0 ? Tiptoe(frame, pose.Rise, trial, previous) : Squat(frame, pose.Drop, false, trial, previous);
