@@ -35,6 +35,8 @@ public record struct ArmPlaceHistory
     internal float? Roll { get; set; }
     /// <summary>How the hand was asked to be turned on the forearm, and how it was: its roll and its bend, in radians.</summary>
     internal (Quaternion Asked, Vector3 Shown)? Wrist { get; set; }
+    /// <summary>The end of its roll a palm is held for near a half turn: -1 or 1, 0 while it is well short of either.</summary>
+    internal int Side { get; set; }
 }
 
 /// <summary>
@@ -66,7 +68,7 @@ public static partial class ArmPlacer
     /// <summary>How much faster than asked a hand turns where it has to turn over, and the most the upper arm's roll changes for its helper, degrees a second.</summary>
     public const float TurnPace = 720;
 
-    // A roll shown this near a half turn keeps its side, as long as the other side can't have the one asked for either.
+    // A roll asked this near a half turn keeps its side, as long as the other side can't have it either.
     private const float RoundBack = 150;
     private const float MostRoll = (HandRoll + ForeRoll) * ArmRig.Degree;
     // How far the shoulder's helper follows the upper arm round before it takes the shorter way.
@@ -85,7 +87,7 @@ public static partial class ArmPlacer
     }
 
     internal static PlacedArm Trial(ArmBones arm, in ArmHang hang, in ArmAsked asked, in ArmPlaceHistory previous, float seconds, out ArmPlaceHistory state,
-        bool followTurn = true, in PalmGoal palm = default)
+        bool followTurn = true, int? side = null)
     {
         state = previous;
         if (!Usable(hang, asked.Wrist, asked.Elbow, asked.Hand))
@@ -110,7 +112,10 @@ public static partial class ArmPlacer
         state.Elbow = (Vector3.Transform(way, Quaternion.Inverse(own)), Vector3.Transform(toward, Quaternion.Inverse(own)));
         var bent = Bent(hang, way, far, toward, asked.Hand);
 
-        var swing = ElbowSolver.Follow(arm, bent, asked.Swing, state.Swing, seconds, out var room);
+        // The elbow's room is that of the hand as shown: past a half turn the one asked for would seem to turn further out the nearer it comes.
+        var end = side ?? KeptSide(arm, bent, previous.Side);
+        state.Side = end;
+        var swing = ElbowSolver.Follow(arm, Held(arm, bent, end), asked.Swing, state.Swing, seconds, out var room);
         state.Swing = swing;
         if (swing != 0)
             bent = bent.Swung(arm, swing);
@@ -119,13 +124,10 @@ public static partial class ArmPlacer
         var hinged = bent.Fore;
         var turned = Quaternion.Normalize(Quaternion.Inverse(hinged) * bent.Hand);
         var free = ArmPose.Wrist(arm.Zero.HandRest, hinged, bent.Hand);
-        var wrist = new Vector3(Math.Clamp(free.X, -MostRoll, MostRoll), free.Y, free.Z);
+        var wrist = free with { X = HeldRoll(free.X, end) };
         var bend = MathF.Sqrt(wrist.Y * wrist.Y + wrist.Z * wrist.Z);
         if (bend > WristBend * ArmRig.Degree)
             wrist = wrist with { Y = wrist.Y * WristBend * ArmRig.Degree / bend, Z = wrist.Z * WristBend * ArmRig.Degree / bend };
-        if (state.Wrist is { } before && MathF.Abs(free.X) > MostRoll && MathF.Abs(before.Shown.X) > RoundBack * ArmRig.Degree &&
-            free.X * before.Shown.X < 0 && (palm.Hand == default || !BetterRoll(arm, bent, wrist, palm)))
-            wrist.X = -wrist.X;
         // Past those ends the nearest turn a wrist has can lie far from the last one: there it goes over at its own pace, not at once.
         if (state.Wrist is { } last)
         {
