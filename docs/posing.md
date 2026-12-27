@@ -14,6 +14,9 @@ of it, use `ArmSolver` ([arm.md](arm.md)), which may refuse.
 | `BodyReach`, `FootTarget`, `KneelTarget` | Position the hips, squat, rise on tiptoe or kneel on both knees. | new |
 | `ReachGoal`, `BackJoint`, `ReachMiss` | Bend the back toward a point on the head or bring targets within reach of the hands. | new |
 | `ReachBounds`, `ReachPosture`, `ReachState` | Choose and keep a stance for a live reach. | new |
+| `SupportHistory`, `BodyReach` | Correct drawn height, move a foot and turn the trunk. | new |
+| `GazeFrame`, `GazeHistory`, `GazeResult` | Aim the neck, head and eyes with `HeadSolver`. | new |
+| `PinSolver`, `ArcBend` | Bend a live chain to a point, along a path or over obstacles. | new |
 | `MotionTransform`, `MotionMath` | A bone's transform; local and model space, interpolation, the wrist helper's roll. | both |
 | `PinChains` | Which bones bend for a dragged or held bone, and up to where. | both |
 | `PinSolver` | A hand or foot to an aim with its two-bone limb; any other bone with its strand; a tongue that slides out. | both |
@@ -283,6 +286,108 @@ the full sit. The back reaches at full strength even at zero transfer. Omit `hin
 bend times `transfer`, or supply the pelvis turn to show in radians. Both prescribed calls return zero
 cost and keep only the knee directions in `Next`.
 
+### Turning a live body
+
+These calls use radians, metres and seconds. Replay the returned `ReachMove`s in order, turning each
+subtree about its current pivot. Supply a fresh `ReachFrame` after applying a turn. In particular,
+read the shoulder again before placing an arm. Zero moves leaves the move buffer alone.
+
+| Call | Inputs and state | Moves |
+| --- | --- | --- |
+| `BodyReach.TurnFor` | World points and weights from 0 to 1. Keep one yaw, initially zero. Optional model rotations for the three joints compose as `additional * yawTurn`. | 3 |
+| `TurnBack` | Model heading and signed yaw, pitch and roll in that order. Give a share per joint, beginning at the waist. | 1 to 5 |
+| `BendToward` | World point, angular limit and four shares through the neck. Counter turns the head back and hang restores the arms, each from 0 to 1. | 4 to 7 |
+| `Rock` | World displacement of the head, share and limit of the change in bend, soft zone in model metres. The head keeps its orientation. | 3 |
+| `Nod` | Current point on the head and its goal in world space, model rotation axis and a limit per joint. The two passes share the limit. | 2 |
+
+`TurnFor` smooths each weight before averaging, eases yaw and multiplies by the strongest weight.
+It can advance yaw even when the visible turn is too small to draw. Passing empty goals and no
+additional turns releases it. Use a copy of the yaw for a preview.
+
+`SharedPoint` projects a preferred spot into two reach spheres in any one space. With `ordered: true`
+the second reach has the final say on all twelve passes. Otherwise separated reaches divide the
+distance in proportion to their radii. `Align` gives the weighted mean translation from points to
+goals, limited by its total length. Supply empty weights for equal influence.
+
+### Moving supports
+
+`LevelForDrop` takes the desired vertical drop, body size multiplier, standing hip height, thigh
+length, kneeling knee height and maximum sit angle. Use one scale for all measured lengths. The
+default squat ends at level .40 after .28 metres times size. The upright kneel starts at .41.
+Inside the gap the nearer support wins. The sitting part uses `SitForHeight`.
+
+`Step` takes two world foot targets, a world support normal, the desired lift in metres and the
+fraction of the step elapsed. The foot eases between the targets and lifts by a squared sine.
+The caller decides where and when to step.
+
+Keep a default `SupportHistory` for one stance. Give `SupportHeight` the left and right drawn
+ankle and knee drops in model metres and the standing ankle baseline. Pass NaN for unavailable
+measurements. The last valid support survives a missing frame. Pass the fraction of kneeling
+already shown, the weight of the whole stance and whether the destination is kneeling. The latter
+keeps the standing measurement while the feet leave the floor. Subtract the result from model Y.
+Each support correction is limited to 120 mm and the shown correction eases over .08 seconds.
+
+### Looking at a point
+
+Use model metres, unit rotations and radians. In `GazeFrame` supply the current neck and head
+pivots, the neutral eye midpoint relative to the head, the chest's turn from rest, then the
+current and rest model rotations. A missing neck has both rotations zero. Use `ShareYaw` before
+moving the body, then read the updated frame for the face.
+
+```csharp
+// Keep history for this owner and skeleton. Start with default.
+GazeResult look = HeadSolver.Look(frame, target, weight, seconds, ref history);
+if (look.Found)
+{
+    TurnBranch(neck, look.NeckDelta);
+    TurnBranch(head, look.HeadDelta);
+}
+```
+
+`Look` follows a point squarely from the moving eye origin. It predicts where the neck carries
+the head and eases the resulting yaw and upward pitch. Confidence falls when the target gives
+little indication which way to turn. A zero weight still advances the angles.
+
+For a partial turn call `history.Track(target, weight, seconds)` once per frame. Give its point
+and weight to `HeadSolver.Follow`, with the share of the angle to turn, its cap and the two
+off-axis angles over which to fade. Optional `tip` angles tilt the neck and head back first.
+To ease away, keep supplying the last target with weight zero. `Keep` restores a previous head
+orientation after the trunk has turned. `Predict` rotates a landmark around an estimated pivot.
+`PitchNeeded` subtracts the pitch already present, accounting for the previous lean.
+
+`Eyes(direction, most)` returns a turn in face axes. The span overload takes the latest head,
+a model target, the weight left by the expression, horizontal limit, the face skeleton's rest
+head, and the current transforms and rest rotations of the eyes present. It writes one or two
+absolute model rotations from a shared midpoint. Call it for each face skeleton, and again
+after a later head turn. This leaves gaze history alone.
+
+### Live chains
+
+These `PinSolver` calls borrow spans for one call. Use model metres and radians, with one more
+point than links, including the free tip. Keep the original goal for measuring any miss.
+
+- `FitAxis` fits a positive turn about a unit axis. Give radius vectors from the pivot, their
+  displacement errors and weights. Only the torque is weighted. Damping is a length, gain a
+  multiplier and the final bound an angle.
+- `BendAt` takes a fraction along the chain and a goal. A positive reach first projects the goal
+  within reach of the shoulder. Give one angular limit per link and replay its model deltas
+  parent first. A zero limit pins that joint. For a driven chain use the overload taking the
+  current whole bend, surface offset, step fraction, pull limit and a pull kept by the caller.
+  It updates the pull once. Both bend and pull are axis times angle.
+- `PathPoint` samples by distance along a polyline. Each quadratic corner uses up to 45% of
+  either adjacent piece. `FollowPath` takes original and mapped distances for every point,
+  including the tip. It updates positions and absolute model rotations in place and writes
+  the length fraction retained per link. The weight blends the turns. Include any desired
+  easing of compression in the mapped distances. Keep the path and distances separate from outputs.
+- `ClearArc` fits up to 256 links in the plane from the first direction toward down. Supply
+  starting points, desired lengths per link, radii per point, obstacle sweeps, the preferred
+  last direction and the largest ratio of desired to starting length. The result includes the
+  root. For a measured profile supply `ArcBend`, the fraction of the total turn at each link and
+  the centreline offset at each point. Start `previous` at `float.NaN` and keep the returned
+  root angle. A vertical first link gives no plane and returns false. The search checks
+  midpoints and ends, allowing the original proximity to a surface. If even the highest arc is
+  blocked the detailed overload reports `clear == false` and returns that arc.
+
 ## Threads
 
 Everything may be called from any thread, as long as two solves don't share arrays. `PoseRig` keeps what is worked out
@@ -397,6 +502,83 @@ var got = ArmPlacer.Solve(arm, hang, new(wrist, hand, elbowWay, swing), state, s
 - `got.Swing` is the swing it really has, `got.Room` how far it could go: hold a drag's own value to `got.Room.Within(...)`, or it runs on past the limit.
 - `ArmPlacer.Bend` only bends the arm to a spot and leaves the hand on the forearm as it is.
 - For an arm the game's animation has, `ElbowSolver.Follow` keeps a swing on it from frame to frame and `ElbowSolver.Swung` gives the turns, in model space.
+
+### Choosing an arm from examples
+
+`ArmGuide` works before a skeleton is available. It suggests a trunk, collar and elbow for a requested grip. Keep the requested wrist
+and hand turn for the final `ArmPlacer` call. Read the guidance from the arm actually shown this frame.
+
+- Use reference metres, X outward, Y up, Z forward. Reflect X with `MotionMirror.Position` and turns with `MotionMirror.Rotation`
+  on the other side. Scale a wrist offset by reference length divided by measured arm length, then add the reference shoulder.
+  Add the grip offset along the two unit hand axes after scaling.
+- Supply decoded sheets one after another, Z varying fastest, then Y, then X. The first cell is relative to the reference shoulder.
+  Each cell has fourteen floats. The first five are trunk twist, pitch, side, collar lift and forward in radians. Next come the
+  elbow direction, finger direction and palm normal, three floats each. Supply the nearest valid example even for an invalid cell.
+  A separate byte per cell says which sheet covers a goal. Opposing elbows lose weight in the blend.
+- A joint vector starts with the same five angles, then the X and Z components of one swing vector, upper roll, elbow bend,
+  forearm roll, wrist bend and wrist side, all radians. Supply crossing midpoints as consecutive vectors of twelve.
+  The elevation curve has plane, maximum and comfortable elevation in degrees, ordered by plane from -180 to 180.
+  Supply a `Sweep` for every obstacle the arm should avoid. A nonzero attachment byte turns that sweep about the waist with the trunk.
+- Prepare the guide and buffers once. The guide copies its inputs. Keep separate `ArmGuideState` instances per owner and side.
+  Reset on a new arm, or use `From` to ease from a known joint vector. Give a worker its own search state and a copy of the last shown vector.
+
+```csharp
+// On the worker, with prepared buffers of ArmGuide.Joints floats.
+var fit = guide.Aim(goal, search, candidate, lastShown);
+var detour = fit.Found && guide.Plan(lastShown, candidate, via, out _);
+
+// Once per frame, after accepting a current, successful result.
+var drawn = guide.Step(goal, history, seconds, candidate, detour ? via : ReadOnlySpan<float>.Empty, shown);
+var pose = guide.Pose(shown);
+```
+
+`Natural` prefers the last sheet. `Estimate` tries a 60 degree swing. `Aim` starts with 35 degrees and searches all the way round
+when necessary, keeping a good corner for up to six more searches. `Fit` compares alternatives with an optional proximity cost.
+Set `allowTrunk` false for a fixed torso. A failed bound leaves the output untouched. `Score` includes grip distance and angular
+error. `FoldCost` prices the extra bend when the exact requested wrist must be restored. `Refit` uses a known elbow without a table search.
+
+`Plan` samples nine points per path. False and positive seconds means a direct crossing. `Step` first tries to recover the grip
+after easing each joint, then uses the prepared path for a large change that cannot hold the grip. Movement and settling are
+separate checks. `Straight` detects excess roll along an interpolated path. For a timed movement give `Travel` the three windows for
+upper arm, elbow and wrist. Save its progress on reversal. `ArmSample.Between` does the same for directions without a joint vector,
+with separate progress for upper direction, forearm and wrist bend. `ArmSample.To` takes the wrist relative to the shoulder.
+Use `Eased` after interpolating to soften excessive wrist bend. For example, `arm.Eased(.70f, .26f)` keeps the first .70 radians
+and lets the bend approach .96 radians while preserving roll.
+
+### Guiding a placed arm
+
+`ExamplePole` takes matching examples in one frame. `Pole` takes the resulting preference in model space. Give it the turn
+from the previous pole's chest frame in `hang.Chest`, and store the result rotated back into that frame.
+`BetweenPoles` takes a direction from shoulder to wrist. Keep its sign across an arc with a moving end near a half turn.
+`Collar` takes normalized height and forward reach and signed side from the outward direction. `ClearEdge` uses a plane point,
+outward normal and direction into the support. Keep the returned swing in radians for the next frame.
+
+`ElbowSolver.Projected` takes a model-to-clip matrix, viewport size and target in pixels from its top left. The result and
+`ElbowRoom` use degrees. The simple call finds a target angle. Keep a `ProjectedElbow` for a continuing drag with paced recovery.
+An unprojectable circle leaves the previous angle alone.
+
+`ComfortableSwing` and `OutsideView` use a separate chest frame scaled to a .46 metre arm, shoulder at (.13, 0, 0), X outward.
+Supply the camera axes in that frame. Keep the returned `ArmViewHistory` for the displayed arm only. Start the five-seed search
+on a worker and pass elapsed seconds for the subsequent eased displacements. The display has no effect on the actual grip.
+`FitAxis` takes the signed axis across the fingers, a bend pole, and the two grip offsets in metres. Its hand frame has fingers
+on Z and the palm normal on Y. Use `MotionMath.FrameTurn` from the measured hand axes to apply this to another wrist basis.
+`Adjust` takes wrist bend, side and twist, then upper and forearm twist in degrees. The upper twist affects that bone alone.
+
+`ReachPalm`, `Present` and `StrikeMoves` write three parent-first branch rotations in model space. Supply `ArmBones` for rig indices.
+Without it the indices 0, 1, 2 and 3 mean upper, forearm, hand and elbow helper. Skip a missing helper (-1).
+
+- `ReachPalm` carries a hand-local contact in metres and can correct facing once. Its turn cap is radians. It reports the final miss in metres.
+- `Presentation` uses the caller's rest-space ramps and desired angles. `Present` takes the whole-degree result and a body frame
+  with X left, Y up and Z forward. Keep one history. The predicted and drawn moves both start at the input arm and end with the helper.
+  Restore the input before switching between them and refresh any dependent surface after applying either set.
+- `Strike` learns the levers once at contact. `StrikeMoves` takes the sampled wrist, elbow and upper arm speed integrals in seconds,
+  round in radians and recoil in metres. The motion clock and curves belong to the caller.
+
+For branch blending, pass full model buffers indexed by bone and a parent-first subset in `order`. Use a separate result.
+`MotionMath.BlendBranch` preserves goal-local offsets for unowned bones. Keep speed across a reversal of `Rise`.
+`RiseWeights` gives the four shares for upper arm, forearm, wrist and fingers. `JointLimits.Measured` supplies the side-specific
+collar and shoulder ranges for `ClampLocal`. Pass extra room and the fold limit for `ArmRange` in degrees. The rotation-vector
+clamp keeps fixed axes locked. `KneeDirection` takes three model-space offsets and preserves the proposed shin length.
 
 ### Letting the collarbone follow the hand
 
@@ -545,6 +727,54 @@ unless the other is more than 12 degrees nearer. Once held, an end gives way onl
 than that. The easier end can therefore leave a larger `TurnMiss` than the other would. `Prefer` leaves out that
 difference, and its margin on palm miss includes the distance between the two spots.
 
+### Choosing a palm around an axis
+
+`PalmRest.From(side, wrist, middle, index, little)` takes the wrist and three knuckle positions
+in model metres. The centre lies 60% of the way to the middle knuckle. Use `knuckle: true` to
+put that knuckle on the target instead. `Along` keeps the full wrist-to-knuckle vector.
+For a single contact use `ArmPlacer.Palm(start, rest.Centre, rest.Normal, rest.Along, point,
+facing, fingers, swingDegrees)`. Swing is positive outward. Choose the elbow from the resulting
+wrist as above. `FingersAcrossPalm` eases toward the reach when the desired fingers point nearly
+along the facing.
+
+For a round grip, give `GripFrame` the rest axis, its up direction and the current unit axis
+in the same model frame. It carries the grip across vertical. `Outward` measures from the axis
+to the palm against the facing. `Along` measures back along the fingers. Both are in metres.
+
+```csharp
+var (x, y) = ArmPlacer.GripFrame(restAxis, up, axis);
+var arc = new GripArc(at, axis, x, y, outward, along, tiltDegrees);
+var input = new GripPlacement(bones, start, collar, rest, pivot, rule, links, actor, drawnHand)
+{
+    Undo = undo, Scratch = scratch, Held = (heldPart, contactRadius),
+    Preferred = elbowWay, CollarDegrees = extraDegrees, SwingDegrees = swingDegrees
+};
+var contact = ArmPlacer.Grip(arc, start.Shoulder, side, GripSide.Over, thumb, seconds,
+    ref grip, input, search);
+var placed = ArmPlacer.PlaceGrip(input, contact, history, seconds, out var next, out var follow);
+```
+
+- Prepare a `GripSearch` with room for all links outside the frame loop. Keep it with one
+  `GripTurnHistory` per hand and grip. Reset both on a change of skeleton, owner or a jump.
+  Preview with a copy of the history and its own search or no search. The cache compares with
+  the last full search so a drift of 5 mm or 2 degrees eventually asks again.
+- `GripSide.Free` follows the reach. Thumb +1 goes along the axis, −1 against it and 0 lets a
+  sustained lean choose. For `Over` or `Under` with a placement, supply a fixed thumb sign.
+  Omitting the placement gives the starting turn of at most 45 degrees from the side.
+  The contact returned is the eased point and directions as drawn. Its `Radial` can guide
+  a measured grasp. `grip.Turn` is the chosen turn before easing, in radians.
+- Each trial follows the collar and finds its own wrist and elbow from the same starting arm.
+  `Undo` takes the drawn contact back to the pose. If it moves another body's links, give
+  `Scratch` a disjoint span as long as `links`. Every trial starts from the original links.
+  Optional `Support` lifts the palm off another point before undoing the drawn change.
+- Only call `PlaceGrip` with the arm history for the contact to show. It takes the previous
+  follow turn and blend if the collar is eased. On success apply `follow` around the pivot,
+  then `placed.CollarDelta` and the arm. Keep `next` and `follow` for the next frame.
+- For a fixed starting direction, `GripTurn` takes signed radians and an `IPalmTrials` value.
+  It tests the requested turn and incumbent, then eight intervals toward the side and four
+  refinements. A fit allows 1 mm miss, 5 degrees of turn error, 10 mm penetration and strain
+  up to 1 under Take or Keep. If none fits it uses `Prefer`. The return value includes easing.
+
 ## Showing an arm of your own
 
 For a live `ArmPose`, keep one `ArmDriver` per arm. For a hand round a tube or fingers in an opening,
@@ -687,6 +917,104 @@ if (driver.Searched) slots--;
 
 With 2,500 questions a skin way finishes in one call. With `null` a new search waits for a slot. With zero
 the driver expects a worker and can find a way home itself if the worker is late.
+
+## Posing fingers against a surface
+
+Prepare `HandRig.For` once per skeleton and side. For a live hand, keep a flat table of grip rows
+and their increasing widths. `HandShapes.Sample` takes the width in the table's units even when
+`logarithmic` is true. It interpolates each column and clamps to the end rows. The caller supplies
+the hand dimensions, the width range for each shape and any blend between shapes.
+
+`HandShapes.Apply` takes the starting model pose and the desired directions and across vectors in
+model axes, all indexed by bone. It aims each joint, then matches its roll about that direction.
+Use zero directions to leave joints out. Replay the returned `ReachMove`s parent first. A buffer
+of 15 holds a whole hand. These calls borrow the spans and keep no state.
+
+For contact, give `HandShapes.Curl` the two hinges of one digit, base first. Each
+`FingerConstraint` gives the bone index, starting model axis, turn limits in radians and radians
+per unit of curl. `FingerSample.FromModel` takes a measured point into the carrying bone's local
+frame. Its pad radius is in drawn metres. The search carries the second hinge with the first and applies the model-to-drawn
+matrix once. It returns a curl, leaving the pose untouched. Use `CurlMoves` with that eased curl
+to get the two branch turns in order.
+
+```csharp
+// Reuse the index for all fingers on this patch. Scratch holds two ints per point.
+var skin = new HandPatch(points, normals, signedWithin: .04f, scratch);
+float curl = HandShapes.Curl(samples, model, hinges, drawn, skin,
+    low: -.35f, high: 1, samplesAcross: 12, refinements: 6, previous, seconds);
+```
+
+- Keep the last shown curl per finger. For a search every other frame, keep `CurlTarget` separately
+  and call `EaseCurl` once per frame. It opens at 22/s and closes at 10/s. Time is in seconds.
+  Start a new hold from zero. A nonfinite previous curl takes the target immediately.
+- The search steps outward from the sample nearest zero, opening when already inside. Below zero
+  the second hinge takes a quarter of its share. For a finger without skin samples, `Samples` can
+  estimate the last link and tip with `missing: .8f, extension: .9f, midpoints: false`.
+- For a straight cylinder use an `AxialSurface` with a unit axis, zero slope and the desired axial
+  limits in metres. Infinities leave an end open. A taper takes minimum and maximum changes from
+  the radius at the origin, with an optional `MinimumRadius`. No caps are added.
+  For six samples use a .0075 m pad, `missing: .6f, extension: .8f, midpoints: true` and
+  `straightMissing: true`. Sign the common axis with `CurlAxis`, give the hinges .45 and .55
+  shares, then use `samplesAcross: 0, refinements: 7` and `linearRate: 16`. This checks the
+  two ends before bisecting and uses full hinge shares in both directions. Pass `openingShare: 1`
+  to `CurlMoves` for this search.
+
+`Ape.HandSeat.Gap` asks the same question as `HandPatch.Gap` for one point. The nearest five
+oriented points give a signed gap within the chosen distance and an unsigned distance farther
+away. `Principal` takes the points and their outward normals and finds the facing, tangent of
+greatest curvature and roundness on the chosen side of a fold.
+
+`Ring` measures a section's centre and radius with a squared falloff along its axis. For a bent
+line supply the signed distances along the original line. `Band` measures one side at a time.
+Pass the eligible points on each side separately, a unit axis and a float of scratch per point.
+For the lower fifth use `quantile: .2f` and average the two results only when both succeeded.
+`CorrectWidth` updates a multiplier from the measured and requested widths in metres. Keep the
+returned multiplier until the next measurement.
+
+## Fitting a static hand
+
+Run `HandShapes.Fit` on a worker with a hand prepared by `HandRig.For` and the measured rest pose
+in model space. It keeps no history. Supply one goal per finger you want to pose. Positions,
+skin radii and distances are in model metres. Normal points in the direction of pressure. The
+thumb rolls its pad toward it, carrying the roll to the next joint without adding twist.
+
+```csharp
+FingerGoal[] goals = [
+    new(HandFinger.Index, point, press, along, default, 0, 1) { Pad = 1, Radius = .006f },
+    new(HandFinger.Thumb, opposite, -press, along, default, 0, 1) { Radius = .007f }
+];
+var fit = HandShapes.Fit(hand, rest, goals, limits, solids, planes, local);
+```
+
+- `Pad` is the fraction along the last link. The defaults are .72 for a finger and .62 for the
+  thumb. Use 1 for a tip. Weight runs from the supplied bend and spread at 0 to full reach at 1.
+  Supply the three angles from straight and the spread toward the index side in radians.
+- Give a constrained joint one `FingerConstraint` with its rest axis in model space and limits
+  in radians relative to rest. Static hinges turn independently, so the curl share is unused.
+  A `Sweep` excludes a tapered segment or sphere. A plane excludes its negative half-space.
+  The search prefers less penetration, then a closer reach. It checks each digit independently.
+- `local` receives absolute rotations at the fitted skeleton indices. Missing fingers are
+  skipped. Failure leaves the buffer alone. A reachable pose can still miss a goal or intersect
+  a surface. Check `Miss` and `Depth` for the worst residuals. `Point` averages the fitted pad
+  centres. The first fitted goal supplies the pressure normal and tangent, made perpendicular.
+
+For searches over many possible contact points, measure each finger once with `FingerMeasure.From`.
+Use the wrist as origin and the distance to the middle knuckle as one palm length. X runs to
+that knuckle, Y out of the palm and Z toward the index side on either hand. Pass a null last
+joint for a short chain. The estimated middle and end lengths are .50 and .30 of the first
+link. A thumb has two links, with the second estimated at .30 of the first.
+
+- `HandShapes.Reach` returns the bend and a cost in palm lengths including a preference for
+  bending the joints together. `FingerBend` uses degrees from straight for each link. Pass that
+  bend directly to `At` and `Clearance`. Use `Fold` once when reading the final angles to draw
+  a short chain. Its middle joint takes 42% of the difference from the last angle.
+- `ThumbTo` returns the directions, roll axes and remaining miss in palm lengths. Use `Roll`
+  for known directions. `Oppose` searches for a common centre with room between two rigid
+  pads. Supply pad lengths as fractions of the first links, depths and radius in palm lengths,
+  and preferred angles in degrees. `Separate` fits the spacing between adjacent fingers.
+- `Wrap` closes the links in order against an `IPointGap`. Give the transform from palm lengths
+  to drawn metres, the three skin radii in metres and the range of each joint relative to the
+  preceding link in degrees. The returned bend again measures each link from straight.
 
 ## Contact with bodies
 

@@ -7,7 +7,7 @@ namespace Ape.Posing;
 /// What a head drag holds and how the body follows the moved head: the back leans to it, as long as it was, and the hips take
 /// what the lean can't cover; the anchors then hold as in a hip drag (<see cref="HipSolver"/>). Pure.
 /// </summary>
-public static class HeadSolver
+public static partial class HeadSolver
 {
     /// <summary>What a head drag holds until the user changes it: both feet. The arms ride with the body.</summary>
     public static readonly ImmutableArray<string> Defaults = [PinChains.FootL, PinChains.FootR];

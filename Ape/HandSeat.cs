@@ -14,6 +14,133 @@ public static class HandSeat {
     private const int Nearest = 4;   // (a sample's height: from this many of the skin's points nearest it)
     private const float Spread = 0.05f;   // (the samples with skin near: spread over the palm this well at least, for a plane - see Seat)
 
+    /// <summary>Gap in drawn metres to the nearest five oriented points. For many trials of the same patch
+    /// prepare a <see cref="Posing.HandPatch"/> once with scratch space.</summary>
+    public static float Gap(ReadOnlySpan<Vector3> points, ReadOnlySpan<Vector3> normals, Vector3 at, float signedWithin) =>
+        new Posing.HandPatch(points, normals, signedWithin).Gap(at);
+
+    /// <summary>
+    /// The mean facing within radius (metres), the tangent along which it changes most and how strongly the
+    /// patch curves that way (0 to 1). Only normals facing the given side count, so a folded edge keeps its
+    /// outside. False below six points. A flat patch has no preferred tangent.
+    /// </summary>
+    public static bool Principal(ReadOnlySpan<Vector3> points, ReadOnlySpan<Vector3> normals, Vector3 at, Vector3 normal,
+        float radius, out Vector3 facing, out Vector3 along, out float roundness) {
+        facing = along = default;
+        roundness = 0;
+        if(!(radius > 0) || !float.IsFinite(radius + at.LengthSquared() + normal.LengthSquared())) return false;
+        int length = Math.Min(points.Length, normals.Length), count = 0;
+        var sum = Vector3.Zero;
+        for(var i = 0; i < length; i++) {
+            var d = Vector3.Distance(points[i], at);
+            if(d > radius || Vector3.Dot(normals[i], normal) <= 0) continue;
+            sum += normals[i] * (1 - d / radius * 0.5f);
+            count++;
+        }
+        if(count < 6 || !(sum.LengthSquared() >= 1e-8f)) return false;
+        facing = Vector3.Normalize(sum);
+        // A wider patch for curvature. On a dome no one direction wins, even with a large spread.
+        var wide = radius * 1.8f;
+        float xx = 0, xy = 0, xz = 0, yy = 0, yz = 0, zz = 0;
+        count = 0;
+        for(var i = 0; i < length; i++) {
+            if(Vector3.Distance(points[i], at) > wide || Vector3.Dot(normals[i], normal) <= 0) continue;
+            var dn = normals[i] - facing;
+            xx += dn.X * dn.X; xy += dn.X * dn.Y; xz += dn.X * dn.Z;
+            yy += dn.Y * dn.Y; yz += dn.Y * dn.Z; zz += dn.Z * dn.Z;
+            count++;
+        }
+        Vector3 Apply(Vector3 p) => new(xx * p.X + xy * p.Y + xz * p.Z, xy * p.X + yy * p.Y + yz * p.Z, xz * p.X + yz * p.Y + zz * p.Z);
+        var v = Vector3.Cross(facing, Vector3.UnitY);
+        v = v.LengthSquared() > 1e-10f ? Vector3.Normalize(v) : Vector3.UnitX;
+        for(var k = 0; k < 8; k++) {
+            var next = Apply(v);
+            if(next.LengthSquared() < 1e-12f) return true;
+            v = Vector3.Normalize(next);
+        }
+        var flat = v - facing * Vector3.Dot(v, facing);
+        along = flat.LengthSquared() > 1e-10f ? Vector3.Normalize(flat) : v;
+        var total = xx + yy + zz;
+        var most = Vector3.Dot(v, Apply(v));
+        var oneWay = total > 1e-12f ? Math.Clamp((2 * most - total) / total / 0.5f, 0, 1) : 0;
+        roundness = Math.Clamp((total / count - 0.02f) / 0.12f, 0, 1) * oneWay;
+        return true;
+    }
+
+    /// <summary>
+    /// One side's radial distance at the given quantile, in metres. Supply the side's eligible points and a
+    /// unit axis. At least four must lie within both limits. Scratch holds one float per accepted point.
+    /// </summary>
+    public static bool Band(ReadOnlySpan<Vector3> points, Vector3 origin, Vector3 axis, float halfLength,
+        float radius, float quantile, Span<float> scratch, out float width) {
+        width = 0;
+        if(!(quantile is >= 0 and <= 1) || !(axis.LengthSquared() > 1e-10f)) return false;
+        var count = 0;
+        foreach(var point in points) {
+            var off = point - origin;
+            var t = Vector3.Dot(off, axis);
+            if(MathF.Abs(t) > halfLength) continue;
+            var distance = (off - axis * t).Length();
+            if(!(distance <= radius)) continue;
+            if(count == scratch.Length) return false;
+            scratch[count++] = distance;
+        }
+        if(count < BodyOpening.Fewest) return false;
+        scratch[..count].Sort();
+        width = scratch[Math.Min(count - 1, (int)(count * quantile))];
+        return true;
+    }
+
+    /// <summary>
+    /// Weighted centre and mean radius of a section about a unit axis in model metres. The nearest points
+    /// along it count most. For a bent section pass each point's signed distance along the original line
+    /// from this section in <paramref name="distances"/>. False with fewer than six points in the band.
+    /// </summary>
+    public static bool Ring(ReadOnlySpan<Vector3> points, Vector3 origin, Vector3 axis, float halfLength,
+        out Vector3 centre, out float radius, ReadOnlySpan<float> distances = default) {
+        centre = default;
+        radius = 0;
+        if(!(halfLength > 0) || !(axis.LengthSquared() > 1e-10f) || !distances.IsEmpty && distances.Length != points.Length) return false;
+        var sum = Vector3.Zero;
+        float weights = 0;
+        int count = 0;
+        for(var i = 0; i < points.Length; i++) {
+            var w = Weight(distances.IsEmpty ? Vector3.Dot(points[i] - origin, axis) : distances[i]);
+            if(w <= 0) continue;
+            sum += points[i] * w;
+            weights += w;
+            count++;
+        }
+        if(count < 6 || !(weights > 0)) return false;
+        var middle = sum / weights;
+        float far = 0;
+        for(var i = 0; i < points.Length; i++) {
+            var w = Weight(distances.IsEmpty ? Vector3.Dot(points[i] - origin, axis) : distances[i]);
+            if(w <= 0) continue;
+            var off = points[i] - middle;
+            far += (off - axis * Vector3.Dot(off, axis)).Length() * w;
+        }
+        if(!float.IsFinite(far / weights)) return false;
+        (centre, radius) = (middle, far / weights);
+        return true;
+
+        float Weight(float along) {
+            var near = MathF.Max(0, 1 - MathF.Abs(along) / halfLength);
+            return near * near;
+        }
+    }
+
+    /// <summary>
+    /// One correction of a width multiplier. Widths and the lower bound on the denominator are in metres.
+    /// Step limits the ratio this time, bounds the result. Keep that multiplier for the next measurement.
+    /// </summary>
+    public static float CorrectWidth(float current, float measured, float requested, float gain, Vector2 step, Vector2 bounds, float minimum = 0) {
+        var scale = MathF.Max(requested, minimum);
+        if(!(scale > 0)) return current;
+        var off = (requested - measured) / scale;
+        return Math.Clamp(current * Math.Clamp(1 + gain * off, step.X, step.Y), bounds.X, bounds.Y);
+    }
+
     /// <summary>How far <paramref name="p"/> is out of the skin (below 0: inside it), from the skin's points within
     /// <paramref name="reach"/> of it - each one's height along its own facing, the nearest counting most. NaN: none that near.</summary>
     public static float HeightAbove(ReadOnlySpan<Vector3> at, ReadOnlySpan<Vector3> facing, Vector3 p, float reach) {
