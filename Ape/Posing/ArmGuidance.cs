@@ -179,14 +179,15 @@ public static partial class ArmPlacer
     }
 
     /// <summary>Apply wrist bend, side and twist in degrees, then axial upper and forearm turns.
-    /// The upper turn affects only its skin. The forearm carries the hand and helpers. Pass measured model axes when available.</summary>
+    /// The upper turn affects only its skin. The forearm carries the hand and helpers. Fingers and palm are model directions,
+    /// by default those of the hand bone: X on either arm, and -Z on the left or Z on the right. Pass measured ones when available.</summary>
     public static PlacedArm Adjust(ArmBones bones, in PlacedArm placed, Vector3 wristDegrees, Vector2 axialDegrees,
         Vector3 fingers = default, Vector3 palm = default)
     {
         if (!placed.Found || !ValidArm(placed.Arm) || !float.IsFinite(wristDegrees.LengthSquared() + axialDegrees.LengthSquared() +
             fingers.LengthSquared() + palm.LengthSquared())) return default;
         var a = placed.Arm;
-        palm = Unit(palm, Vector3.Transform(Vector3.UnitY, a.Hand));
+        palm = Unit(palm, Vector3.Transform(-bones.Out * Vector3.UnitZ, a.Hand));
         if (fingers == default) fingers = Vector3.Transform(Vector3.UnitX, a.Hand);
         var along = Across(fingers, palm) ?? Across(Vector3.UnitX, palm) ?? Vector3.UnitZ;
         var sideways = Unit(Vector3.Cross(palm, along), Vector3.UnitZ);

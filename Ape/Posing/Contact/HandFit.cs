@@ -74,8 +74,8 @@ public static partial class HandShapes
 
                 var space = new FitSpace(palm, chain, goal, rest, limits, solids, planes);
                 var point = palm.Point(goal.Point);
-                var aim = thumb ? space.Thumb(finger, point, pad)
-                    : space.Aim(finger, goal.Weight == 0 ? default : Search(finger, point, pad, space).Bend);
+                var aim = space.Blend(finger, goal.Weight == 0 ? default : thumb ? space.Thumb(finger, point, pad)
+                    : new(Search(finger, point, pad, space).Bend, default, default), pad);
                 var fit = space.Place(finger, aim, pad, turns.Slice(count - bones.Length, bones.Length));
                 if (!float.IsFinite(fit.Miss + fit.Depth)) return default;
                 sum += fit.Point;
@@ -150,6 +150,9 @@ public static partial class HandShapes
         internal Links(ThumbReach thumb) : this(thumb.First, thumb.Second, thumb.Second, thumb.Across, thumb.SecondAcross) { }
     }
 
+    // The whole reach of a finger as its bend, or of a thumb as the ways of its two links, all in palm axes.
+    private readonly record struct Reached(FingerBend Bend, Vector3 First, Vector3 Second);
+
     private readonly ref struct FitSpace
     {
         internal readonly PalmFrame Palm;
@@ -174,42 +177,77 @@ public static partial class HandShapes
 
         internal bool Constrained => !limits.IsEmpty || !solids.IsEmpty || !planes.IsEmpty;
 
-        internal Links Aim(FingerMeasure finger, FingerBend reach)
+        /// <summary>The goal's share of the way from the supplied pose to the reach. Both can be clear with something between them:
+        /// then the nearest share that is clear, or the one least deep.</summary>
+        internal Links Blend(FingerMeasure finger, in Reached reach, float pad)
         {
-            var bend = finger.Fold(new(Vector3.Lerp(goal.Bend * (180 / MathF.PI), reach.Degrees, goal.Weight),
-                float.Lerp(goal.Spread * (180 / MathF.PI), reach.SpreadDegrees, goal.Weight)));
+            var best = At(finger, reach, goal.Weight);
+            if (!Constrained || goal.Weight is 0 or 1) return best;
+            float depth = Place(finger, best, pad, default).Depth;
+            const float step = .05f;
+            for (float by = step; depth > 0 && by < 1; by += step)
+                for (int way = 1; way >= -1 && depth > 0; way -= 2)
+                {
+                    float share = goal.Weight + way * by;
+                    if (share <= -step || share >= 1 + step) continue;
+                    share = Math.Clamp(share, 0, 1);
+                    var trial = At(finger, reach, share);
+                    float into = Place(finger, trial, pad, default).Depth;
+                    if (into >= depth) continue;
+                    (best, depth) = (trial, into);
+                    if (into > 0) continue;
+                    // Back toward the share asked for, as far as it stays clear.
+                    float near = goal.Weight + way * (by - step);
+                    for (int i = 0; i < 6; i++)
+                    {
+                        float middle = (near + share) / 2;
+                        trial = At(finger, reach, middle);
+                        if (Place(finger, trial, pad, default).Depth > 0) near = middle;
+                        else (share, best) = (middle, trial);
+                    }
+                }
+            return best;
+        }
+
+        private Links At(FingerMeasure finger, in Reached reach, float weight) => chain.Finger == HandFinger.Thumb
+            ? ThumbLinks(finger, reach.First, reach.Second, Palm.Direction(Unit(goal.Normal, Palm.Y)), weight) : Aim(finger, reach.Bend, weight);
+
+        internal Links Aim(FingerMeasure finger, FingerBend reach, float weight)
+        {
+            var bend = finger.Fold(new(Vector3.Lerp(goal.Bend * (180 / MathF.PI), reach.Degrees, weight),
+                float.Lerp(goal.Spread * (180 / MathF.PI), reach.SpreadDegrees, weight)));
             return new(FingerBend.Way(bend.Degrees.X, bend.SpreadDegrees), FingerBend.Way(bend.Degrees.Y, bend.SpreadDegrees),
                 FingerBend.Way(bend.Degrees.Z, bend.SpreadDegrees), bend.Across, bend.Across);
         }
 
-        internal Links Thumb(FingerMeasure finger, Vector3 point, float pad)
+        internal Reached Thumb(FingerMeasure finger, Vector3 point, float pad)
         {
             var press = Palm.Direction(Unit(goal.Normal, Palm.Y));
             var reach = ThumbTo(finger, point, press, pad);
-            var best = goal.Weight == 1 ? new Links(reach) : ThumbLinks(finger, reach.First, reach.Second, press);
-            if (!Constrained || goal.Weight == 0) return best;
-            var fit = Place(finger, best, pad, default);
+            var best = new Reached(default, reach.First, reach.Second);
+            if (!Constrained) return best;
+            var fit = Place(finger, new(reach), pad, default);
             if (fit.Depth == 0) return best;
             // Swing the knuckle about the same reach before giving up contact.
             var axis = Unit(point - finger.Root, finger.Rest);
             for (int i = 1; i < 16; i++)
             {
                 var by = Quaternion.CreateFromAxisAngle(axis, i * MathF.Tau / 16);
-                var trial = ThumbLinks(finger, Vector3.Transform(reach.First, by), Vector3.Transform(reach.Second, by), press);
-                var next = Place(finger, trial, pad, default);
+                var trial = new Reached(default, Vector3.Transform(reach.First, by), Vector3.Transform(reach.Second, by));
+                var next = Place(finger, ThumbLinks(finger, trial.First, trial.Second, press, 1), pad, default);
                 if (next.Depth < fit.Depth || next.Depth == fit.Depth && next.Miss < fit.Miss) (best, fit) = (trial, next);
             }
             return best;
         }
 
-        private Links ThumbLinks(FingerMeasure finger, Vector3 first, Vector3 second, Vector3 press)
+        private Links ThumbLinks(FingerMeasure finger, Vector3 first, Vector3 second, Vector3 press, float weight)
         {
-            if (goal.Weight < 1)
+            if (weight < 1)
             {
                 var d = goal.Bend * (180 / MathF.PI);
                 float spread = goal.Spread * (180 / MathF.PI);
-                first = Vector3.Lerp(FingerBend.Way(d.X, spread), first, goal.Weight);
-                second = Vector3.Lerp(FingerBend.Way(d.Y, spread), second, goal.Weight);
+                first = Vector3.Lerp(FingerBend.Way(d.X, spread), first, weight);
+                second = Vector3.Lerp(FingerBend.Way(d.Y, spread), second, weight);
             }
             return new(Roll(finger.Rest, first, second, press));
         }

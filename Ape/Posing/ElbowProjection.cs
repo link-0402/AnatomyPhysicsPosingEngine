@@ -11,6 +11,18 @@ public record struct ProjectedElbow
     internal Vector3 Line { get; set; }
     internal int Facing { get; set; }
     internal int Over { get; set; }
+
+    /// <summary>Say how far the arm really went, in degrees, when it took less than the swing last returned. The drag goes on
+    /// from there. Otherwise it stays off by the difference. Side is the one given to Projected.</summary>
+    public void Kept(float degrees, MotionSide side)
+    {
+        float back = ElbowSolver.Wrap(degrees - Swing);
+        if (!float.IsFinite(back) || MathF.Abs(back) < .05f) return;
+        Way = Vector3.Transform(Way, Quaternion.CreateFromAxisAngle(Line, back * (side == MotionSide.Left ? 1 : -1) * ArmRig.Degree));
+        Swing = ElbowSolver.Wrap(degrees);
+        Jumping = false;
+        Over = 0;
+    }
 }
 
 public static partial class ElbowSolver
@@ -26,7 +38,10 @@ public static partial class ElbowSolver
     }
 
     /// <summary>Follow a dragged spot a fraction along the forearm, taking its direction along with the arm.
-    /// Eye is in model space. Subtract the initial mouse offset from target before calling.</summary>
+    /// Eye is in model space. Subtract the initial mouse offset from target before calling.
+    /// DrawnDegrees is the swing the arm in start was drawn with. While it agrees with the state's to about a degree, the
+    /// direction followed settles on the drawn elbow. Leave it out while the two differ, and call
+    /// <see cref="ProjectedElbow.Kept"/> when the arm took less than this returned.</summary>
     public static float Projected(in ArmTurns start, Matrix4x4 projection, Vector2 viewport, Vector2 target,
         Vector3? eye, float along, MotionSide side, float scale, float seconds, ElbowRoom room, ref ProjectedElbow state,
         float? drawnDegrees = null)

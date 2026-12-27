@@ -8,6 +8,21 @@ namespace Ape.Posing;
 public readonly record struct ArmPresentation(Vector3 UpperDegrees, Vector3 ForeDegrees, Vector2 UpperRange,
     Vector2 FacingRange, Vector2 ForeRange);
 
+/// <summary>When an arm may be held forward and how far it bends, in degrees. new() has the usual figures, default has none.</summary>
+public readonly record struct ArmPresentRule()
+{
+    /// <summary>The most the elbow bends in all, from straight.</summary>
+    public float BendMost { get; init; } = 130;
+    /// <summary>The bend an arm may already have before it counts toward the one asked for.</summary>
+    public float BendFree { get; init; } = 30;
+    /// <summary>How far the upper arm must hang for it, from none to all of it, as the cosine to straight down.</summary>
+    public Vector2 DownRange { get; init; } = new(.6f, .85f);
+    /// <summary>The elbow's bend over which it is given up, from all of it to none.</summary>
+    public Vector2 FoldRange { get; init; } = new(60, 100);
+    /// <summary>How near the drawn turn must come to the predicted one to count as there.</summary>
+    public float Arrived { get; init; } = .2f;
+}
+
 /// <summary>Keep per arm. All angles are degrees and velocity is degrees per second. Reset to default on a discontinuity.</summary>
 public record struct ArmPresentHistory
 {
@@ -44,9 +59,12 @@ public static partial class ArmPlacer
     }
 
     /// <summary>Reach a hand-local contact in model metres, then correct the facing by at most faceMost radians and reach once more.
-    /// For normal-only alignment supply the hand-local normal. Writes three parent-first moves for upper, fore and hand.</summary>
+    /// For normal-only alignment supply the hand-local normal. Writes three parent-first moves for upper, fore and hand.
+    /// The goal's swing is degrees outward, for the arm the bones or the side name. With keepPlane the elbow stays in the plane the arm
+    /// already bends in, so the swing is ignored and its elbow direction only counts for a straight arm.</summary>
     public static bool ReachPalm(in ArmTurns start, in PalmGoal goal, bool keepPlane, float near, float far, float faceMost,
-        Span<ReachMove> moves, out float miss, ArmBones? bones = null, Vector3 localNormal = default, float faceShare = 1)
+        Span<ReachMove> moves, out float miss, ArmBones? bones = null, Vector3 localNormal = default, float faceShare = 1,
+        MotionSide side = MotionSide.Left)
     {
         miss = 0;
         if (!ValidArm(start) || moves.Length < 3 || !ValidTurn(goal.Hand) || !(near >= 0 && far >= near && faceMost >= 0) ||
@@ -68,7 +86,8 @@ public static partial class ArmPlacer
             {
                 var line = target - shoulder;
                 var way = Unit(line, Vector3.UnitZ);
-                var pole = Vector3.Transform(goal.Elbow, Quaternion.CreateFromAxisAngle(way, goal.Swing * ArmRig.Degree * (bones?.Out ?? 1)));
+                var pole = Vector3.Transform(goal.Elbow, Quaternion.CreateFromAxisAngle(way, goal.Swing * ArmRig.Degree *
+                    ((bones?.Left ?? side == MotionSide.Left) ? 1 : -1)));
                 target = shoulder + way * Math.Clamp(line.Length(), near, far);
                 if (!TwoBone.Toward(shoulder, elbow, wrist, target, pole, out first, out _, out var bend)) return false;
                 second = bend * first;
@@ -120,8 +139,9 @@ public static partial class ArmPlacer
     /// coming lets it set out. Both sets of three moves start at the input arm and end with the elbow helper.</summary>
     public static bool Present(in ArmTurns start, Vector3 requestedDegrees, bool attached, bool coming, float seconds,
         ref ArmPresentHistory history, Span<ReachMove> predicted, Span<ReachMove> shown,
-        ArmBones? bones = null, MotionSide side = MotionSide.Left, float spring = 10)
+        ArmBones? bones = null, MotionSide side = MotionSide.Left, float spring = 10, ArmPresentRule? rule = null)
     {
+        var by = rule ?? new();
         if (!ValidArm(start) || predicted.Length < 3 || shown.Length < 3 || predicted.Overlaps(shown) ||
             !float.IsFinite(requestedDegrees.LengthSquared() + seconds + spring + history.Speed.LengthSquared() +
                 history.Turn.LengthSquared() + history.Drawn.LengthSquared())) return false;
@@ -132,10 +152,10 @@ public static partial class ArmPlacer
         var bent = MathF.Acos(Math.Clamp(Vector3.Dot(way, Vector3.Normalize(start.Wrist - start.Elbow)), -1, 1)) * 180 / MathF.PI;
         var down = Vector3.Dot(way, -up);
         var ahead = MathF.Atan2(Vector3.Dot(way, front), down) * 180 / MathF.PI;
-        var room = MathF.Max(0, 130 - bent);
+        var room = MathF.Max(0, by.BendMost - bent);
         var want = new Vector3(MathF.Max(0, requestedDegrees.X - MathF.Max(0, ahead)),
-            Math.Clamp(requestedDegrees.Y - MathF.Max(0, bent - 30), 0, room), requestedDegrees.Z) *
-            (Ramp(down, new(.6f, .85f)) * (1 - Ramp(bent, new(60, 100))));
+            Math.Clamp(requestedDegrees.Y - MathF.Max(0, bent - by.BendFree), 0, room), requestedDegrees.Z) *
+            (Ramp(down, by.DownRange) * (1 - Ramp(bent, by.FoldRange)));
         if (!history.Known && !attached) history.Turn = want;
         history.Known = true;
         history.There |= attached;
@@ -146,7 +166,7 @@ public static partial class ArmPlacer
         var push = (history.Speed + (history.Drawn - to) * spring) * dt;
         history.Drawn = to + (history.Drawn - to + push) * fade;
         history.Speed = (history.Speed - push * spring) * fade;
-        history.There |= Vector3.Distance(history.Drawn, history.Turn) < .2f;
+        history.There |= Vector3.Distance(history.Drawn, history.Turn) < by.Arrived;
         if (history.There) history.Turn = history.Drawn;
         history.Turn = history.Turn with { Y = MathF.Min(history.Turn.Y, room) };
         history.Drawn = history.Drawn with { Y = MathF.Min(history.Drawn.Y, room) };
@@ -170,7 +190,7 @@ public static partial class ArmPlacer
     }
 
     /// <summary>Learn a strike once at contact. Speed is metres per second in the supplied arm's space.
-    /// The chest's X points outwards when calculating round. Shares assign speed to the elbow and wrist.</summary>
+    /// The chest has X left, Y up and Z forward for either arm. Say which arm it is to StrikeMoves. Shares assign speed to the elbow and wrist.</summary>
     public static ArmStrike Strike(in ArmTurns start, Vector3 palmAt, Vector3 fingers, Vector3 palm, Vector3 normal,
         float speed, float elbowShare, float wristShare)
     {
@@ -203,12 +223,14 @@ public static partial class ArmPlacer
     }
 
     /// <summary>Travel contains the sampled wrist, elbow and upper speed integrals in seconds, then round in radians.
-    /// Recoil is metres, kick is radians. Writes three parent-first branch moves equivalent to turning the wrist first.</summary>
+    /// Recoil is metres, kick is radians. Normal is the target's current one, of any length, for a target that turns while the hand
+    /// is on its way. Without it the one learned stays. Writes three parent-first branch moves equivalent to turning the wrist first.</summary>
     public static int StrikeMoves(in ArmStrike strike, in ArmTurns current, Vector4 travel, float recoil, Span<ReachMove> moves,
-        ArmBones? bones = null, MotionSide side = MotionSide.Left, float kick = 0)
+        ArmBones? bones = null, MotionSide side = MotionSide.Left, float kick = 0, Vector3 normal = default)
     {
-        if (!strike.Found || !ValidArm(current) || moves.Length < 3 || !float.IsFinite(travel.LengthSquared() + recoil + kick)) return 0;
-        var normal = strike.Normal;
+        if (!strike.Found || !ValidArm(current) || moves.Length < 3 ||
+            !float.IsFinite(travel.LengthSquared() + recoil + kick + normal.LengthSquared())) return 0;
+        normal = Unit(normal, strike.Normal);
         var palm = current.Wrist + Vector3.Transform(strike.Contact, current.Hand);
         var axis = Unit(Vector3.Cross(palm - current.Shoulder, normal), Vector3.UnitX);
         var thumb = Vector3.Transform(strike.Thumb, current.Hand);

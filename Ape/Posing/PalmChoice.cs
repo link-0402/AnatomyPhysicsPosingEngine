@@ -209,7 +209,7 @@ public static partial class ArmPlacer
             HandSeat.Frame(n, f, out var x, out var y, out var across);
             if ((f - y * Vector3.Dot(f, y)).LengthSquared() <= 1e-10f)
             {
-                x = GripUnit(Vector3.Cross(y, Vector3.UnitX), Vector3.UnitY);
+                x = TwoBone.Unit(Vector3.Cross(y, Vector3.UnitX), Vector3.UnitY);
                 across = Vector3.Cross(y, x);
             }
             return new(x.X, x.Y, x.Z, 0, y.X, y.Y, y.Z, 0, -across.X, -across.Y, -across.Z, 0, 0, 0, 0, 1);
@@ -227,25 +227,22 @@ public static partial class ArmPlacer
         var meant = flat.LengthSquared() > 1e-8f ? Vector3.Normalize(flat) : reach;
         var axis = Vector3.Normalize(facing);
         float angle = Round(reach, meant, axis);
-        return GripUnit(Vector3.Transform(reach, Quaternion.CreateFromAxisAngle(axis, angle * sure)), fingers);
+        return TwoBone.Unit(Vector3.Transform(reach, Quaternion.CreateFromAxisAngle(axis, angle * sure)), fingers);
     }
 
     /// <summary>Carry a radial frame from its rest axis to the current unit axis, including through vertical.</summary>
     public static (Vector3 X, Vector3 Y) GripFrame(Vector3 restAxis, Vector3 up, Vector3 axis)
     {
         if (!(axis.LengthSquared() is > 1e-10f and < float.PositiveInfinity)) return default;
-        restAxis = GripUnit(restAxis, Vector3.UnitZ);
+        restAxis = TwoBone.Unit(restAxis, Vector3.UnitZ);
         var initial = Vector3.Cross(up, restAxis);
         if (initial.LengthSquared() <= 1e-10f)
             initial = Vector3.Cross(MathF.Abs(restAxis.Y) < .9f ? Vector3.UnitY : Vector3.UnitZ, restAxis);
         initial = Vector3.Normalize(initial);
-        var x = GripUnit(Vector3.Transform(initial, TowardHand(restAxis, axis)), initial);
-        x = GripUnit(x - axis * Vector3.Dot(x, axis), initial);
+        var x = TwoBone.Unit(Vector3.Transform(initial, TowardHand(restAxis, axis)), initial);
+        x = TwoBone.Unit(x - axis * Vector3.Dot(x, axis), initial);
         return (x, Vector3.Cross(axis, x));
     }
-
-    private static Vector3 GripUnit(Vector3 v, Vector3 fallback) =>
-        v.LengthSquared() > 1e-10f ? Vector3.Normalize(v) : fallback;
 
     /// <summary>
     /// Choose a signed turn from a fixed starting direction, in radians. Returns the angle eased
@@ -340,8 +337,8 @@ public static partial class ArmPlacer
         var way = Vector3.Normalize(reach);
         float axial = Vector3.Dot(way, arc.Axis);
         var across = way - arc.Axis * axial;
-        var down = GripUnit(-arc.Y - arc.Axis * Vector3.Dot(-arc.Y, arc.Axis), -arc.Y);
-        var hand = GripUnit(across + down * .2f, down);
+        var down = TwoBone.Unit(-arc.Y - arc.Axis * Vector3.Dot(-arc.Y, arc.Axis), -arc.Y);
+        var hand = TwoBone.Unit(across + down * .2f, down);
         float handed = side == MotionSide.Right ? 1 : -1;
         float slant = Math.Clamp(arc.TiltDegrees + 10 * MathF.Abs(axial), 0, 30) * MathF.PI / 180;
         float start = MathF.Atan2(Vector3.Dot(hand, arc.Y), Vector3.Dot(hand, arc.X));
@@ -382,7 +379,7 @@ public static partial class ArmPlacer
         else history.Turn = 0;
         history.Side = from;
         float around = EaseAround(want, sign, seconds, ref history);
-        hand = GripUnit(arc.X * MathF.Cos(around) + arc.Y * MathF.Sin(around), hand);
+        hand = TwoBone.Unit(arc.X * MathF.Cos(around) + arc.Y * MathF.Sin(around), hand);
         seconds = MathF.Max(0, seconds);
         PickThumb(arc.Axis, hand, handed, way.Y, axial, thumb, seconds, ref history);
         var contact = GripContact(arc, hand, history.Thumb, handed, slant);
@@ -395,8 +392,8 @@ public static partial class ArmPlacer
                 var old = history.Start;
                 var turn = PalmTurn(old.Fingers, old.Facing, contact.Fingers, contact.Facing);
                 var part = Quaternion.Slerp(Quaternion.Identity, turn, MotionMath.SmoothStep(t));
-                var face = GripUnit(Vector3.Transform(old.Facing, part), contact.Facing);
-                var fingers = GripUnit(Vector3.Transform(old.Fingers, part), contact.Fingers);
+                var face = TwoBone.Unit(Vector3.Transform(old.Facing, part), contact.Facing);
+                var fingers = TwoBone.Unit(Vector3.Transform(old.Fingers, part), contact.Fingers);
                 contact = new(arc.At - face * arc.Outward - fingers * arc.Along, face, fingers);
             }
         }
@@ -434,8 +431,8 @@ public static partial class ArmPlacer
     private static PalmContact GripContact(in GripArc arc, Vector3 hand, int sign, float handed, float slant)
     {
         var thumb = arc.Axis * sign;
-        var face = GripUnit(Vector3.Cross(thumb * handed, hand), arc.X);
-        var fingers = GripUnit(hand * MathF.Cos(slant) + thumb * MathF.Sin(slant), hand);
+        var face = TwoBone.Unit(Vector3.Cross(thumb * handed, hand), arc.X);
+        var fingers = TwoBone.Unit(hand * MathF.Cos(slant) + thumb * MathF.Sin(slant), hand);
         return new(arc.At - face * arc.Outward - fingers * arc.Along, face, fingers);
     }
 
@@ -446,7 +443,7 @@ public static partial class ArmPlacer
         internal GripAim Aim(float radians)
         {
             float angle = start + radians;
-            var hand = GripUnit(arc.X * MathF.Cos(angle) + arc.Y * MathF.Sin(angle), arc.X);
+            var hand = TwoBone.Unit(arc.X * MathF.Cos(angle) + arc.Y * MathF.Sin(angle), arc.X);
             return AimGrip(arm, GripContact(arc, hand, sign, handed, slant), Quaternion.Identity, 1);
         }
 
@@ -463,7 +460,7 @@ public static partial class ArmPlacer
         var delta = Follow(arm.Hang, arm.Pivot, goal.Point, arm.Rule, previousFollow, blend);
         var moved = Turn(arm.Hang, arm.Pivot, delta);
         // Turning the hand moves the wrist too. Each trial needs its own elbow.
-        var line = GripUnit(Wrist(goal) - moved.Shoulder, -Vector3.UnitY);
+        var line = TwoBone.Unit(Wrist(goal) - moved.Shoulder, -Vector3.UnitY);
         var bend = arm.Steady ?? Vector3.Transform(arm.Start.Elbow - arm.Start.Shoulder, delta);
         bend -= line * Vector3.Dot(bend, line);
         if (!arm.Steady.HasValue)
@@ -471,8 +468,8 @@ public static partial class ArmPlacer
             bend -= arm.Rule.Up * arm.ElbowDrop * MathF.Max(bend.Length(), .05f);
             bend -= line * Vector3.Dot(bend, line);
         }
-        var pole = GripUnit(bend, GripUnit(Vector3.Cross(line, Vector3.UnitX), -arm.Rule.Up));
-        pole = GripUnit(arm.Preferred - line * Vector3.Dot(arm.Preferred, line), pole);
+        var pole = TwoBone.Unit(bend, TwoBone.Unit(Vector3.Cross(line, Vector3.UnitX), -arm.Rule.Up));
+        pole = TwoBone.Unit(arm.Preferred - line * Vector3.Dot(arm.Preferred, line), pole);
         if (arm.ElbowDegrees != 0)
             pole = Vector3.Transform(pole, Quaternion.CreateFromAxisAngle(line, arm.ElbowDegrees * MathF.PI / 180));
         return new(moved, goal with { Elbow = pole }, delta, shift);

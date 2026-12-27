@@ -9,6 +9,7 @@ static class HandFitTests
         void Check(string name, bool ok) => check("static hand: " + name, ok, "");
         foreach (bool tips in new[] { true, false }) Measured(tips, Check);
         Local(Check);
+        Partial(check);
     }
 
     static bool Near(Vector3 a, Vector3 b) => Vector3.Distance(a, b) < 2e-5f;
@@ -85,15 +86,73 @@ static class HandFitTests
         check($"sampled clearance, tips {tips}", index.Clearance(wrap, above, above + Vector3.UnitZ) is > .099f and <= .10001f);
     }
 
-    static void Local(Action<string, bool> check)
+    static PoseRig Rig()
     {
         static MotionTransform At(float x, float z = 0) => MotionTransform.Identity with { Position = new(x, 0, z) };
-        var rig = new PoseRig("hand", [
+        return new("hand", [
             new("j_te_l", -1, MotionTransform.Identity),
             new("helper", 0, At(.1f, .025f) with { Rotation = Quaternion.CreateFromAxisAngle(Vector3.UnitX, .5f) }),
             new("j_hito_a_l", 1, MotionTransform.Identity), new("j_hito_b_l", 2, At(.05f)), new("iv_hito_c_l", 3, At(.028f)),
             new("j_naka_a_l", 0, At(.1f)), new("j_naka_b_l", 5, At(.05f)),
             new("j_oya_a_l", 0, At(.03f, .03f)), new("j_oya_b_l", 7, At(.07f))]);
+    }
+
+    // A weight between 0 and 1 is that share of the way from the supplied pose to the full reach, with something to stay clear of or without.
+    static void Partial(Action<string, bool, string> check)
+    {
+        var rig = Rig();
+        var hand = HandRig.For(rig, MotionSide.Left)!;
+        var rest = rig.RestModel();
+        foreach (var finger in new[] { HandFinger.Index, HandFinger.Thumb })
+        {
+            bool thumb = finger == HandFinger.Thumb;
+            int first = thumb ? 7 : 2, links = thumb ? 2 : 3;
+            var goal = new FingerGoal(finger, thumb ? new(.085f, .045f, .045f) : new(.13f, .055f, .025f), Vector3.UnitY, Vector3.UnitX,
+                new(.1f, .2f, .3f), 0, 1) { Radius = .002f };
+            HandFit Fit(float weight, ReadOnlySpan<Sweep> solids, out Vector3[] ways)
+            {
+                var turns = new Quaternion[rest.Length];
+                var fit = HandShapes.Fit(hand, rest, [goal with { Weight = weight }], [], solids, [], turns);
+                ways = new Vector3[links];
+                var turn = thumb ? Quaternion.Identity : rest[1].Rotation;
+                for (int i = 0; i < links; i++) ways[i] = Vector3.Transform(Vector3.UnitX, turn *= turns[first + i]);
+                return fit;
+            }
+            static float Angle(Vector3 a, Vector3 b) => MathF.Acos(Math.Clamp(Vector3.Dot(a, b), -1, 1)) * 180 / MathF.PI;
+            float off = 0, step = 0, before = 0;
+            bool rises = true;
+            Fit(0, [], out var from);
+            Fit(1, [], out var to);
+            float all = Angle(from[1], to[1]);
+            foreach (float weight in new[] { .25f, .5f, .75f, 1 })
+            {
+                Fit(weight, [], out var free);
+                Fit(weight, [Sweep.Ball(new(5, 0, 0), .01f)], out var far);
+                for (int i = 0; i < links; i++) off = MathF.Max(off, Angle(free[i], far[i]));
+                float share = Angle(from[1], far[1]) / all;
+                step = MathF.Max(step, MathF.Abs(share - weight));
+                rises &= share > before;
+                before = share;
+            }
+            check($"static hand: a share of the reach is the same with something far off, {finger}", off < 1.5f, $"{off:F1} degrees apart at most");
+            check($"static hand: the bend grows in step with the weight, {finger}", all > 25 && rises && step < .06f, $"{all:F0} degrees in all, {step:F3} off at most");
+
+            float deep = 0, moved = 0;
+            foreach (float weight in new[] { .4f, .5f, .6f })
+            {
+                var open = Fit(weight, [], out _);
+                var kept = Fit(weight, [Sweep.Ball(open.Point + .002f * Vector3.UnitY, .002f)], out _);
+                deep = MathF.Max(deep, kept.Found ? kept.Depth : 1);
+                moved = MathF.Max(moved, Vector3.Distance(kept.Point, open.Point));
+            }
+            check($"static hand: a share of the reach stays out of what's in its way and close to it, {finger}", deep == 0 && moved is > .001f and < .012f,
+                $"{deep * 1000:F1} mm deep, {moved * 1000:F1} mm aside");
+        }
+    }
+
+    static void Local(Action<string, bool> check)
+    {
+        var rig = Rig();
         var hand = HandRig.For(rig, MotionSide.Left)!;
         var rest = rig.RestModel();
         var turns = new Quaternion[rest.Length];

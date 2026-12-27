@@ -27,7 +27,10 @@ public static partial class ArmPlacer
     }
 
     /// <summary>Move only the displayed arm out of the picture. Use a chest frame with X out, Y up, Z forward,
-    /// scaled to a .46 metre arm and shoulder at (.13, 0, 0). Keep next per view. Run the initial search off the drawing thread.</summary>
+    /// scaled to a .46 metre arm and shoulder at (.13, 0, 0). Keep next per view. Run the initial search off the drawing thread.
+    /// Fingers is their direction in that frame, by default the hand's X as on a left hand's bone. Give it for a frame with another
+    /// finger axis and for a right arm: reflecting a right hand with <see cref="MotionMirror"/> leaves its fingers along -X.
+    /// The same reflection takes the displayed hand back.</summary>
     public static bool OutsideView(in ArmHang hang, in ArmTurns actual, in ViewVolume view, in ArmViewHistory previous,
         out ArmViewHistory next, out ArmAsked display, float seconds = 1f / 60, Vector3 fingers = default)
     {
@@ -51,7 +54,7 @@ public static partial class ArmPlacer
         var pole = ElbowWay(TwoBone.Unit(goal - hang.Shoulder, Vector3.UnitZ), swing + shown.W);
         var (elbow, wrist) = search.Bend(goal, swing + shown.W, hang.Upper, hang.Fore);
         var away = ViewArm.HandAway(TwoBone.Unit(wrist - elbow, Vector3.UnitZ), shot, wrist);
-        if (fingers == default) fingers = Vector3.Transform(Vector3.UnitZ, actual.Hand);
+        if (fingers == default) fingers = Vector3.Transform(Vector3.UnitX, actual.Hand);
         var hand = Quaternion.Normalize(TwoBone.Between(fingers, away) * actual.Hand);
         next = new() { Move = solved, Shown = shown, Turn = turn };
         display = new(goal, hand, pole, 0);

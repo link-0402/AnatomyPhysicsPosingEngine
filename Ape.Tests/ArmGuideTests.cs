@@ -150,11 +150,80 @@ static class ArmGuideTests
         var strike = ArmPlacer.Strike(straight, straight.Wrist + .06f * Z, Z, X, -X, 3, .42f, .13f);
         Test("strike levers", Math.Abs(strike.Elbow - .42f * 3 / .2f) < .001f && Math.Abs(strike.Wrist + .13f * 3 / .06f) < .001f &&
             ArmPlacer.StrikeMoves(strike, straight, new(.01f, 0, .01f, .1f), 0, moves) > 0);
+        // An upper arm hanging down with the elbow at a right angle: three quarters of the way from 60 to 100 degrees.
+        float Lifted(Vector3 asked, ArmPresentRule? rule, out float bend)
+        {
+            var anew = new ArmPresentHistory();
+            ArmPlacer.Present(start, asked, false, true, .016f, ref anew, moves, shown, rule: rule);
+            bend = anew.Turn.Y;
+            return 2 * MathF.Acos(Math.Clamp(MathF.Abs(moves[0].Rotation.W), 0, 1)) / D;
+        }
+        const float left3 = 1 - .75f * .75f * (3 - 2 * .75f);
+        var usual = Lifted(new(45, 80, 0), null, out var bent0);
+        Test("the usual rule for holding an arm forward", MathF.Abs(usual - 45 * left3) < .05f && MathF.Abs(bent0 - 20 * left3) < .01f &&
+            Lifted(new(45, 80, 0), new(), out var bent1) == usual && bent1 == bent0);
+        var free = Lifted(new(45, 80, 0), new() { FoldRange = new(100, 120), BendMost = 115, BendFree = 50 }, out var bent2);
+        Test("a rule of one's own for holding an arm forward", MathF.Abs(free - 45) < .05f && MathF.Abs(bent2 - 25) < .01f);
+        // A bent left arm across the body and the right arm that mirrors it, both on a chest with X left.
+        ArmTurns leftArm = new(I, new(.1f, 0, 0), I, new(.17f, -.22f, .08f), I, new(.13f, -.12f, .27f), I);
+        var rightArm = new ArmTurns(I, Mirrored(leftArm.Shoulder), I, Mirrored(leftArm.Elbow), I, Mirrored(leftArm.Wrist), I);
+        static Vector3 Mirrored(Vector3 v) => v with { X = -v.X };
+        static bool Mirrors(ReachMove[] a, ReachMove[] b) => Enumerable.Range(0, 3).All(i =>
+            MathF.Abs(Quaternion.Dot(MotionMirror.Rotation(a[i].Rotation), b[i].Rotation)) > .999999f);
+        var other3 = new ReachMove[3];
+        Vector3 palmAt = leftArm.Wrist + new Vector3(.01f, .02f, .06f), palmWay = Vector3.Normalize(new Vector3(-.9f, .1f, .2f));
+        var struck = Vector3.Normalize(new Vector3(.2f, .8f, -.5f));
+        var leftStrike = ArmPlacer.Strike(leftArm, palmAt, Z, palmWay, struck, 3, .42f, .13f);
+        var rightStrike = ArmPlacer.Strike(rightArm, Mirrored(palmAt), Z, Mirrored(palmWay), Mirrored(struck), 3, .42f, .13f);
+        Test("a right arm strikes as the mirror of the left with the chest's X left for both", MathF.Abs(leftStrike.Round) > .2f &&
+            MathF.Abs(leftStrike.Round - rightStrike.Round) < 1e-5f &&
+            ArmPlacer.StrikeMoves(leftStrike, leftArm, new(.03f, .02f, .04f, .15f), 0, moves) == 3 &&
+            ArmPlacer.StrikeMoves(rightStrike, rightArm, new(.03f, .02f, .04f, .15f), 0, other3, side: MotionSide.Right) == 3 && Mirrors(moves, other3));
+        // The target turned with the whole arm since the strike was learned: the same moves, turned as well.
+        var turnedBy = Quaternion.CreateFromYawPitchRoll(.3f, .5f, -.2f);
+        Vector3 Carried(Vector3 v) => Vector3.Transform(v, turnedBy);
+        var carriedArm = new ArmTurns(turnedBy, Carried(leftArm.Shoulder), turnedBy, Carried(leftArm.Elbow), turnedBy, Carried(leftArm.Wrist), turnedBy);
+        ArmPlacer.StrikeMoves(leftStrike, leftArm, new(.03f, .02f, .04f, .15f), .004f, moves);
+        Test("a strike follows a target that turns on the way", ArmPlacer.StrikeMoves(leftStrike, carriedArm, new(.03f, .02f, .04f, .15f), .004f, other3,
+            normal: 2 * Carried(struck)) == 3 && Enumerable.Range(0, 3).All(i => MathF.Abs(Quaternion.Dot(other3[i].Rotation,
+                Quaternion.Normalize(turnedBy * moves[i].Rotation * Quaternion.Inverse(turnedBy)))) > .999999f));
+        ArmPlacer.StrikeMoves(leftStrike, leftArm, new(.03f, .02f, .04f, .15f), .004f, other3, normal: struck);
+        Test("and the normal it was learned with changes nothing", Enumerable.Range(0, 3).All(i =>
+            MathF.Abs(Quaternion.Dot(moves[i].Rotation, other3[i].Rotation)) > .9999999f));
+        var touch = new PalmGoal(new(.05f, -.02f, .3f), I, .06f * Z, new(.2f, -1, 0), 40);
+        Test("a right arm without bones swings outward too", ArmPlacer.ReachPalm(leftArm, touch, false, 0, .45f, 0, moves, out _) &&
+            ArmPlacer.ReachPalm(rightArm, touch with { Point = Mirrored(touch.Point), Elbow = Mirrored(touch.Elbow) }, false, 0, .45f, 0, other3, out _,
+                side: MotionSide.Right) && Mirrors(moves, other3));
+        Test("a reach in the arm's own plane takes no swing", ArmPlacer.ReachPalm(leftArm, touch, true, 0, .45f, 0, moves, out _) &&
+            ArmPlacer.ReachPalm(leftArm, touch with { Swing = 0 }, true, 0, .45f, 0, other3, out _) && moves.Take(3).SequenceEqual(other3));
         Test("palm miss at full extension", ArmPlacer.ReachPalm(start, new(Z, I, default, -Y, 0), false,
             0, .45f, 0, moves, out var miss) && Math.Abs(miss - .551f) < .0001f);
         Test("no projection behind the eye", ElbowSolver.Projected(start, default, new(400), new(50), default, 8, new(-90, 90)) == 8);
         var swing = ElbowSolver.Projected(new(I, default, I, X, I, Z, I), Matrix4x4.Identity, new(400), new(200, 0), default, 0, new(-180, 180));
         Test("projected drag recovers globally", MathF.Abs(swing - 90) < 1);
+        foreach (var side in new[] { MotionSide.Left, MotionSide.Right })
+        {
+            // The picture looks along the arm's line, so a swing is an angle on the screen.
+            float sign = side == MotionSide.Left ? 1 : -1;
+            Vector3 On(float degrees) => .25f * new Vector3(MathF.Cos(degrees * D), sign * MathF.Sin(degrees * D), 0);
+            var pull = new ProjectedElbow();
+            float Drag(float to, float drawn, int frames)
+            {
+                var arm = new ArmTurns(I, default, I, On(drawn), I, .4f * Z, I);
+                var at = On(to) with { Z = 0 };
+                float got = 0;
+                for (int i = 0; i < frames; i++)
+                    got = ElbowSolver.Projected(arm, Matrix4x4.Identity, new(400), new(200 * (1 + at.X), 200 * (1 - at.Y)), null, 0, side, 1, .016f,
+                        new(-180, 180), ref pull);
+                return got;
+            }
+            Drag(0, 0, 1);
+            var asked = Drag(60, 0, 20);
+            pull.Kept(40, side);
+            var held = pull.Swing;
+            var on = Drag(50, 40, 20);
+            check($"arm guide: a drag the arm went only part of goes on from there {side}", MathF.Abs(asked - 60) < 1 && held == 40 && MathF.Abs(on - 50) < 1, $"asked {asked:F1}, kept {held:F1}, then {on:F1} of 50");
+        }
         Test("four passes keep a perpendicular grip", ArmPlacer.FitAxis(hang, .35f * Z, X, -Y, new(.06f, .03f), out var axis) &&
             MathF.Abs(Vector3.Dot(Vector3.Transform(Z, axis.Hand), X)) < .0001f);
         var visible = ArmPlacer.OutsideView(hang, start, view, default, out var previous, out var first);
@@ -162,6 +231,32 @@ static class ArmGuideTests
             ArmPlacer.OutsideView(hang, start, view, previous, out var next, out var display, .016f) && next.Turn == 1 &&
             next.Move is { } move && Vector3.Distance(display.Wrist, Vector3.Lerp(first.Wrist, start.Wrist +
                 new Vector3(move.X, move.Y, move.Z), 1 - MathF.Exp(-.016f * 16))) < .00001f);
+        // A hand bone's fingers go along its X on either arm.
+        var tilted = start with { Hand = Quaternion.CreateFromYawPitchRoll(-1.2f, .3f, .4f) };
+        var along = Vector3.Transform(X, tilted.Hand);
+        ArmPlacer.OutsideView(hang, tilted, view, default, out _, out var given, fingers: along);
+        Test("without a finger direction the view goes by the hand's X", ArmPlacer.OutsideView(hang, tilted, view, default, out _, out var plain) && plain == given);
+        foreach (var side in new[] { "_l", "_r" })
+        {
+            var rig = PosingTests.Read.Value.Idle.Rig;
+            var handed = ArmBones.For(rig, "j_te" + side)!;
+            var pose = ArmPlacer.Bend(handed, hang, start.Wrist, -Y, handed.Zero.HandRest);
+            Vector3 At(string bone) => rig.Bones.First(b => b.Name == bone + side).Reference.Position;
+            var toward = Vector3.Normalize(At("j_naka_a"));
+            var face = Vector3.Normalize(Vector3.Cross(At("j_hito_a") - At("j_ko_a"), toward));
+            if (Vector3.Dot(face, At("j_oya_a")) < 0) face = -face;
+            // Bend, side and twist in turn.
+            var least = new[] { 30 * X, 30 * Y, 30 * Z }.Min(by => MathF.Abs(Quaternion.Dot(ArmPlacer.Adjust(handed, pose, by, default).Arm.Hand,
+                ArmPlacer.Adjust(handed, pose, by, default, Vector3.Transform(toward, pose.Arm.Hand), Vector3.Transform(face, pose.Arm.Hand)).Arm.Hand)));
+            check($"arm guide: a wrist turns about the measured hand's axes by default {side}", pose.Found && least > .999f, $"{least:F5}");
+        }
+        // A right hand whose fingers point the mirrored way. In the frame with X outward its turn has them on -X, so they are given.
+        var rightHand = Quaternion.Normalize(MotionMirror.Rotation(tilted.Hand) * Quaternion.CreateFromAxisAngle(Z, MathF.PI));
+        var fingers = MotionMirror.Position(Vector3.Transform(X, rightHand));
+        Test("a right arm's view is the mirror of the left's", Vector3.Distance(fingers, along) < 1e-6f &&
+            ArmPlacer.OutsideView(hang, tilted with { Hand = MotionMirror.Rotation(rightHand) }, view, default, out _, out var right2, fingers: fingers) &&
+            right2.Wrist == given.Wrist && Vector3.Distance(Vector3.Transform(X, MotionMirror.Rotation(right2.Hand)),
+                MotionMirror.Position(Vector3.Transform(X, given.Hand))) < 1e-5f);
 
         void Frame()
         {

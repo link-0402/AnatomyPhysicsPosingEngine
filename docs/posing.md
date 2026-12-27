@@ -564,24 +564,33 @@ outward normal and direction into the support. Keep the returned swing in radian
 
 `ElbowSolver.Projected` takes a model-to-clip matrix, viewport size and target in pixels from its top left. The result and
 `ElbowRoom` use degrees. The simple call finds a target angle. Keep a `ProjectedElbow` for a continuing drag with paced recovery.
+When the arm takes less than the swing returned, call `state.Kept(degrees, side)` with what it took, so the drag goes on from there.
 An unprojectable circle leaves the previous angle alone.
 
 `ComfortableSwing` and `OutsideView` use a separate chest frame scaled to a .46 metre arm, shoulder at (.13, 0, 0), X outward.
-Supply the camera axes in that frame. Keep the returned `ArmViewHistory` for the displayed arm only. Start the five-seed search
+Supply the camera axes in that frame. The hand's fingers go along its X, as on a left hand's bone, unless you pass their direction.
+For a right arm reflect positions with `MotionMirror.Position` and the hand with `MotionMirror.Rotation`. The reflected turn has the
+fingers on -X, so pass `fingers: MotionMirror.Position(Vector3.Transform(Vector3.UnitX, hand))` as well. Reflect the displayed arm
+the same way to take it back. Keep the returned `ArmViewHistory` for the displayed arm only. Start the five-seed search
 on a worker and pass elapsed seconds for the subsequent eased displacements. The display has no effect on the actual grip.
 `FitAxis` takes the signed axis across the fingers, a bend pole, and the two grip offsets in metres. Its hand frame has fingers
 on Z and the palm normal on Y. Use `MotionMath.FrameTurn` from the measured hand axes to apply this to another wrist basis.
 `Adjust` takes wrist bend, side and twist, then upper and forearm twist in degrees. The upper twist affects that bone alone.
+It works in model space. By default the fingers go along the hand bone's X and the palm faces its -Z on the left arm, Z on the right.
+Pass both directions for a hand from `FitAxis` or `ArmSample`.
 
 `ReachPalm`, `Present` and `StrikeMoves` write three parent-first branch rotations in model space. Supply `ArmBones` for rig indices.
 Without it the indices 0, 1, 2 and 3 mean upper, forearm, hand and elbow helper. Skip a missing helper (-1).
 
 - `ReachPalm` carries a hand-local contact in metres and can correct facing once. Its turn cap is radians. It reports the final miss in metres.
+  Without `ArmBones` give the side, or a right arm's elbow swings inward. With `keepPlane` the swing is ignored.
 - `Presentation` uses the caller's rest-space ramps and desired angles. `Present` takes the whole-degree result and a body frame
   with X left, Y up and Z forward. Keep one history. The predicted and drawn moves both start at the input arm and end with the helper.
   Restore the input before switching between them and refresh any dependent surface after applying either set.
-- `Strike` learns the levers once at contact. `StrikeMoves` takes the sampled wrist, elbow and upper arm speed integrals in seconds,
-  round in radians and recoil in metres. The motion clock and curves belong to the caller.
+  The bend it stops at and the arms it leaves alone are an `ArmPresentRule`. Leave it out for the usual one, or start from `new()`.
+- `Strike` learns the levers once at contact. Its body frame has X left for a right arm too, and `StrikeMoves` is told the side.
+  `StrikeMoves` takes the sampled wrist, elbow and upper arm speed integrals in seconds, round in radians and recoil in metres.
+  The motion clock and curves belong to the caller. Pass the target's current `normal` if it turns while the hand is on its way.
 
 For branch blending, pass full model buffers indexed by bone and a parent-first subset in `order`. Use a separate result.
 `MotionMath.BlendBranch` preserves goal-local offsets for unowned bones. Keep speed across a reversal of `Rise`.
@@ -968,7 +977,8 @@ float curl = HandShapes.Curl(samples, model, hinges, drawn, skin,
   two ends before bisecting and uses full hinge shares in both directions. Pass `openingShare: 1`
   to `CurlMoves` for this search.
 
-`Ape.HandSeat.Gap` asks the same question as `HandPatch.Gap` for one point. The nearest five
+`Ape.HandSeat.Gap` is `HandPatch.Gap` for a single point and goes through the whole patch for it. Prepare a
+`HandPatch` with scratch space to ask more often, as for the fingers of a hand. The nearest five
 oriented points give a signed gap within the chosen distance and an unsigned distance farther
 away. `Principal` takes the points and their outward normals and finds the facing, tangent of
 greatest curvature and roundness on the chosen side of a fold.
@@ -997,6 +1007,7 @@ var fit = HandShapes.Fit(hand, rest, goals, limits, solids, planes, local);
 
 - `Pad` is the fraction along the last link. The defaults are .72 for a finger and .62 for the
   thumb. Use 1 for a tip. Weight runs from the supplied bend and spread at 0 to full reach at 1.
+  The full reach is found first and then blended. A partial weight that would end up in a solid takes the nearest clear share.
   Supply the three angles from straight and the spread toward the index side in radians.
 - Give a constrained joint one `FingerConstraint` with its rest axis in model space and limits
   in radians relative to rest. Static hinges turn independently, so the curl share is unused.

@@ -44,7 +44,7 @@ public readonly ref struct HandPatch : IPointGap
     /// <summary>
     /// Gap to the mean of the nearest five points in this cell and its neighbours. Negative inside.
     /// Beyond the signed range the edge of a patch says nothing about which side a point is on.
-    /// No neighbour gives a clear gap of one and a half cells.
+    /// No neighbour gives a clear gap of one and a half cells. For one question about a patch there is <see cref="HandSeat.Gap"/>.
     /// </summary>
     public float Gap(Vector3 point)
     {
