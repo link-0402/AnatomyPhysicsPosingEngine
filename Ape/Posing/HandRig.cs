@@ -24,6 +24,8 @@ public sealed record HandChain(HandFinger Finger, ImmutableArray<int> Bones, Imm
 {
     // The last joint has no child to aim by. Keep its way at rest, and each joint's roll against the knuckles.
     internal ImmutableArray<(Vector3 Along, Vector3 Across)> Frames { get; init; }
+    // The first local turn can be relative to a helper between wrist and knuckle.
+    internal int Parent { get; init; }
 }
 
 /// <summary>
@@ -94,7 +96,8 @@ public sealed record HandRig(MotionSide Side, int Wrist, ImmutableArray<HandChai
                 frames.Add((Local(way, chain[i]), Local(knuckles - way * Vector3.Dot(knuckles, way), chain[i])));
             }
             chains.Add(new HandChain(finger, [.. chain], axes.MoveToImmutable(), Local(palm, chain[0]),
-                spread * MathF.Sign(Vector3.Dot(Vector3.Cross(palm, along), across))) { Frames = frames.MoveToImmutable() });
+                spread * MathF.Sign(Vector3.Dot(Vector3.Cross(palm, along), across)))
+                { Frames = frames.MoveToImmutable(), Parent = bones[chain[0]].Parent });
             if (finger == HandFinger.Thumb)
                 acrossAxis = Local(middle * MathF.Sign(Vector3.Dot(Vector3.Cross(middle, along), palm)), chain[0]);
         }

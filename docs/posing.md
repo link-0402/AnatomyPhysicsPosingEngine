@@ -692,6 +692,51 @@ For the lower fifth use `quantile: .2f` and average the two results only when bo
 `CorrectWidth` updates a multiplier from the measured and requested widths in metres. Keep the
 returned multiplier until the next measurement.
 
+## Fitting a static hand
+
+Run `HandShapes.Fit` on a worker with a hand prepared by `HandRig.For` and the measured rest pose
+in model space. It keeps no history. Supply one goal per finger you want to pose. Positions,
+skin radii and distances are in model metres. Normal points in the direction of pressure. The
+thumb rolls its pad toward it, carrying the roll to the next joint without adding twist.
+
+```csharp
+FingerGoal[] goals = [
+    new(HandFinger.Index, point, press, along, default, 0, 1) { Pad = 1, Radius = .006f },
+    new(HandFinger.Thumb, opposite, -press, along, default, 0, 1) { Radius = .007f }
+];
+var fit = HandShapes.Fit(hand, rest, goals, limits, solids, planes, local);
+```
+
+- `Pad` is the fraction along the last link. The defaults are .72 for a finger and .62 for the
+  thumb. Use 1 for a tip. Weight runs from the supplied bend and spread at 0 to full reach at 1.
+  Supply the three angles from straight and the spread toward the index side in radians.
+- Give a constrained joint one `FingerConstraint` with its rest axis in model space and limits
+  in radians relative to rest. Static hinges turn independently, so the curl share is unused.
+  A `Sweep` excludes a tapered segment or sphere. A plane excludes its negative half-space.
+  The search prefers less penetration, then a closer reach. It checks each digit independently.
+- `local` receives absolute rotations at the fitted skeleton indices. Missing fingers are
+  skipped. Failure leaves the buffer alone. A reachable pose can still miss a goal or intersect
+  a surface. Check `Miss` and `Depth` for the worst residuals. `Point` averages the fitted pad
+  centres. The first fitted goal supplies the pressure normal and tangent, made perpendicular.
+
+For searches over many possible contact points, measure each finger once with `FingerMeasure.From`.
+Use the wrist as origin and the distance to the middle knuckle as one palm length. X runs to
+that knuckle, Y out of the palm and Z toward the index side on either hand. Pass a null last
+joint for a short chain. The estimated middle and end lengths are .50 and .30 of the first
+link. A thumb has two links, with the second estimated at .30 of the first.
+
+- `HandShapes.Reach` returns the bend and a cost in palm lengths including a preference for
+  bending the joints together. `FingerBend` uses degrees from straight for each link. Pass that
+  bend directly to `At` and `Clearance`. Use `Fold` once when reading the final angles to draw
+  a short chain. Its middle joint takes 42% of the difference from the last angle.
+- `ThumbTo` returns the directions, roll axes and remaining miss in palm lengths. Use `Roll`
+  for known directions. `Oppose` searches for a common centre with room between two rigid
+  pads. Supply pad lengths as fractions of the first links, depths and radius in palm lengths,
+  and preferred angles in degrees. `Separate` fits the spacing between adjacent fingers.
+- `Wrap` closes the links in order against an `IPointGap`. Give the transform from palm lengths
+  to drawn metres, the three skin radii in metres and the range of each joint relative to the
+  preceding link in degrees. The returned bend again measures each link from straight.
+
 ## Contact with bodies
 
 ```csharp
