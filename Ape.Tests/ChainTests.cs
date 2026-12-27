@@ -73,8 +73,10 @@ static class ChainTests
         var obstacle = .11f * Z - .02f * Y;
         Sweep[] obstacles = [Sweep.Ball(obstacle)];
         Span<Vector3> result = stackalloc Vector3[3];
+        // A constant span literal in the loop loads a field handle on each call in Debug.
+        ReadOnlySpan<float> fractions = stackalloc float[] { 0, 1 };
         float was = float.NaN;
-        bool ok = PinSolver.ClearArc(rest, lengths, radii, obstacles, -Y, 1.2f, result, shape, [0, 1], [], ref was, out var clear);
+        bool ok = PinSolver.ClearArc(rest, lengths, radii, obstacles, -Y, 1.2f, result, shape, fractions, [], ref was, out var clear);
         // The middle and end of the first link, followed by a vertical last link.
         bool Free(float angle)
         {
@@ -95,7 +97,7 @@ static class ChainTests
         float last = was;
         long start = GC.GetAllocatedBytesForCurrentThread();
         for (int i = 0; i < 10; i++)
-            ok &= PinSolver.ClearArc(rest, lengths, radii, obstacles, -Y, 1.2f, result, shape, [0, 1], [], ref was, out clear);
+            ok &= PinSolver.ClearArc(rest, lengths, radii, obstacles, -Y, 1.2f, result, shape, fractions, [], ref was, out clear);
         long bytes = GC.GetAllocatedBytesForCurrentThread() - start;
         check("arc: resume from the last angle without allocating", ok && clear && MathF.Abs(last - was) < .25f * degree &&
             bytes == 0, $"{bytes} B");
