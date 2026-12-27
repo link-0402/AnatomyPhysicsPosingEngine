@@ -28,6 +28,24 @@ public static partial class BodyReach
     public const int BackMoves = 5;
     private const float Degree = MathF.PI / 180;
 
+    // Take out three quarters of the roll at the waist, then three quarters of what remains.
+    // Leaving much of it for the chest would carry the head too far sideways.
+    private static Quaternion CounterRoll(Quaternion roll, int i) =>
+        Quaternion.Slerp(Quaternion.Identity, Quaternion.Conjugate(roll), i == 0 ? .75f : i == 1 ? .1875f : .0625f);
+
+    // The reach turns the lower joints after levelling, carrying the counter-turn's axis with them.
+    private static Quaternion CounterRoll(Quaternion roll, int i, Quaternion below) =>
+        below * CounterRoll(roll, i) * Quaternion.Conjugate(below);
+
+    private static ReachResult Balance(in ReachFrame frame, ReachResult legs, Span<ReachMove> moves, Quaternion roll)
+    {
+        if (!legs.Found || roll == Quaternion.Identity)
+            return legs;
+        for (int i = 0; i < 3; i++)
+            moves[LegMoves + i] = new(frame.Rig.Back[i], default, CounterRoll(roll, i));
+        return legs with { MoveCount = LegMoves + 3 };
+    }
+
     /// <summary>
     /// Bend above the hips. A head goal reserves the back. Otherwise bring each shoulder within its own reach.
     /// Give joints from the bottom up, three for shoulders alone, five including the neck and head, or none for
@@ -35,10 +53,10 @@ public static partial class BodyReach
     /// </summary>
     public static int BendBack(in ReachFrame frame, ReadOnlySpan<ReachGoal> goals, Span<ReachMove> moves,
         Span<ReachMiss> misses, scoped ReadOnlySpan<BackJoint> joints = default) =>
-        BendBack(frame, goals, moves, misses, joints, 0, Quaternion.Identity);
+        BendBack(frame, goals, moves, misses, joints, 0, Quaternion.Identity, Quaternion.Identity);
 
     private static int BendBack(in ReachFrame frame, ReadOnlySpan<ReachGoal> goals, Span<ReachMove> moves,
-        Span<ReachMiss> misses, scoped ReadOnlySpan<BackJoint> joints, float kneeling, Quaternion hinge)
+        Span<ReachMiss> misses, scoped ReadOnlySpan<BackJoint> joints, float kneeling, Quaternion hinge, Quaternion roll)
     {
         if (goals.Length is < 1 or > 3 || misses.Length < goals.Length)
             return 0;
@@ -95,6 +113,9 @@ public static partial class BodyReach
                 at = body + Vector3.Transform(at - body, hinge);
             chain[i] = new(at, joint.Limit) { Turn = hinge };
         }
+        if (roll != Quaternion.Identity)
+            for (int i = 0; i < 3; i++)
+                Rotate(chain, i, CounterRoll(roll, i));
         for (int i = 0; i < chain.Length; i++)
             if (joints[i].Bias != default)
                 Rotate(chain, i, Quaternion.Normalize(joints[i].Bias));
@@ -172,10 +193,12 @@ public static partial class BodyReach
     // Follow the destination's turns from the animation. Aiming again from the moving hips can take
     // the back the other way mid-glide. Replay each turn about its moved joint to measure the actual miss.
     private static void GlideBack(in ReachFrame frame, ReadOnlySpan<ReachGoal> goals, in ReachMove body,
-        Span<ReachMove> turns, Span<ReachMiss> misses, float progress)
+        Span<ReachMove> turns, Span<ReachMiss> misses, float progress, Quaternion fullRoll, Quaternion roll)
     {
         var parent = frame.Model[body.Bone].Position;
         var pivot = new Pivot(parent + body.Translation, 0) { Turn = body.Rotation };
+        var fullBelow = Quaternion.Identity;
+        var below = Quaternion.Identity;
         Pivot chest = default;
         for (int i = 0; i < turns.Length; i++)
         {
@@ -183,7 +206,19 @@ public static partial class BodyReach
             var at = frame.Model[move.Bone].Position;
             pivot.At = pivot.Point(at - parent);
             parent = at;
-            var turn = Quaternion.Normalize(Quaternion.Slerp(Quaternion.Identity, move.Rotation, progress));
+            // The hips finish levelling at touchdown. Only the reach lasts the whole glide.
+            var reach = move.Rotation;
+            if (i < 3 && fullRoll != Quaternion.Identity)
+            {
+                reach *= Quaternion.Conjugate(CounterRoll(fullRoll, i, fullBelow));
+                fullBelow = move.Rotation * fullBelow;
+            }
+            var turn = Quaternion.Normalize(Quaternion.Slerp(Quaternion.Identity, reach, progress));
+            if (i < 3 && roll != Quaternion.Identity)
+            {
+                turn = Quaternion.Normalize(turn * CounterRoll(roll, i, below));
+                below = turn * below;
+            }
             move = move with { Rotation = turn };
             pivot.Turn = Quaternion.Normalize(turn * pivot.Turn);
             if (i == 2)

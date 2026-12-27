@@ -112,6 +112,7 @@ static class BodyReachTests
         Transfer(Check);
         Upright(Check);
         Staggered(Check, idle.Rig, rig, model);
+        LevelHips(check, idle.Rig, rig, idle.Pose);
         Back(Check);
         BackOnRig(Check, idle, rig, lost, one);
         HandSteps(Check, idle, rig);
@@ -1309,6 +1310,125 @@ static class BodyReachTests
         }
         check("a swaying kneel takes as much width as fits", widest > .24f && widest < .26f && worst <= .003f,
             $"widest {widest * 1000:F2} mm, largest extra step {worst * 1000:F2} mm");
+    }
+
+    public static void LevelKnees(PoseRig skeleton, ReachRig rig, MotionTransform[][] poses, float unit,
+        Action<string, bool, string> check)
+    {
+        Span<ReachMove> moves = stackalloc ReachMove[BodyReach.MaxMoves];
+        var target = new KneelTarget(0, 0, .12f, KneeWidth: .185f, LevelHips: 1);
+        ReadOnlySpan<int> upper = [rig.Back[2], rig.Back[4], rig.LeftShoulder, rig.RightShoulder];
+        float depth = 0, shift = 0, width = 0;
+        bool held = poses.Length > 0;
+        foreach (var model in poses)
+        {
+            var frame = new ReachFrame(rig, model, MotionTransform.Identity, unit);
+            var result = BodyReach.Kneel(frame, target, moves);
+            var pose = Apply(skeleton, model, moves[..result.MoveCount]);
+            var left = pose[rig.Left.Knee].Position;
+            var right = pose[rig.Right.Knee].Position;
+            depth = MathF.Max(depth, MathF.Abs(left.Z - right.Z));
+            width = MathF.Max(width, MathF.Abs(left.X - right.X - .185f * unit));
+            held &= result.Found && MathF.Abs(left.Y - .055f * unit) < 1e-5f && MathF.Abs(right.Y - .055f * unit) < 1e-5f &&
+                MathF.Abs(pose[rig.Left.Thigh].Position.Y - pose[rig.Right.Thigh].Position.Y) < 1e-5f;
+            foreach (int i in upper)
+            {
+                held &= SameTurn(pose[i].Rotation, model[i].Rotation);
+                shift = MathF.Max(shift, Vector3.Distance(pose[i].Position - result.Hips,
+                    model[i].Position - model[rig.Body].Position));
+            }
+        }
+        check($"body: {skeleton.Name} upright with level hips", held && depth < .04f && shift < .015f && width < .005f,
+            $"knees {1000 * depth:F2} mm apart in depth, width off {1000 * width:F2} mm, upper body moved {1000 * shift:F2} mm");
+    }
+
+    static void LevelHips(Action<string, bool, string> check, PoseRig skeleton, ReachRig rig, MotionTransform[] model)
+    {
+        var poses = new MotionTransform[201][];
+        for (int i = 0; i < poses.Length; i++)
+        {
+            float sway = MathF.Sin(i * MathF.Tau / 200);
+            var turn = Quaternion.CreateFromYawPitchRoll(.32f * sway, .08f, .22f + .035f * sway);
+            poses[i] = Apply(skeleton, rig.Rest, [new(rig.Body, .02f * sway * Vector3.UnitX, Quaternion.Identity),
+                new(rig.Hips, default, turn)]);
+        }
+        BodyReachMotion.Level(skeleton, rig, poses, check);
+
+        Span<ReachMove> moves = stackalloc ReachMove[BodyReach.MaxMoves];
+        Span<ReachMiss> misses = stackalloc ReachMiss[1];
+        float worst = 0;
+        var last = Vector3.Zero;
+        foreach (var idle in poses)
+        {
+            var moving = new ReachFrame(rig, idle, MotionTransform.Identity);
+            var half = BodyReach.Kneel(moving, new(0, 0, .12f, KneeWidth: .185f, LevelHips: .5f), moves);
+            var now = Apply(skeleton, idle, moves[..half.MoveCount]);
+            var across = idle[rig.Left.Thigh].Position - idle[rig.Right.Thigh].Position;
+            var expected = Quaternion.CreateFromAxisAngle(Vector3.UnitZ, -.5f * MathF.Atan2(across.Y, across.X));
+            if (!half.Found || !SameTurn(moves[0].Rotation, expected))
+                throw new InvalidDataException("Lost half the hip tilt");
+            var knee = now[rig.Right.Knee].Position;
+            if (last != default)
+                worst = MathF.Max(worst, Vector3.Distance(last, knee));
+            last = knee;
+        }
+        check("body: a partly level knee stays on its side as the hips trade the lead", worst < .04f,
+            $"largest step {1000 * worst:F2} mm");
+
+        var frame = new ReachFrame(rig, model, MotionTransform.Identity);
+        var target = new KneelTarget(0, 0, .12f, LevelHips: 1);
+        var end = BodyReach.Kneel(frame, target, moves);
+        var level = Apply(skeleton, model, moves[..end.MoveCount]);
+        var span = level[rig.Left.Thigh].Position - level[rig.Right.Thigh].Position;
+        var bounds = new ReachBounds(0, LevelHips: 1);
+        ReadOnlySpan<ReachGoal> hips = [new(ReachPoint.Hips, end.Hips)];
+        var choice = BodyReach.Solve(frame, hips, bounds, moves, misses);
+        var pose = choice.Next.Posture.GetValueOrDefault();
+        var kept = BodyReach.Solve(frame, hips, bounds, moves, misses, choice.Next);
+        var replay = BodyReach.SolvePosture(frame, hips, new(0), pose, moves, misses);
+        check("body: a chosen kneel keeps level hips without a width", end.Found && MathF.Abs(span.Y) < 1e-5f &&
+            MathF.Abs(level[rig.Left.Knee].Position.X - level[rig.Right.Knee].Position.X - span.X) < .002f &&
+            pose.LevelHips == 1 && kept.Next.Posture == pose && Near(replay.Hips, end.Hips) &&
+            replay.MoveCount == BodyReach.LegMoves + 3, $"{pose}");
+
+        const float hinge = .47f;
+        ReadOnlySpan<ReachGoal> head = [new(ReachPoint.HeadPoint, new(0, .8f, .5f))];
+        Span<BackJoint> held = stackalloc BackJoint[BodyReach.BackMoves];
+        held.Clear();
+        var full = BodyReach.SolvePosture(frame, head, bounds, pose, moves, misses, joints: held, hinge: hinge);
+        var bowed = Apply(skeleton, model, moves[..full.MoveCount]);
+        var forward = Quaternion.CreateFromAxisAngle(Vector3.UnitX, hinge);
+        check("body: the back gives up just the roll, even with no bend left", full.Found && full.Hinge == hinge &&
+            SameTurn(bowed[rig.Back[2]].Rotation, forward * model[rig.Back[2]].Rotation) &&
+            Near(misses[0].At, bowed[rig.Back[4]].Position) &&
+            MathF.Abs(bowed[rig.Left.Thigh].Position.Y - bowed[rig.Right.Thigh].Position.Y) < 1e-5f &&
+            moves.Slice(BodyReach.LegMoves, 3).ToArray().All(m => m.Rotation != Quaternion.Identity), "");
+        var glide = default(ReachGlide);
+        held[0] = new(0, forward);
+        var step = BodyReach.Glide(frame, head, bounds, pose, .5f, moves, misses, ref glide, held);
+        var midway = Apply(skeleton, model, moves[..step.MoveCount]);
+        var halfBow = Quaternion.CreateFromAxisAngle(Vector3.UnitX, hinge / 2);
+        check("body: at touchdown the hips are level and the bow is halfway there", step.Found &&
+            SameTurn(midway[rig.Back[2]].Rotation, halfBow * model[rig.Back[2]].Rotation) &&
+            Near(misses[0].At, midway[rig.Back[4]].Position) &&
+            MathF.Abs(midway[rig.Left.Thigh].Position.Y - midway[rig.Right.Thigh].Position.Y) < 1e-5f, "");
+        var saved = moves.ToArray();
+        check("body: bad levelling or too little room for the back writes nothing",
+            !BodyReach.Kneel(frame, target with { LevelHips = float.NaN }, moves).Found &&
+            !BodyReach.Kneel(frame, target, moves[..BodyReach.LegMoves]).Found &&
+            !BodyReach.Solve(frame, hips, bounds with { LevelHips = 1.01f }, moves, misses).Found &&
+            !BodyReach.SolvePosture(frame, hips, bounds, pose with { LevelHips = -.1f }, moves, misses).Found &&
+            moves.SequenceEqual(saved), "");
+        var shown = default(ReachGlide);
+        bool ok = true;
+        long start = GC.GetAllocatedBytesForCurrentThread();
+        for (int i = 0; i <= 100; i++)
+            ok &= BodyReach.Kneel(frame, target with { Transfer = i / 100f }, moves).Found &&
+                BodyReach.Solve(frame, hips, bounds, moves, misses, choice.Next).Found &&
+                BodyReach.SolvePosture(frame, head, bounds, pose, moves, misses, transfer: i / 100f).Found &&
+                BodyReach.Glide(frame, head, bounds, pose, .01f, moves, misses, ref shown).Found;
+        long bytes = GC.GetAllocatedBytesForCurrentThread() - start;
+        check("body: levelling through a transfer allocates nothing", ok && bytes == 0, $"{bytes} B");
     }
 
     static void WidthGlide(Action<string, bool, string> check, PoseRig skeleton, ReachRig rig, MotionTransform[] model, float unit)

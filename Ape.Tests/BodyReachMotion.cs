@@ -9,6 +9,28 @@ static class BodyReachMotion
     {
         using var idle = Fixture.Load(recording);
         var body = idle.Bodies.Single();
+        if (cases == "level")
+        {
+            // Keep the actual hip spacing and live bone scales, even on a short recording.
+            var skeleton = new PoseRig(idle.Header.Label, [.. body.Bones.Take(body.MainBones).Select(b => {
+                var rest = b.Local!.Value;
+                return new RigBone(b.Name, (short)b.Parent, new(rest.T, rest.R, rest.S));
+            })]);
+            int slot = body.SlotOf("in");
+            var poses = new MotionTransform[body.Loaded][];
+            for (int i = 0; i < poses.Length; i++)
+            {
+                var record = body.Record(i);
+                var pose = poses[i] = new MotionTransform[body.MainBones];
+                for (int j = 0; j < pose.Length; j++)
+                {
+                    var bone = record.Bone(slot, j);
+                    pose[j] = new(bone.T, bone.R, bone.S);
+                }
+            }
+            Level(skeleton, ReachRig.Prepare(skeleton), poses, check);
+            return;
+        }
         var bones = body.Bones.Take(body.MainBones).ToDictionary(b => b.Name, b => b.SkeletonIndex);
         var frames = Enumerable.Range(0, body.Loaded).Select(i => Local(body.Record(i))).ToArray();
         if (frames.Length < 100)
@@ -106,6 +128,24 @@ static class BodyReachMotion
             sweep.Report(check);
         foreach (var sweep in hands)
             sweep.Report(check);
+    }
+
+    public static void Level(PoseRig skeleton, ReachRig rig, MotionTransform[][] poses, Action<string, bool, string> check)
+    {
+        float unit = rig.Rest[rig.Body].Position.Y;
+        BodyReachTests.LevelKnees(skeleton, rig, poses, unit, check);
+        foreach (var sweep in new Sweep[] {
+            new("kneel with level hips and rise", Goal.Transfer, level: true),
+            new("level hips on both knees", Goal.Kneel, .002f, level: true),
+            new("transfer to level hips and back", Goal.Glide, sit: 0, level: true),
+            new("level hips past upright and back", Goal.Glide, sit: -12 * MathF.PI / 180, level: true),
+            new("glide with level hips and release", Goal.Head, height: .75f, level: true,
+                destination: new(Sit: 0, KneeAhead: .12f, KneeWidth: .185f, LevelHips: 1)),
+        })
+        {
+            sweep.Run(skeleton, rig, poses, unit);
+            sweep.Report(check);
+        }
     }
 
     // In a fixed upright kneel the target can pass directly under a pivot. Track the head itself,
@@ -270,12 +310,12 @@ static class BodyReachMotion
                 $"idle plus {1000 * worst:F2} mm, {where}");
     }
 
-    enum Goal { Legs, Kneel, Glide, Head, HeadFacing, Marker, Facing, Hand, Both }
+    enum Goal { Legs, Kneel, Transfer, Glide, Head, HeadFacing, Marker, Facing, Hand, Both }
 
     sealed class Sweep(string name, Goal goal, float step = 0, float height = 0, float depth = .5f, float drop = 0,
-        float sit = .72f, ReachPosture? destination = null, bool redirect = false)
+        float sit = .72f, ReachPosture? destination = null, bool redirect = false, bool level = false)
     {
-        readonly float allowance = goal == Goal.Legs ? 2 : goal == Goal.Glide || destination != null ? 20 : 10;
+        readonly float allowance = level ? 40 : goal == Goal.Legs ? 2 : goal == Goal.Glide || destination != null ? 20 : 10;
         float worst;
         string where = "";
 
@@ -286,6 +326,11 @@ static class BodyReachMotion
             int[] watch = [rig.Body, rig.Hips, .. rig.Back, rig.LeftShoulder, rig.RightShoulder,
                 rig.Left.Thigh, rig.Left.Knee, rig.Left.Calf, rig.Left.Ankle, rig.Left.Toe,
                 rig.Right.Thigh, rig.Right.Knee, rig.Right.Calf, rig.Right.Ankle, rig.Right.Toe];
+            if (level)
+            {
+                var index = MotionMath.Index(skeleton);
+                watch = [.. watch, index["j_ude_b_l"], index["j_ude_b_r"], index[PinChains.HandL], index[PinChains.HandR]];
+            }
             var last = new Vector3[watch.Length];
             var way = new Vector3[watch.Length];
             Span<ReachMove> moves = stackalloc ReachMove[BodyReach.MaxMoves];
@@ -293,9 +338,11 @@ static class BodyReachMotion
             Span<ReachGoal> goals = stackalloc ReachGoal[2];
             var state = default(ReachState);
             var shown = default(ReachGlide);
+            var bounds = level ? new ReachBounds(0, KneeWidth: .185f, LevelHips: 1) : new ReachBounds(0);
             var middle = rig.Rest[rig.Body].Position;
             int previous = 0;
-            int ticks = redirect ? 1001 : destination != null ? 601 : goal == Goal.Glide ? Math.Max(401, poses.Length) : poses.Length;
+            bool transferring = goal is Goal.Glide or Goal.Transfer;
+            int ticks = redirect ? 1001 : destination != null ? 601 : transferring ? Math.Max(401, poses.Length) : poses.Length;
             for (int tick = 0; tick < ticks; tick++)
             {
                 // Play short recordings back and forth so the idle never skips at a loop boundary.
@@ -352,11 +399,18 @@ static class BodyReachMotion
                     state = result.Next;
                     count = result.MoveCount;
                 }
+                else if (goal == Goal.Transfer)
+                {
+                    var target = new KneelTarget(0, 0, .12f, Transfer: transfer, KneeWidth: .185f, LevelHips: 1);
+                    var result = BodyReach.Kneel(frame, target, moves, state);
+                    state = result.Next;
+                    count = result.MoveCount;
+                }
                 else if (goal == Goal.Kneel)
                 {
                     var target = new Vector3(0, .52f, .1f) * unit - (i % 2 * step) * Vector3.UnitZ;
                     goals[0] = new(ReachPoint.HeadPoint, target);
-                    var result = BodyReach.Solve(frame, goals[..1], new(0), moves, misses, state);
+                    var result = BodyReach.Solve(frame, goals[..1], bounds, moves, misses, state);
                     if (result.Next.Posture?.Sit == null || i > 0 && result.Next.Posture != state.Posture)
                         throw new InvalidDataException($"{skeleton.Name}, frame {i}: lost kneel {state.Posture} to {result.Next.Posture}");
                     state = result.Next;
@@ -367,7 +421,7 @@ static class BodyReachMotion
                     var target = sit <= 0 ? new Vector3(0, .7f, .6f) : new Vector3(0, .4f, .35f);
                     goals[0] = new(ReachPoint.HeadPoint, target * unit);
                     var kneel = new ReachPosture(Drop: drop, Sit: sit, KneeAhead: .12f);
-                    var result = BodyReach.SolvePosture(frame, goals[..1], new(0), kneel, moves, misses, state, transfer: transfer);
+                    var result = BodyReach.SolvePosture(frame, goals[..1], bounds, kneel, moves, misses, state, transfer: transfer);
                     state = result.Next;
                     count = result.MoveCount;
                 }
@@ -397,9 +451,9 @@ static class BodyReachMotion
                     int bone = watch[j];
                     if (destination != null && stagger == 0 && transfer == 0 && Vector3.Distance(way[j], poses[i][bone].Position) > 1e-5f)
                         throw new InvalidDataException($"{skeleton.Name}, {name}, frame {tick}: did not return to the idle");
-                    if (goal == Goal.Glide || destination != null)
+                    if (transferring || destination != null)
                     {
-                        bool kneel = goal == Goal.Glide || active?.Sit != null;
+                        bool kneel = transferring || active?.Sit != null;
                         bool toe = bone == rig.Left.Toe || bone == rig.Right.Toe;
                         bool ankle = bone == rig.Left.Ankle || bone == rig.Right.Ankle;
                         var pin = poses[i][bone].Position;
