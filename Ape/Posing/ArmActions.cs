@@ -44,9 +44,12 @@ public static partial class ArmPlacer
     }
 
     /// <summary>Reach a hand-local contact in model metres, then correct the facing by at most faceMost radians and reach once more.
-    /// For normal-only alignment supply the hand-local normal. Writes three parent-first moves for upper, fore and hand.</summary>
+    /// For normal-only alignment supply the hand-local normal. Writes three parent-first moves for upper, fore and hand.
+    /// The goal's swing is degrees outward, for the arm the bones or the side name. With keepPlane the elbow stays in the plane the arm
+    /// already bends in, so the swing is ignored and its elbow direction only counts for a straight arm.</summary>
     public static bool ReachPalm(in ArmTurns start, in PalmGoal goal, bool keepPlane, float near, float far, float faceMost,
-        Span<ReachMove> moves, out float miss, ArmBones? bones = null, Vector3 localNormal = default, float faceShare = 1)
+        Span<ReachMove> moves, out float miss, ArmBones? bones = null, Vector3 localNormal = default, float faceShare = 1,
+        MotionSide side = MotionSide.Left)
     {
         miss = 0;
         if (!ValidArm(start) || moves.Length < 3 || !ValidTurn(goal.Hand) || !(near >= 0 && far >= near && faceMost >= 0) ||
@@ -68,7 +71,8 @@ public static partial class ArmPlacer
             {
                 var line = target - shoulder;
                 var way = Unit(line, Vector3.UnitZ);
-                var pole = Vector3.Transform(goal.Elbow, Quaternion.CreateFromAxisAngle(way, goal.Swing * ArmRig.Degree * (bones?.Out ?? 1)));
+                var pole = Vector3.Transform(goal.Elbow, Quaternion.CreateFromAxisAngle(way, goal.Swing * ArmRig.Degree *
+                    ((bones?.Left ?? side == MotionSide.Left) ? 1 : -1)));
                 target = shoulder + way * Math.Clamp(line.Length(), near, far);
                 if (!TwoBone.Toward(shoulder, elbow, wrist, target, pole, out first, out _, out var bend)) return false;
                 second = bend * first;

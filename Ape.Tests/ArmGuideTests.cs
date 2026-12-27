@@ -165,6 +165,12 @@ static class ArmGuideTests
             MathF.Abs(leftStrike.Round - rightStrike.Round) < 1e-5f &&
             ArmPlacer.StrikeMoves(leftStrike, leftArm, new(.03f, .02f, .04f, .15f), 0, moves) == 3 &&
             ArmPlacer.StrikeMoves(rightStrike, rightArm, new(.03f, .02f, .04f, .15f), 0, other3, side: MotionSide.Right) == 3 && Mirrors(moves, other3));
+        var touch = new PalmGoal(new(.05f, -.02f, .3f), I, .06f * Z, new(.2f, -1, 0), 40);
+        Test("a right arm without bones swings outward too", ArmPlacer.ReachPalm(leftArm, touch, false, 0, .45f, 0, moves, out _) &&
+            ArmPlacer.ReachPalm(rightArm, touch with { Point = Mirrored(touch.Point), Elbow = Mirrored(touch.Elbow) }, false, 0, .45f, 0, other3, out _,
+                side: MotionSide.Right) && Mirrors(moves, other3));
+        Test("a reach in the arm's own plane takes no swing", ArmPlacer.ReachPalm(leftArm, touch, true, 0, .45f, 0, moves, out _) &&
+            ArmPlacer.ReachPalm(leftArm, touch with { Swing = 0 }, true, 0, .45f, 0, other3, out _) && moves.Take(3).SequenceEqual(other3));
         Test("palm miss at full extension", ArmPlacer.ReachPalm(start, new(Z, I, default, -Y, 0), false,
             0, .45f, 0, moves, out var miss) && Math.Abs(miss - .551f) < .0001f);
         Test("no projection behind the eye", ElbowSolver.Projected(start, default, new(400), new(50), default, 8, new(-90, 90)) == 8);
