@@ -30,7 +30,7 @@ public record struct ArmPlaceHistory
     internal int? Blocked { get; set; }
     // The wrist and hand requested and the joints actually shown, for pacing a repair.
     internal (Vector3 Wrist, Quaternion Hand) Aim { get; set; }
-    internal (Vector3 Wrist, Vector3 Elbow, Quaternion Hand) Shown { get; set; }
+    internal (Vector3 Shoulder, Vector3 Wrist, Vector3 Elbow, Quaternion Hand) Shown { get; set; }
     /// <summary>The upper arm's roll as the shoulder's helper goes by it, radians: on from the last, not starting anew at a half turn.</summary>
     internal float? Roll { get; set; }
     /// <summary>How the hand was asked to be turned on the forearm, and how it was: its roll and its bend, in radians.</summary>
@@ -162,7 +162,7 @@ public static partial class ArmPlacer
         }
         state.Roll = upperRoll;
         state.Aim = (asked.Wrist, asked.Hand);
-        state.Shown = (bent.Wrist, bent.Elbow, bent.Hand);
+        state.Shown = (bent.Shoulder, bent.Wrist, bent.Elbow, bent.Hand);
         return Whole(arm, bent, hinged, upperRoll, wrist.X, swing, room);
     }
 
