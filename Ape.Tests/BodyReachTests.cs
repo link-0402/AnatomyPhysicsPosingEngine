@@ -1,5 +1,6 @@
 using Ape.Posing;
 using System.Numerics;
+using System.Runtime.InteropServices;
 
 static class BodyReachTests
 {
@@ -228,7 +229,14 @@ static class BodyReachTests
     static void Kneels(Action<string, bool, string> check, PoseRig skeleton, in ReachFrame frame, float height)
     {
         Span<ReachMove> moves = stackalloc ReachMove[BodyReach.LegMoves];
+        Span<ReachMove> replay = stackalloc ReachMove[BodyReach.LegMoves];
+        Span<ReachMiss> misses = stackalloc ReachMiss[1];
         var rig = frame.Rig;
+        // Kneel writes Identity. SolvePosture turns zero radians about the floor's left axis,
+        // which can carry a negative zero even on this level floor.
+        var up = Vector3.UnitY;
+        var forward = Vector3.Cross(up, Vector3.Cross(Vector3.UnitZ, up));
+        var hinge = Quaternion.CreateFromAxisAngle(Vector3.Cross(up, forward), 0);
         var cases = height switch {
             .95f => new[] { (.200f, .526f), (-.090f, .480f), (-.265f, .279f), (-.185f, .335f) },
             1.04f => new[] { (.210f, .571f), (-.113f, .520f), (-.307f, .296f), (-.228f, .365f) },
@@ -238,7 +246,22 @@ static class BodyReachTests
         foreach (var (degrees, spread) in new[] { (-12, 0f), (30, 0f), (68, 0f), (55, .27f) })
         {
             var (ahead, high) = cases[i++];
-            var result = BodyReach.Kneel(frame, new(0, degrees * MathF.PI / 180, .12f, spread), moves);
+            var target = new KneelTarget(0, degrees * MathF.PI / 180, .12f, spread);
+            var result = BodyReach.Kneel(frame, target, moves);
+            var explicitNull = BodyReach.Kneel(frame, target with { KneeWidth = null }, replay);
+            bool direct = explicitNull == result && MemoryMarshal.AsBytes(moves).SequenceEqual(MemoryMarshal.AsBytes(replay));
+            var stance = new ReachPosture(Sit: target.Sit, KneeAhead: .12f, Spread: spread, KneeWidth: null);
+            var same = BodyReach.SolvePosture(frame, [new(ReachPoint.Hips, result.Hips)], new(0, Spread: spread),
+                stance, replay, misses);
+            ReadOnlySpan<ReachMove> bodies = [moves[0], replay[0]];
+            ReadOnlySpan<ReachMove> expected = [
+                new(rig.Body, moves[0].Translation, Quaternion.Identity), new(rig.Body, moves[0].Translation, hinge),
+            ];
+            bool body = MemoryMarshal.AsBytes(bodies).SequenceEqual(MemoryMarshal.AsBytes(expected));
+            bool legs = MemoryMarshal.AsBytes(moves[1..]).SequenceEqual(MemoryMarshal.AsBytes(replay[1..]));
+            check($"no width at {height} and {degrees} degrees replays bit for bit",
+                result.Found && direct && same == result && body && legs,
+                $"direct {direct}, prescribed result {same == result}, body {body}, legs {legs}");
             var pose = Apply(skeleton, frame.Model, moves[..result.MoveCount]);
             var hips = pose[rig.Body].Position / frame.Unit;
             bool held = result.Found && result.SupportError < 1e-5f && Near(result.Hips, hips * frame.Unit);
@@ -373,12 +396,15 @@ static class BodyReachTests
         var saved = moves.ToArray();
         check("kneeling rejects an impossible spread, bad ground and a short buffer without writing",
             !BodyReach.Kneel(frame, target with { Spread = 1 }, moves).Found &&
+            !BodyReach.Kneel(frame, target with { KneeWidth = -.01f }, moves).Found &&
+            !BodyReach.Kneel(frame, target with { KneeWidth = float.NaN }, moves).Found &&
             !BodyReach.Kneel(frame, target with { GroundY = float.NaN }, moves).Found &&
             !BodyReach.Kneel(frame, target, moves[..(BodyReach.LegMoves - 1)]).Found && moves.SequenceEqual(saved), "");
         long before = GC.GetAllocatedBytesForCurrentThread();
         bool ok = true;
         for (int i = 0; i < 100; i++)
             ok &= BodyReach.Kneel(frame, target with { Transfer = i / 100f }, moves).Found &&
+                BodyReach.Kneel(frame, target with { Transfer = i / 100f, KneeWidth = .185f }, moves).Found &&
                 BodyReach.Tiptoe(frame, .04f, moves).Found;
         long bytes = GC.GetAllocatedBytesForCurrentThread() - before;
         check("changing supports allocates nothing", ok && bytes == 0, $"{bytes} B");
@@ -1154,6 +1180,7 @@ static class BodyReachTests
             Redirect(check, skeleton, rig, model);
             Glide(check, skeleton, rig, model);
             PastUpright(check, skeleton, rig, model);
+            KneeWidths(check, skeleton, rig, model);
         }
 
         void One(float z, float y, Vector3 facing = default, bool hand = false, float rise = 0, bool locked = false, bool shaped = false)
@@ -1199,6 +1226,143 @@ static class BodyReachTests
                 MathF.Abs((chosen.Sit ?? 0) - (was.Sit ?? 0)) < .002f && MathF.Abs(chosen.KneeAhead - was.Knees) < .001f &&
                 MathF.Abs(result.Cost - was.Cost) < .003f,
                 $"was {was}, now {chosen}, cost {result.Cost:F4}, replay {matches}");
+        }
+    }
+
+    static void KneeWidths(Action<string, bool, string> check, PoseRig skeleton, ReachRig rig, MotionTransform[] model)
+    {
+        const float unit = 1.25f;
+        var left = rig.Left;
+        var right = rig.Right;
+        Span<ReachMove> moves = stackalloc ReachMove[BodyReach.LegMoves];
+        foreach (var (lift, degrees) in new[] { (0f, 0), (.04f, 0), (0f, 25) })
+        {
+            var turn = Quaternion.CreateFromAxisAngle(Vector3.UnitY, degrees * MathF.PI / 180);
+            var start = Apply(skeleton, model, [
+                new(rig.Body, new(.03f, 0, 0), Quaternion.Identity),
+                new(left.Thigh, lift * Vector3.UnitY, turn), new(right.Thigh, default, Quaternion.Conjugate(turn)),
+            ]);
+            for (int i = 0; i < start.Length; i++)
+                start[i] = start[i] with { Position = start[i].Position * unit };
+            var frame = new ReachFrame(rig, start, MotionTransform.Identity, unit);
+            foreach (var (sit, width) in new[] { (0f, .185f), (68 * MathF.PI / 180, .265f) })
+            {
+                var target = new KneelTarget(0, sit, .12f);
+                var plain = BodyReach.Kneel(frame, target, moves);
+                if (lift > 0 && sit == 0)
+                {
+                    // Upright without a width, the lower hip spends all its spare length sideways.
+                    var hip = start[right.Thigh].Position;
+                    var upper = start[right.Knee].Position - hip;
+                    float h = moves[0].Translation.Y - (target.KneeHeight * unit - hip.Y);
+                    float side = MathF.Sqrt((upper.Length() - h) * (upper.Length() + h));
+                    var turnOut = TwoBone.Between(upper, new(-side, -h, 0));
+                    check("without a width the lower hip still turns its knee out", plain.Found && moves[4].Rotation == turnOut, "");
+                    var far = BodyReach.Kneel(frame, target with { HipY = plain.Hips.Y, KneeWidth = 2 }, moves);
+                    var kept = Apply(skeleton, start, moves[..far.MoveCount]);
+                    check("an unreachable width keeps the given hip height and uses the whole reach", far.Found &&
+                        Near(plain.Hips, far.Hips) && MathF.Abs(hip.X - kept[right.Knee].Position.X - side) < .00001f, "");
+                }
+                var result = BodyReach.Kneel(frame, target with { KneeWidth = width }, moves);
+                var pose = Apply(skeleton, start, moves[..result.MoveCount]);
+                var a = pose[left.Knee].Position / unit;
+                var b = pose[right.Knee].Position / unit;
+                float centre = (start[left.Thigh].Position.X + start[right.Thigh].Position.X) / (2 * unit);
+                bool ok = plain.Found && result.Found && MathF.Abs(a.X - b.X - width) <= .005f &&
+                    MathF.Abs(.5f * (a.X + b.X) - centre) < .00001f && MathF.Abs(a.Y - .055f) <= .002f &&
+                    MathF.Abs(b.Y - .055f) <= .002f && (lift == 0 ? MathF.Abs(a.Z - b.Z) < .001f : b.Z > a.Z + .01f) &&
+                    result.Hips.X == plain.Hips.X && result.Hips.Z == plain.Hips.Z && MathF.Abs(result.Hips.Y - plain.Hips.Y) < .002f * unit;
+                foreach (var leg in new[] { left, right })
+                {
+                    var ankle = pose[leg.Ankle].Position;
+                    var toe = pose[leg.Toe].Position;
+                    ok &= ankle.Z < pose[leg.Knee].Position.Z && toe.Z < ankle.Z && toe.Y >= 0;
+                }
+                check($"{width * 1000} mm across the knees, hip lift {lift}, toes out {degrees} degrees", ok,
+                    $"{(a.X - b.X) * 1000:F2} mm, heights {a.Y * 1000:F2} and {b.Y * 1000:F2} mm, hips {result.Hips}");
+            }
+            if (lift > 0)
+                WidthGlide(check, skeleton, rig, start, unit);
+        }
+
+        // Sweep past the reach of an upright thigh and back while the hips sway over four seconds.
+        var last = model;
+        var idle = model;
+        float worst = 0, widest = 0;
+        for (int i = 0; i <= 240; i++)
+        {
+            float sway = .02f * MathF.Sin(MathF.Tau * i / 240);
+            var start = Apply(skeleton, model, [new(rig.Body, sway * Vector3.UnitX, Quaternion.Identity)]);
+            var frame = new ReachFrame(rig, start, MotionTransform.Identity);
+            float width = .185f + .18f * (1 - Math.Abs(120 - i) / 120f);
+            var result = BodyReach.Kneel(frame, new(0, 0, .12f, KneeWidth: width), moves);
+            if (!result.Found)
+                throw new InvalidDataException($"No kneel at width {width}");
+            var pose = Apply(skeleton, start, moves);
+            widest = MathF.Max(widest, pose[left.Knee].Position.X - pose[right.Knee].Position.X);
+            if (i > 0)
+                for (int j = 0; j < pose.Length; j++)
+                    worst = MathF.Max(worst, Vector3.Distance(last[j].Position, pose[j].Position) -
+                        Vector3.Distance(idle[j].Position, start[j].Position));
+            last = pose;
+            idle = start;
+        }
+        check("a swaying kneel takes as much width as fits", widest > .24f && widest < .26f && worst <= .003f,
+            $"widest {widest * 1000:F2} mm, largest extra step {worst * 1000:F2} mm");
+    }
+
+    static void WidthGlide(Action<string, bool, string> check, PoseRig skeleton, ReachRig rig, MotionTransform[] model, float unit)
+    {
+        var frame = new ReachFrame(rig, model, MotionTransform.Identity, unit);
+        Span<ReachMove> moves = stackalloc ReachMove[BodyReach.MaxMoves];
+        Span<ReachMiss> misses = stackalloc ReachMiss[3];
+        foreach (var (sit, width) in new[] { (0f, .185f), (68 * MathF.PI / 180, .265f), (-12 * MathF.PI / 180, .185f) })
+        {
+            var bounds = new ReachBounds(0, KneeStop: .5f, KneeWidth: width);
+            var end = BodyReach.Kneel(frame, new(0, sit, .12f, KneeWidth: width), moves);
+            ReadOnlySpan<ReachGoal> goals = [new(ReachPoint.Hips, end.Hips)];
+            var choice = BodyReach.Solve(frame, goals, bounds, moves, misses);
+            var pose = choice.Next.Posture.GetValueOrDefault();
+            var kept = BodyReach.Solve(frame, goals, bounds, moves, misses, choice.Next);
+            var full = BodyReach.SolvePosture(frame, goals, bounds, pose with { KneeWidth = null }, moves, misses);
+            var expected = Apply(skeleton, model, moves[..full.MoveCount]);
+            bool held = end.Found && choice.Found && pose.Sit != null && pose.KneeWidth == width &&
+                kept.Next.Posture == pose && full.Found && Near(full.Hips, choice.Hips);
+            if (sit == 0)
+            {
+                var limit = BodyReach.SolvePosture(frame, goals, bounds with { KneeStop = .12f }, pose, moves, misses);
+                var stopped = Apply(skeleton, model, moves[..limit.MoveCount]);
+                check("the farther knee respects an explicit stop", limit.Found &&
+                    MathF.Abs(stopped[rig.Right.Knee].Position.Z - .12f * unit) < .00001f, "");
+            }
+            var shown = default(ReachGlide);
+            var last = model;
+            float worst = 0;
+            // 200 frames each way and a second at full reach. The chosen posture carries the width.
+            for (int i = 0; i <= 460; i++)
+            {
+                var step = BodyReach.Glide(frame, i > 260 ? [] : goals, new(0), pose, i == 0 ? 0 : .005f,
+                    moves, misses, ref shown);
+                var now = Apply(skeleton, model, moves[..step.MoveCount]);
+                held &= step.Found && shown.Posture == pose;
+                if (shown.Progress >= .5f)
+                    held &= MathF.Abs(now[rig.Left.Knee].Position.Y - bounds.KneeHeight * unit) < .002f &&
+                        MathF.Abs(now[rig.Right.Knee].Position.Y - bounds.KneeHeight * unit) < .002f &&
+                        now[rig.Left.Toe].Position.Y >= -.00001f && now[rig.Right.Toe].Position.Y >= -.00001f;
+                for (int j = 0; j < now.Length; j++)
+                {
+                    worst = MathF.Max(worst, Vector3.Distance(now[j].Position, last[j].Position));
+                    if (i is >= 200 and <= 260)
+                        held &= Near(now[j].Position, expected[j].Position);
+                    if (i == 460)
+                        held &= Near(now[j].Position, model[j].Position);
+                }
+                if (i == 200)
+                    held &= MathF.Abs((now[rig.Left.Knee].Position.X - now[rig.Right.Knee].Position.X) / unit - width) <= .005f;
+                last = now;
+            }
+            check($"choose, hold and release a kneel {width * 1000} mm wide at {sit:F2} radians, 60 fps", held && worst <= .04f,
+                $"{pose}, largest step {worst * 1000:F2} mm");
         }
     }
 
