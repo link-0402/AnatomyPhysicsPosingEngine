@@ -19,8 +19,8 @@ if (args.Length == 0 || args.Contains("contacttests")) HandHoldTests.Run(Check);
 if (args.Length == 0 || args.Contains("contacttests")) HandPoseTests.Run(Check);
 if (args.Length == 0 || args.Contains("contacttests")) SurfaceHandTests.Run(Check);
 if (args.Length == 0 || args.Contains("contacttests")) HoldTests.Run(Check);
-if (args.Length == 0 || args.Contains("armtests")) ArmTurnTests.Run(Check);
-if (args.Contains("armtests")) {
+if (args.Length == 0 || args.Contains("turntests")) ArmTurnTests.Run(Check);
+if (args.Contains("turntests")) {
     Console.WriteLine(failed == 0 ? "all passed" : $"{failed} failed");
     return failed;
 }
