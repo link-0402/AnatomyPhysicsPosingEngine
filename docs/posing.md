@@ -923,7 +923,8 @@ a second both ways. Even if the links or collar option go away, apply the remain
 With the option omitted the last pivot still applies.
 
 For small movements `Place` paces the automatic swing at 120 degrees a second. It tries slowing the elbow first
-to keep the hand on its spot. Larger moves of the requested wrist give the arm proportionally more room.
+to keep the hand on its spot. Larger moves of the requested wrist give the arm proportionally more room, and so
+does a shoulder on its way somewhere: a body that crouches to a spot brings the hand there with it.
 Even with the wrist still, the hand can follow a requested turn of up to 900 degrees a second.
 A faster change counts as a grip switch. The arm keeps aiming for the requested hand turn and paces the wrist's roll and bend.
 The shortest turn between the two hands can run into the wrist's roll limit.
@@ -1604,7 +1605,7 @@ full reach and dropping the goals. The kneels include upright and both extremes 
 check the foot or toe pins until the knees take the weight, then both knees against the floor. They also
 cover transfers from a squat and opposite knee directions at touchdown and at the end of the sit.
 
-`-- elbowtests` covers the placed arm, palm and collar, capsule clearance, swing repairs and choice of grip.
+`-- elbowtests` covers the placed arm, palm and collar, capsule clearance, swing repairs and choice of grip, and a hand whose shoulder moves.
 
 `-- armtests` covers arm samples, ways to have a grip, carrying and jumps, against the sums written out, on arms that move at 30, 60
 and 144 frames a second.

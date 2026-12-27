@@ -196,7 +196,9 @@ public static partial class ArmPlacer
         {
             var last = previous.Shown;
             var wanted = shown.Pose.Arm;
-            float time = MathF.Max(elapsed, Vector3.Distance(previous.Aim.Wrist, Wrist(goal)) / WristSpeed);
+            // So does a body on its way down or over to it: the shoulder's own travel is no motion of the arm's.
+            float carried = MathF.Max(Vector3.Distance(previous.Aim.Wrist, Wrist(goal)), Vector3.Distance(last.Shoulder, wanted.Shoulder));
+            float time = MathF.Max(elapsed, carried / WristSpeed);
             float turn = MathF.Min(time * HandSpeed, elapsed * TurnPace);
             // A hand can turn quickly on the spot. Beyond both rates together, treat it as a change of grip.
             float asked = TurnMiss(previous.Aim.Hand, goal.Hand);

@@ -112,6 +112,7 @@ if (args.Contains("bodytests")) {
 
 if (args.Contains("elbowtests")) {
     ElbowTests.Run(Check);
+    CarriedArmTests.Run(Check);
     Console.WriteLine(failed == 0 ? "all passed" : $"{failed} failed");
     return failed;
 }
@@ -474,6 +475,7 @@ HitTests.Run(Check);
 PosingTests.Run(Check);
 BodyReachTests.Run(Check);
 ElbowTests.Run(Check);
+CarriedArmTests.Run(Check);
 ContactTests.Run(Check);
 SteadyTests.Run(Check);
 FixtureTests.Run(Check);
