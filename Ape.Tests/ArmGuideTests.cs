@@ -165,6 +165,17 @@ static class ArmGuideTests
             MathF.Abs(leftStrike.Round - rightStrike.Round) < 1e-5f &&
             ArmPlacer.StrikeMoves(leftStrike, leftArm, new(.03f, .02f, .04f, .15f), 0, moves) == 3 &&
             ArmPlacer.StrikeMoves(rightStrike, rightArm, new(.03f, .02f, .04f, .15f), 0, other3, side: MotionSide.Right) == 3 && Mirrors(moves, other3));
+        // The target turned with the whole arm since the strike was learned: the same moves, turned as well.
+        var turnedBy = Quaternion.CreateFromYawPitchRoll(.3f, .5f, -.2f);
+        Vector3 Carried(Vector3 v) => Vector3.Transform(v, turnedBy);
+        var carriedArm = new ArmTurns(turnedBy, Carried(leftArm.Shoulder), turnedBy, Carried(leftArm.Elbow), turnedBy, Carried(leftArm.Wrist), turnedBy);
+        ArmPlacer.StrikeMoves(leftStrike, leftArm, new(.03f, .02f, .04f, .15f), .004f, moves);
+        Test("a strike follows a target that turns on the way", ArmPlacer.StrikeMoves(leftStrike, carriedArm, new(.03f, .02f, .04f, .15f), .004f, other3,
+            normal: 2 * Carried(struck)) == 3 && Enumerable.Range(0, 3).All(i => MathF.Abs(Quaternion.Dot(other3[i].Rotation,
+                Quaternion.Normalize(turnedBy * moves[i].Rotation * Quaternion.Inverse(turnedBy)))) > .999999f));
+        ArmPlacer.StrikeMoves(leftStrike, leftArm, new(.03f, .02f, .04f, .15f), .004f, other3, normal: struck);
+        Test("and the normal it was learned with changes nothing", Enumerable.Range(0, 3).All(i =>
+            MathF.Abs(Quaternion.Dot(moves[i].Rotation, other3[i].Rotation)) > .9999999f));
         var touch = new PalmGoal(new(.05f, -.02f, .3f), I, .06f * Z, new(.2f, -1, 0), 40);
         Test("a right arm without bones swings outward too", ArmPlacer.ReachPalm(leftArm, touch, false, 0, .45f, 0, moves, out _) &&
             ArmPlacer.ReachPalm(rightArm, touch with { Point = Mirrored(touch.Point), Elbow = Mirrored(touch.Elbow) }, false, 0, .45f, 0, other3, out _,

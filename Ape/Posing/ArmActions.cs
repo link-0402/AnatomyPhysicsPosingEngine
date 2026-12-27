@@ -207,12 +207,14 @@ public static partial class ArmPlacer
     }
 
     /// <summary>Travel contains the sampled wrist, elbow and upper speed integrals in seconds, then round in radians.
-    /// Recoil is metres, kick is radians. Writes three parent-first branch moves equivalent to turning the wrist first.</summary>
+    /// Recoil is metres, kick is radians. Normal is the target's current one, of any length, for a target that turns while the hand
+    /// is on its way. Without it the one learned stays. Writes three parent-first branch moves equivalent to turning the wrist first.</summary>
     public static int StrikeMoves(in ArmStrike strike, in ArmTurns current, Vector4 travel, float recoil, Span<ReachMove> moves,
-        ArmBones? bones = null, MotionSide side = MotionSide.Left, float kick = 0)
+        ArmBones? bones = null, MotionSide side = MotionSide.Left, float kick = 0, Vector3 normal = default)
     {
-        if (!strike.Found || !ValidArm(current) || moves.Length < 3 || !float.IsFinite(travel.LengthSquared() + recoil + kick)) return 0;
-        var normal = strike.Normal;
+        if (!strike.Found || !ValidArm(current) || moves.Length < 3 ||
+            !float.IsFinite(travel.LengthSquared() + recoil + kick + normal.LengthSquared())) return 0;
+        normal = Unit(normal, strike.Normal);
         var palm = current.Wrist + Vector3.Transform(strike.Contact, current.Hand);
         var axis = Unit(Vector3.Cross(palm - current.Shoulder, normal), Vector3.UnitX);
         var thumb = Vector3.Transform(strike.Thumb, current.Hand);
