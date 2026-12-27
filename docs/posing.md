@@ -534,6 +534,34 @@ and hand turn for the final `ArmPlacer` call. Read the guidance from the arm act
 - Prepare the guide and buffers once. The guide copies its inputs. Keep separate `ArmGuideState` instances per owner and side.
   Reset on a new arm, or use `From` to ease from a known joint vector. Give a worker its own search state and a copy of the last shown vector.
 
+For an arm that follows a hand from frame to frame, give each one an `ArmGuideDriver`. It keeps the states and works out what
+can be done in the frame.
+
+```csharp
+readonly ArmGuideDriver arm = new(guide);           // one per arm, made once
+
+// Once per frame, on the drawing thread
+var fit = arm.Step(goal, seconds);
+if (arm.Request() is { } search) queue.Enqueue(search);
+if (fit.Found) Use(guide.Pose(arm.Now));
+
+// On a worker of yours, once for each
+search.Find();
+```
+
+- An easy arm is found in the frame, in about .06 ms. Where the examples strain a joint every row nearby has to be tried,
+  which takes 2 ms and up to 3. Only that search is handed out, one at a time per arm. Always run what you get. The driver
+  picks up the answer by itself and starts no thread of its own.
+- While a search is out the hand stays on the live grip and the elbow eases toward the last answer. After a jump that the last
+  elbow can't reach the arm waits where it is. A late answer is used if it is for a grip near this one, or at least nearer than the
+  last. After a reversal it is dropped.
+- The first step after `Reset` or `From` does the whole search in the frame, so the arm never shows up in one pose to leave it for another.
+  A `Reset` with a search still out ignores its answer, and the next one is only given out once that has run.
+- `Settled` says there is nothing left to do. Then a step costs next to nothing until the grip moves by half a millimetre
+  or the hand turns. Keep calling it every frame.
+
+To drive it yourself, use the parts:
+
 ```csharp
 // On the worker, with prepared buffers of ArmGuide.Joints floats.
 var fit = guide.Aim(goal, search, candidate, lastShown);
