@@ -592,7 +592,7 @@ public static class ArmReachSolver
                 foreach (var axis in joint.Axes)
                     vector += axis * (float)x[c++];
                 var turn = Squash(vector, joint.Budget);
-                var rotation = Quaternion.Normalize(joint.Start * Exp(turn));
+                var rotation = Quaternion.Normalize(joint.Start * MotionMath.FromRotationVector(turn));
                 if (clamp)
                     rotation = Kept(joint, rotation);
                 locals[joint.Slot] = locals[joint.Slot] with { Rotation = rotation };
@@ -791,13 +791,6 @@ public static class ArmReachSolver
     {
         var over = Math.Max(0, turned / budget - PressFrom) / (1 - PressFrom);
         return PressWeight * over * over + WallWeight * Math.Max(0, unknowns / budget - WallAt);
-    }
-
-    /// <summary>The rotation a rotation vector stands for.</summary>
-    private static Quaternion Exp(Vector3 vector)
-    {
-        var angle = vector.Length();
-        return angle < 1e-9f ? Quaternion.Identity : Quaternion.CreateFromAxisAngle(vector / angle, angle);
     }
 
     /// <summary>The palm's facing: the hand's own Z (square to its length and to the knuckle line), in model space.</summary>
