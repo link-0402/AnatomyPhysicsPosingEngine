@@ -258,6 +258,8 @@ static class ArmCarryTests
                 var mirrored = seed % 2 == 1;
                 var follow = seed % 6 == 5;
                 var nowhere = seed % 8 == 7;
+                // The hand it comes from is itself still moving, so where it sets out from is told each step.
+                var stirs = !nowhere && seed % 4 == 1;
                 var spin = Quaternion.CreateFromAxisAngle(Vector3.Normalize(new(1, .3f * seed % 1, .2f)), seed * .41f % 3.1f);
                 InHand first = new(new(.01f, .03f, .06f), Quaternion.CreateFromYawPitchRoll(.2f, .1f, -.3f)), last = new(new(-.01f, .035f, .05f), Quaternion.Normalize(first.Turn * spin));
                 var joints = new float[N];
@@ -280,6 +282,16 @@ static class ArmCarryTests
                     var u = t < 1 ? t : t < 1.5f ? 2 - t : MathF.Min(1, t - 1);
                     u = u * u * (3 - 2 * u);
                     var goal = wander.At(follow ? t * .5f : t * .05f);
+                    if (stirs)
+                    {
+                        var moved = new Wander(seed).At(.3f * seed + t * .3f);
+                        if (seed % 3 == 0) moved = Round(moved, moved.Grip, moved.Fingers, 2.8f);
+                        var holds = first with { Turn = Quaternion.Normalize(first.Turn * Quaternion.CreateFromAxisAngle(Y, .5f * MathF.Sin(3 * t))) };
+                        var bent = new float[N];
+                        if (!guide.Refit(moved, joints, 0, bent).Found) joints.CopyTo(bent, 0);
+                        now.From(bent, moved, holds);
+                        was.From(bent, guide.WristOf(moved), moved.Fingers, moved.Palm, holds);
+                    }
                     var a = now.Step(goal, last, u, 1f / rate, mirrored, follow);
                     var b = was.There(goal, u, 1f / rate, mirrored ? -1 : 1, last);
                     wrist = MathF.Max(wrist, Vector3.Distance(a.Wrist, b.Wrist) + Vector3.Distance(now.Elbow, was.Elbow));
