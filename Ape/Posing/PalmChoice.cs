@@ -70,6 +70,8 @@ public record struct GripTurnHistory
     public int Thumb { get; internal set; }
     /// <summary>The contact shown by the last radial grip.</summary>
     public PalmContact Last { get; internal set; }
+    /// <summary>The contact Last is on its way to, before easing round the axis and turning the thumb over.</summary>
+    public PalmContact Settled { get; internal set; }
     internal bool Known;
     internal int AroundThumb;
     internal GripSide Side;
@@ -379,10 +381,11 @@ public static partial class ArmPlacer
         else history.Turn = 0;
         history.Side = from;
         float around = EaseAround(want, sign, seconds, ref history);
-        hand = TwoBone.Unit(arc.X * MathF.Cos(around) + arc.Y * MathF.Sin(around), hand);
+        hand = RoundGrip(arc, around, hand);
         seconds = MathF.Max(0, seconds);
         PickThumb(arc.Axis, hand, handed, way.Y, axial, thumb, seconds, ref history);
         var contact = GripContact(arc, hand, history.Thumb, handed, slant);
+        history.Settled = GripContact(arc, RoundGrip(arc, want, hand), history.Thumb, handed, slant);
         if (history.TurningFor is { } elapsed)
         {
             float t = elapsed / .35f;
@@ -428,6 +431,9 @@ public static partial class ArmPlacer
         history.Thumb = thumb;
     }
 
+    private static Vector3 RoundGrip(in GripArc arc, float angle, Vector3 fallback) =>
+        TwoBone.Unit(arc.X * MathF.Cos(angle) + arc.Y * MathF.Sin(angle), fallback);
+
     private static PalmContact GripContact(in GripArc arc, Vector3 hand, int sign, float handed, float slant)
     {
         var thumb = arc.Axis * sign;
@@ -442,8 +448,7 @@ public static partial class ArmPlacer
 
         internal GripAim Aim(float radians)
         {
-            float angle = start + radians;
-            var hand = TwoBone.Unit(arc.X * MathF.Cos(angle) + arc.Y * MathF.Sin(angle), arc.X);
+            var hand = RoundGrip(arc, start + radians, arc.X);
             return AimGrip(arm, GripContact(arc, hand, sign, handed, slant), Quaternion.Identity, 1);
         }
 
