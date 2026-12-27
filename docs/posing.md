@@ -28,6 +28,8 @@ of it, use `ArmSolver` ([arm.md](arm.md)), which may refuse.
 | `TurnSolver` | Turns a bone within its joints' ranges, the next joints taking what is left. | both |
 | `ArmReachSolver` | A hand to an aim with the whole arm: the limb, then the clavicle and the back, kept out of an `IArmObstacle`. | Instant Pose |
 | `ElbowSolver` | An arm dragged at its elbow or forearm: the hand stays, shoulder and wrist keep to their natural range. | all three |
+| `ArmTransfer` | An arm taking something from one hold to another place and hold, and back on the same way. | new |
+| `JumpEase`, `TurnEase`, `HandShapeEase` | A place, a turn or a hand's shape told anew every frame: a jump of it is closed smoothly, anything else is left alone. | new |
 | `ArmBones`, `ArmTurns` | One arm's joints as `ArmAngles`, read from the skeleton alone; an elbow swung. | all three |
 | `ArmPlacer` | The whole arm, helper bones too, for a hand put somewhere and turned some way, frame after frame. | Slappy |
 | `TwoBone` | A limb bent to a goal, for a program that turns a live pose's bones itself. | Slappy |
@@ -654,6 +656,56 @@ var best = guide.Easiest(ways, sheet, out var cost);                   // -1 if 
 `Folded` gives the bend in degrees that `FoldCost` prices, `WristOf` the wrist of a goal, and `Collar` the collar's turn of a joint vector
 on a chest with X left, for either side.
 
+### Carrying something
+
+These work on joint vectors in the reference frame and allocate nothing. `GoalOf` makes a goal from a wrist.
+
+| Call | What it does | Cost |
+| --- | --- | --- |
+| `EaseTurn` | Turns the hand a step round what it holds if that's easier, by `Estimate`. Every so often it can look all the way round. | up to 3 estimates, and one per way round |
+| `RefitTurn` | The same choice for an arm that's already there, by `Refit` with its elbow. | one refit per turn tried |
+| `Land` | Brings a point of what's held onto its place, though the wrist gives less than the goal asks. | at most `rounds` refits |
+| `TurnHand` | The hand turned about a point and moved, with elbow and collar as they are. | one refit |
+| `AboutShoulder` | The whole arm turned about its shoulder, such as one that hangs straight on a leaning chest. | one refit |
+| `ElbowBetween` | One hand, its elbow part of the way from one arm's to another's. | two refits |
+| `Follow` | Joints after a goal that moves, with a top speed and a limit on how fast they pick it up. | none |
+
+- `TurnRule.Better` is what a turn has to save before it's taken. Without it the hand goes to and fro between two turns alike.
+- `Land` takes your own `IArmMiss`, a struct, so what's held and where it belongs stays with you. Read `off`: where no arm gets there
+  it returns the nearest try. Pass a swing only when the elbow may move, or it can hop from one frame to the next.
+- `TurnHand` returns the goal it made, for scoring another arm against it.
+
+To take something elsewhere, keep one `ArmTransfer` per arm:
+
+```csharp
+transfer.From(joints, handNow, new InHand(offsetNow, turnNow));       // as it sets off
+var way = transfer.Easiest(ways, 2, out _);                           // if it can be held in several ways there
+transfer.Toward(ways[way]);                                           // once: a full search
+// Every frame. The clock is yours, and running it backward goes back.
+var pose = transfer.Step(goal, heldThere, progress, seconds, mirrored);
+```
+
+- The joints are interpolated, so the hand takes a way a wrist can go. What they leave out at either end is put back, so hand and
+  thing arrive exactly. Where the joints would take them a long way round, both turn the short way instead. That's decided once.
+- A goal that shifts a little keeps the arm chosen by `Toward`. For one that goes on moving pass `follow`, which takes a rough search per step.
+- For a right arm mirror the goals and pass `mirrored`. `InHand` is in the drawn hand's frame, fingers on Z and palm on Y, and isn't mirrored.
+- `Start` and `StartHeld` tell what it set off with, `HeldTurn` how far the thing turns in the hand, `Now` and `Elbow` the arm of the last step.
+
+### Closing a jump
+
+A goal that comes from several sources jumps when one takes over from another. `JumpEase` (numbers) and `TurnEase` (a turn) return
+what they're told as long as it moves smoothly, so nothing comes late. On a jump of the value or its speed the gap is kept and dies
+away, going on at the speed it had.
+
+```csharp
+var rule = new JumpRule(Change: .08f + 26 * seconds, Braking: 9, Overshoot: .045f, Shortest: .20f, Longest: .80f, Fastest: 3.2f);
+wrist = ease.Step(wrist, seconds, rule);
+```
+
+- `Change` is the most the speed may change in one frame, so let it grow with the frame's length. Below it nothing is eased.
+- `Reset` when the limb wasn't shown. `From` says where it is now, so whatever is told next is gone over to from there.
+- Seconds have to be more than zero.
+
 ### Guiding a placed arm
 
 `ExamplePole` takes matching examples in one frame. `Pole` takes the resulting preference in model space. Give it the turn
@@ -1098,6 +1150,11 @@ int count = HandShapes.Apply(hand, model, directions, across, moves);
 foreach (var move in moves[..count]) TurnBranch(move.Bone, move.Rotation);
 ```
 
+`Between` blends two shapes of 84 numbers, fourteen links with a direction and the direction across it. It goes joint by joint, so
+a finger open in one and closed in the other curls. Blended number by number it would pass through nothing. The thumb has its own
+share. `JointTurns` and `FromJointTurns` are the two halves of that. `HandShapeEase` closes a jump of such a shape, and returns null
+when there's nothing to close.
+
 A thumb posed by hand has figures of its own. `ThumbLevel` lays it level with the palm, `ThumbTurn` is its first joint
 spread, lifted and twisted in degrees. `ThumbHinges` gives the two hinges it closes by, for `Curl` and
 `CurlMoves`: the first from the thumb's line and the palm, the second as the caller's own X and Y against them.
@@ -1460,6 +1517,9 @@ check the foot or toe pins until the knees take the weight, then both knees agai
 cover transfers from a squat and opposite knee directions at touchdown and at the end of the sit.
 
 `-- elbowtests` covers the placed arm, palm and collar, capsule clearance, swing repairs and choice of grip.
+
+`-- armtests` covers arm samples, ways to have a grip, carrying and jumps, against the sums written out, on arms that move at 30, 60
+and 144 frames a second.
 
 `-- drivertests` covers reaching, changing arms, turning back and handing over a way.
 `-- graspshowtests` checks the bones written on reaches, retakes, strokes and returns. It also runs in `-- grasptests`.

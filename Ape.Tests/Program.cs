@@ -20,6 +20,7 @@ if (args.Length == 0 || args.Contains("contacttests")) HandPoseTests.Run(Check);
 if (args.Length == 0 || args.Contains("contacttests")) SurfaceHandTests.Run(Check);
 if (args.Length == 0 || args.Contains("contacttests")) HoldTests.Run(Check);
 if (args.Length == 0 || args.Contains("armtests")) ArmTurnTests.Run(Check);
+if (args.Length == 0 || args.Contains("armtests")) ArmCarryTests.Run(Check);
 if (args.Contains("armtests")) {
     Console.WriteLine(failed == 0 ? "all passed" : $"{failed} failed");
     return failed;
