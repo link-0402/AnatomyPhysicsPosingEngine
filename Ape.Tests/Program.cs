@@ -80,6 +80,7 @@ if (args.Contains("hittests")) {
 if (args.Contains("posingtests")) {
     PosingTests.Run(Check);
     ArmGuideTests.Run(Check);
+    ArmGuideDriverTests.Run(Check);
     Console.WriteLine(failed == 0 ? "all passed" : $"{failed} failed");
     return failed;
 }
