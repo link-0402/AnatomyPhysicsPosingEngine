@@ -22,6 +22,46 @@ static partial class ArmTests
         }
         // A retake where the upper arm passes closer to the trunk between the places tested.
         ShowWays(check, s, 144, 72717);
+        // A retake where the palm cuts through the tube between the two holds.
+        ShowWays(check, s, 60, 52718);
+        TakenWay(check, s);
+        // Independent pairs from a fresh arm, as well as the round trips above.
+        for (int i = 0; i < 10; i++) ShowWays(check, s, 60, 61000 + 37 * i, fresh: true);
+    }
+
+    static void TakenWay(Action<string, bool, string> check, Scene s)
+    {
+        var d = new Drawing(s, 60);
+        bool held = d.Take();
+        var way = new ArmWay(s.Rig);
+        var to = d.Grasp.Pose;
+        // Put a short tube across the palm halfway along the uncorrected way.
+        var half = way.Write(.5f, s.Frame, to, d.Model, s.World);
+        var palm = ArmPose.PalmSweep(s.Rig, s.Frame, 1, half.WristAt, half.Hand);
+        d.Tube.Clear();
+        d.Tube.Add(palm.A, .02f);
+        d.Tube.Add(palm.B, .02f);
+        bool found = way.FindGrasp(s.Frame, s.Model, s.World, to, Nobody.There, s.Own, d.Tube, 1);
+        way.Take(s.Frame, s.Model, s.World, to);
+        float allowed = MathF.Max(Depth(ArmPose.Of(s.Rig, s.Frame, s.Model, s.World)), Depth(to));
+        float extra = 0;
+        for (int i = 1; i < 120; i++)
+        {
+            s.Model.CopyTo(d.Model, 0);
+            var pose = way.Write(i / 120f, s.Frame, to, d.Model, s.World);
+            extra = MathF.Max(extra, Depth(pose) - allowed);
+        }
+        check($"{s} a way taken before the search finishes reports the crossing", held && !found && way.Found &&
+            extra > .02f && MathF.Abs(way.Excess - extra) < .001f,
+            $"palm {extra * 1000:F1} mm deeper, reported {way.Excess * 1000:F1} mm");
+
+        float Depth(ArmPose pose)
+        {
+            float depth = 0;
+            for (int i = 0; i < ArmRig.PalmLimbs; i++)
+                depth = MathF.Max(depth, -d.Tube.Gap(ArmPose.PalmSweep(s.Rig, s.Frame, i, pose.WristAt, pose.Hand)));
+            return depth;
+        }
     }
 
     // Measure what the caller writes. A pose alone loses the animated fingers and the helpers' turns.
@@ -208,7 +248,7 @@ static partial class ArmTests
         }
     }
 
-    static void ShowWays(Action<string, bool, string> check, Scene s, int fps, int startSeed = 9371)
+    static void ShowWays(Action<string, bool, string> check, Scene s, int fps, int startSeed = 9371, bool fresh = false)
     {
         const int count = 25;
         var d = new Drawing(s, fps);
@@ -227,6 +267,7 @@ static partial class ArmTests
         float side = s.Rig.Left ? -1 : 1;
         var paths = new (int Tube, int Body, Vector2 Worst)[2];
         int taken = 0, lost = 0, arrived = 0;
+        float largest = 0;
         long bytes = 0;
         (Vector3 Root, Vector3 Tip, float Extra) other = default;
         bool thumb = false;
@@ -252,22 +293,27 @@ static partial class ArmTests
                 if (d.Ask(thumb: thumb) == ArmState.Lost && d.Draw()) lost++;
             Fill(d.Tube, s, other.Root, other.Tip, default, other.Extra);
             if (d.Take(thumb)) Follow(1);
-            d.Grasp.Release();
-            for (int j = 0; j < 2 * fps && d.Draw(); j++) { }
+            if (!fresh)
+            {
+                d.Grasp.Release();
+                for (int j = 0; j < 2 * fps && d.Draw(); j++) { }
+            }
             bytes += GC.GetAllocatedBytesForCurrentThread() - before;
-            if (!d.Home) break;
+            largest = MathF.Max(largest, d.Step);
+            if (!fresh && !d.Home) break;
             other = (root, tip, extra);
             if (++taken == count / 2)
             {
                 thumb = true;
                 other = default;
             }
+            if (fresh && taken < count) d = new Drawing(s, fps) { Body = d.Body };
         }
 
         string what = $"{s} {fps} fps, seed {seed}";
         check($"{what}, first holds and retakes arrive without allocating", taken == count && lost == 6 * count && arrived == 2 * count && bytes == 0,
             $"{taken} pairs, {lost} lost frames, {arrived} arrived, {bytes} B");
-        check($"{what}, every joint and fingertip on the way", d.Step <= .04f * 60 / fps, $"largest step {d.Step * 1000:F1} mm");
+        check($"{what}, every joint and fingertip on the way", largest <= .04f * 60 / fps, $"largest step {largest * 1000:F1} mm");
         for (int i = 0; i < paths.Length; i++)
         {
             var (tube, body, worst) = paths[i];

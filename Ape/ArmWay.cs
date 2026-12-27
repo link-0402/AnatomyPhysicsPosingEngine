@@ -36,7 +36,8 @@ public sealed class ArmWay {
     readonly int[] hanging; // what hangs on the arm's four bones, parents first
     const int AllLimbs = 6 + 2 * ArmRig.Fingers;
     readonly float[] deep = new float[AllLimbs];
-    float tubeDepth, crossing;
+    GraspTube? pendingTube;
+    float tubeDepth, tubeExcess, crossing;
     int detour, checkedThrough;
     float detourDepth;
     bool grasp;
@@ -78,7 +79,7 @@ public sealed class ArmWay {
 
     /// <summary>A way is there. <see cref="Write"/> goes along it.</summary>
     public bool Found { get; private set; }
-    /// <summary>How much deeper than allowed the arm goes on it, metres, or what its elbow's haste counts. Zero unless no good way was found.</summary>
+    /// <summary>How much deeper than allowed the arm goes into the body or tube, metres, or what its joints and elbow's haste count.</summary>
     public float Excess { get; private set; }
     /// <summary>How long the found way takes without a jerk, from a stand to a stand.</summary>
     public float Seconds { get; private set; }
@@ -104,6 +105,7 @@ public sealed class ArmWay {
     /// <summary>Forget the way. The next one is looked for from where the arm is then.</summary>
     public void Release() {
         Found = seeking = timed = grasp = false;
+        pendingTube = null;
         turn = leaves = around = told = float.NaN;
         (pace, Pushing) = (0, Pushed);
         aside = default;
@@ -132,6 +134,7 @@ public sealed class ArmWay {
         Queries = 0;
         if (Found || !frame.IsValid || !to.Reaches) return Found;
         grasp = true;
+        pendingTube = tube;
         var from = ArmPose.Of(rig, frame, model, modelToWorld);
         return Search(frame, from, to, body, own, queries, tube);
     }
@@ -213,20 +216,24 @@ public sealed class ArmWay {
         return Done(frame, from, to);
     }
 
-    // Two neighbours can both be clear, one on either side of the tube. Move a whole stretch together
-    // and test the curve as it will be drawn. Try the shorter detours first.
+    // Two neighbours can both be clear, one on either side of the tube. Measure the curve between them too.
+    void CheckTube(in ArmFrame frame, in ArmPose from, in ArmPose to, GraspTube tube) {
+        tubeExcess = 0;
+        for (int i = 1; i < Steps; i++) {
+            float t = (float)i / Steps;
+            var pose = Along(frame, from, to, Moved(bestMoved, t), t, bestOther);
+            Excess = MathF.Max(Excess, (ArmLimits.Keep(pose.Angles).Most - joints) * Past);
+            float depth = InTube(frame, pose, tube) - tubeDepth;
+            if (depth > tubeExcess) (tubeExcess, crossing) = (depth, t);
+        }
+    }
+
+    // Move a whole stretch together and test the curve as it will be drawn. Try the shorter detours first.
     bool Around(in ArmFrame frame, in ArmPose from, in ArmPose to, IBodyClearance body, ReadOnlySpan<Part> own, GraspTube tube, int queries) {
         const float spare = .004f;
         if (detour < 0) {
-            float worst = spare;
-            for (int i = 1; i < Steps; i++) {
-                float t = (float)i / Steps;
-                var pose = Along(frame, from, to, Moved(bestMoved, t), t, bestOther);
-                Excess = MathF.Max(Excess, (ArmLimits.Keep(pose.Angles).Most - joints) * Past);
-                float depth = InTube(frame, pose, tube) - tubeDepth;
-                if (depth > worst) (worst, crossing) = (depth, t);
-            }
-            if (worst > spare) detour = 1;
+            CheckTube(frame, from, to, tube);
+            if (tubeExcess > spare) detour = 1;
             else {
                 if (Excess <= spare) return true;
                 // A joint near its limit can have outweighed a cut through the body. Check that way too.
@@ -237,12 +244,22 @@ public sealed class ArmWay {
         var along = Vector3.Transform(tube.At(.5f).Way, Quaternion.Conjugate(frame.Turn));
         ReadOnlySpan<Vector4> directions = [new(along, 0), Vector4.UnitZ, Vector4.UnitY, -Vector4.UnitY, Vector4.UnitX, -Vector4.UnitX, -Vector4.UnitZ,
             Vector4.UnitW / Lever, -Vector4.UnitW / Lever];
-        int triedHere = 0;
-        while (detour <= directions.Length * 4) {
+        const int sizes = 4;
+        int triedHere = 0, usual = directions.Length * sizes;
+        while (detour <= usual + (tubeExcess > spare ? sizes : 0)) {
             if (Queries >= queries || ++triedHere > directions.Length) return false;
             if (checkedThrough == 0) {
                 int n = detour - 1;
-                var by = directions[n % directions.Length] * (.05f * (1 + n / directions.Length));
+                Vector4 by;
+                if (n < usual) by = directions[n % directions.Length] * (.05f * (1 + n / directions.Length));
+                else {
+                    // Across a slanting tube, moving the wrist along an axis may only move the crossing.
+                    var hit = Along(frame, from, to, Moved(bestMoved, crossing), crossing, bestOther);
+                    var away = tube.Away(frame.ToWorld(hit.WristAt));
+                    if (away.LengthSquared() < 1e-12f) break;
+                    var radial = Vector3.Transform(Vector3.Normalize(away), Quaternion.Conjugate(frame.Turn));
+                    by = new Vector4(radial, 0) * (.05f * (1 + n - usual));
+                }
                 for (int i = 1; i < places.Length - 1; i++)
                     moved[i] = bestMoved[i] + by * Smooth(1 - MathF.Abs(places[i] - crossing) / .35f);
                 detourDepth = 0;
@@ -268,6 +285,7 @@ public sealed class ArmWay {
                 if ((checkedThrough += 2) < Steps) continue;
                 if (detour == 0) return true;
                 moved.CopyTo(bestMoved, 0);
+                tubeExcess = 0;
                 Excess = detourDepth;
                 return true;
             }
@@ -283,6 +301,7 @@ public sealed class ArmWay {
         var from = ArmPose.Of(rig, frame, model, modelToWorld);
         Lay(frame, from, to);
         if (bestCost == float.PositiveInfinity) Finish(frame, from, to);
+        if (pendingTube != null && detour < 0) CheckTube(frame, from, to, pendingTube);
         Done(frame, from, to);
     }
 
@@ -297,6 +316,11 @@ public sealed class ArmWay {
 
     bool Done(in ArmFrame frame, in ArmPose from, in ArmPose to) {
         seeking = false;
+        if (pendingTube != null) {
+            // Count a crossing even when no detour worked or Take cut the search short.
+            Excess = MathF.Max(Excess, tubeExcess);
+            pendingTube = null;
+        }
         Seconds = Time(frame, from, to, bestMoved, bestOther);
         (told, pace) = (float.NaN, 0);
         return Found = timed = true;

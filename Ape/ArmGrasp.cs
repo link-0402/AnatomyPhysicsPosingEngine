@@ -96,6 +96,19 @@ public sealed class GraspTube {
         return least;
     }
 
+    // From the nearest point of the middle line to the wrist, even on a bend.
+    internal Vector3 Away(Vector3 wrist) {
+        var away = Vector3.Zero;
+        float least = float.PositiveInfinity;
+        for (int i = 0; i + 1 < count; i++) {
+            var (_, t) = Nearest(wrist, wrist, at[i], at[i + 1]);
+            var off = wrist - Vector3.Lerp(at[i], at[i + 1], t);
+            float d = off.LengthSquared();
+            if (d < least) (least, away) = (d, off);
+        }
+        return away;
+    }
+
     /// <summary>The gap between two limbs, likewise.</summary>
     internal static float Gap(in Sweep a, in Sweep b) {
         var (s, t) = Nearest(a.A, a.B, b.A, b.B);
