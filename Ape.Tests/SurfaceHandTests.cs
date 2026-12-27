@@ -21,12 +21,14 @@ static class SurfaceHandTests
     static float Reach(in ArmHang hang) => (hang.Upper + hang.Fore) * .9995f;
 
     static Vector3 OldClearEdge(in ArmHang hang, Vector3 wrist, Vector3 pole, Vector3 point, Vector3 normal, Vector3 edge,
-        float extent, float previous, float seconds, bool left, bool keeps, out float swing, out float want)
+        float extent, float previous, float seconds, bool left, bool alone, out float swing, out float want)
     {
         Vector3 shoulder = hang.Shoulder, line = wrist - hang.Shoulder;
         float upper = hang.Upper, length = upper + hang.Fore, extents = extent;
         var along = Vector3.Normalize(line);
-        var reach = Math.Clamp(line.Length(), MathF.Min(MathF.Abs(upper - hang.Fore) + .001f, Reach(hang)), Reach(hang));
+        // The one from the pose alone was measured on the arm as it's placed, folded 156 degrees at most.
+        var folded = MathF.Sqrt(upper * upper + hang.Fore * hang.Fore + 2 * upper * hang.Fore * MathF.Cos(156 * Degree));
+        var reach = Math.Clamp(line.Length(), alone ? folded : MathF.Min(MathF.Abs(upper - hang.Fore) + .001f, Reach(hang)), Reach(hang));
         var angle = MathF.Acos(Math.Clamp((upper * upper + reach * reach - hang.Fore * hang.Fore) / (2 * upper * reach), -1, 1));
         Vector3 Swung(float by) => Vector3.Transform(pole, Quaternion.CreateFromAxisAngle(along, left ? by : -by));
         float Into(float by)
@@ -46,7 +48,7 @@ static class SurfaceHandTests
         want = 0;
         if (Into(0) is var least && least > .002f)
         {
-            if (keeps && previous > 0 && Into(previous) < .002f) want = previous;
+            if (!alone && previous > 0 && Into(previous) < .002f) want = previous;
             else for (int i = 1; i <= 9; i++)
             {
                 var by = i * 9 * Degree;
@@ -73,16 +75,16 @@ static class SurfaceHandTests
                     {
                         // Out over it, back in and up off it, with a jump on the way.
                         float t = step / 240f, side = left ? 1 : -1;
-                        var wrist = hang.Shoulder + new Vector3(side * .1f * MathF.Sin(7 * t), -.12f + .15f * MathF.Max(0, t - .7f), .05f + .38f * MathF.Abs(MathF.Sin(4 * t)) + (step is > 90 and < 120 ? .04f : 0)) * size;
+                        var wrist = hang.Shoulder + new Vector3(side * .1f * MathF.Sin(7 * t), -.12f * MathF.Min(1, 6 * MathF.Abs(MathF.Sin(4 * t))) + .15f * MathF.Max(0, t - .7f), .02f + .41f * MathF.Abs(MathF.Sin(4 * t)) + (step is > 90 and < 120 ? .04f : 0)) * size;
                         var point = wrist - normal * (.10f * size);
                         var edge = normal.Y > .5f ? Vector3.UnitZ : default;
                         float extent = (thin ? .06f : .35f) * size;
                         var pole = Vector3.Normalize(new Vector3(side * .1f, -1, -.2f));
-                        var was = OldClearEdge(hang, wrist, pole, point, normal, edge, extent, previous, 1 / 60f, left, true, out float then, out _);
+                        var was = OldClearEdge(hang, wrist, pole, point, normal, edge, extent, previous, 1 / 60f, left, false, out float then, out _);
                         var now = ArmPlacer.ClearEdge(hang, wrist, pole, point, normal, edge, extent, previous, 1 / 60f, out float swing, left ? MotionSide.Left : MotionSide.Right);
                         kept = MathF.Max(kept, MathF.Max(Vector3.Distance(was, now), MathF.Abs(then - swing)));
                         previous = swing;
-                        OldClearEdge(hang, wrist, pole, point, normal, edge, extent, previous, 1 / 60f, left, false, out _, out float want);
+                        OldClearEdge(hang, wrist, pole, point, normal, edge, extent, previous, 1 / 60f, left, true, out _, out float want);
                         float got = ArmPlacer.EdgeSwing(hang, wrist, pole, point, normal, edge, extent, left ? MotionSide.Left : MotionSide.Right);
                         fresh = MathF.Max(fresh, MathF.Abs(want - got));
                         most = MathF.Max(most, got);

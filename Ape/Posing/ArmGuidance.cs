@@ -141,7 +141,8 @@ public static partial class ArmPlacer
         swing = previousSwing;
         if (!Usable(hang, wrist, pole, Quaternion.Identity) || !(referenceLength > 0) ||
             !float.IsFinite(point.LengthSquared() + normal.LengthSquared() + edge.LengthSquared() + previousSwing + seconds)) return pole;
-        var over = new Support(hang, wrist, pole, point, normal, edge, extent, side, referenceLength);
+        var reach = Math.Clamp(Vector3.Distance(wrist, hang.Shoulder), MathF.Min(MathF.Abs(hang.Upper - hang.Fore) + .001f, Reach(hang)), Reach(hang));
+        var over = new Support(hang, wrist, reach, pole, point, normal, edge, extent, side, referenceLength);
         var want = requested ?? 0;
         if (!requested.HasValue && Vector3.Distance(wrist, hang.Shoulder) > .01f)
             want = previousSwing > 0 && over.Into(0) > .002f && over.Into(previousSwing) < .002f ? previousSwing : over.Least();
@@ -152,21 +153,20 @@ public static partial class ArmPlacer
     /// <summary>
     /// The outward swing in radians that takes the forearm off a support, from this pose alone: none if it's clear, otherwise the
     /// first of nine 9-degree steps that clears it or the one it's least deep at. For a caller that eases the swing itself and
-    /// wants it back down with the arm. ClearEdge keeps a swing that still clears.
+    /// wants it back down with the arm. The elbow folds as far as Bend and Place have it. ClearEdge keeps a swing that still clears.
     /// </summary>
     public static float EdgeSwing(in ArmHang hang, Vector3 wrist, Vector3 pole, Vector3 point, Vector3 normal, Vector3 edge,
         float extent, MotionSide side = MotionSide.Left, float referenceLength = .4604f) =>
         Usable(hang, wrist, pole, Quaternion.Identity) && referenceLength > 0 && Vector3.Distance(wrist, hang.Shoulder) > .01f &&
         float.IsFinite(point.LengthSquared() + normal.LengthSquared() + edge.LengthSquared())
-            ? new Support(hang, wrist, pole, point, normal, edge, extent, side, referenceLength).Least() : 0;
+            ? new Support(hang, wrist, Line(hang, wrist).Far, pole, point, normal, edge, extent, side, referenceLength).Least() : 0;
 
     // An arm of the given lengths over a support that ends a way in front of the point.
-    private readonly struct Support(in ArmHang hang, Vector3 wrist, Vector3 pole, Vector3 point, Vector3 normal, Vector3 edge,
+    private readonly struct Support(in ArmHang hang, Vector3 wrist, float reach, Vector3 pole, Vector3 point, Vector3 normal, Vector3 edge,
         float extent, MotionSide side, float referenceLength)
     {
         private readonly Vector3 shoulder = hang.Shoulder, pole = pole, along = Unit(wrist - hang.Shoulder, Vector3.UnitZ);
-        private readonly float upper = hang.Upper, fore = hang.Fore, thick = (hang.Upper + hang.Fore) / referenceLength,
-            reach = Math.Clamp(Vector3.Distance(wrist, hang.Shoulder), MathF.Min(MathF.Abs(hang.Upper - hang.Fore) + .001f, Reach(hang)), Reach(hang));
+        private readonly float upper = hang.Upper, fore = hang.Fore, reach = reach, thick = (hang.Upper + hang.Fore) / referenceLength;
 
         public Vector3 Swung(float by) => Vector3.Transform(pole, Quaternion.CreateFromAxisAngle(along, side == MotionSide.Left ? by : -by));
 

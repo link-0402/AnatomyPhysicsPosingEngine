@@ -633,7 +633,7 @@ outward normal and direction into the support. Keep the returned swing in radian
 
 `ClearEdge` keeps a swing that still clears, so where an elbow stays can depend on how it got there. To have it come back down
 with the arm, take the swing from `EdgeSwing` instead and ease it yourself. It has the same inputs, looks at this pose only and
-answers in steps of 9 degrees up to 81. A zero edge direction makes a wall of the support.
+answers in steps of 9 degrees up to 81. Close to the shoulder its elbow folds no further than `Bend` and `Place` fold it. A zero edge direction makes a wall of the support.
 
 A hand resting on something can end up out of reach as the body moves. `SlideIntoReach` takes the hand from its shoulder and the
 unit way it may slide, and gives how far to go along it in metres. `KeepInReach` returns the wrist itself, still on its plane or
