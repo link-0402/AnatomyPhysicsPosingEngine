@@ -1283,6 +1283,7 @@ if (LimpLimb.Within(posedEnd - pivot, end - pivot, most, out var turn))
 - When a joint limit or hinge of your own moves the end further, tell the state with `Stop`. Otherwise it keeps pushing against it.
 - Obstacles are `Sweep` capsules, passed out of straight away from their middle. The floor is a height, Y up.
 - A pivot moved more than a metre in a frame, or an end that is no number, starts it again as posed. It never flies after a teleport.
+  With `WithGoal` it starts again when the goal is far off instead.
 - Steps are short but not exact, so the swing differs a little between frame rates. Loose, fast settings magnify the smallest
   difference: two runs that start a hair apart soon swing differently.
 

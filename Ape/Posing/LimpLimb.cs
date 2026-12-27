@@ -58,7 +58,8 @@ public static class LimpLimb
             state = default;
             return posedEnd;
         }
-        if (Astray(state, pivot, length, Moved))
+        // Slowed against its goal it follows that anywhere, till it is left far behind.
+        if (rule.WithGoal ? Astray(state, goal, length, float.PositiveInfinity) : Astray(state, pivot, length, Moved))
         {
             state = new() { End = posedEnd, Pivot = pivot, Goal = goal, On = true };
             return posedEnd;
@@ -149,8 +150,8 @@ public static class LimpLimb
         return true;
     }
 
-    private static bool Astray(in LimpState state, Vector3 pivot, float length, float most) =>
-        !state.On || !(Vector3.Distance(state.End, pivot) <= length * 2.5f + .3f) || !(Vector3.Distance(state.Pivot, pivot) <= most) ||
+    private static bool Astray(in LimpState state, Vector3 at, float length, float most) =>
+        !state.On || !(Vector3.Distance(state.End, at) <= length * 2.5f + .3f) || !(Vector3.Distance(state.Pivot, at) <= most) ||
         !float.IsFinite(state.Velocity.LengthSquared());
 
     private static Vector3 OnRod(Vector3 end, Vector3 pivot, float length)
