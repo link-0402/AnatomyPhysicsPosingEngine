@@ -581,7 +581,7 @@ Without it the indices 0, 1, 2 and 3 mean upper, forearm, hand and elbow helper.
   The bend it stops at and the arms it leaves alone are an `ArmPresentRule`. Leave it out for the usual one, or start from `new()`.
 - `Strike` learns the levers once at contact. Its body frame has X left for a right arm too, and `StrikeMoves` is told the side.
   `StrikeMoves` takes the sampled wrist, elbow and upper arm speed integrals in seconds, round in radians and recoil in metres.
-  The motion clock and curves belong to the caller.
+  The motion clock and curves belong to the caller. Pass the target's current `normal` if it turns while the hand is on its way.
 
 For branch blending, pass full model buffers indexed by bone and a parent-first subset in `order`. Use a separate result.
 `MotionMath.BlendBranch` preserves goal-local offsets for unowned bones. Keep speed across a reversal of `Rise`.
@@ -968,7 +968,8 @@ float curl = HandShapes.Curl(samples, model, hinges, drawn, skin,
   two ends before bisecting and uses full hinge shares in both directions. Pass `openingShare: 1`
   to `CurlMoves` for this search.
 
-`Ape.HandSeat.Gap` asks the same question as `HandPatch.Gap` for one point. The nearest five
+`Ape.HandSeat.Gap` is `HandPatch.Gap` for a single point and goes through the whole patch for it. Prepare a
+`HandPatch` with scratch space to ask more often, as for the fingers of a hand. The nearest five
 oriented points give a signed gap within the chosen distance and an unsigned distance farther
 away. `Principal` takes the points and their outward normals and finds the facing, tangent of
 greatest curvature and roundness on the chosen side of a fold.

@@ -14,8 +14,8 @@ public static class HandSeat {
     private const int Nearest = 4;   // (a sample's height: from this many of the skin's points nearest it)
     private const float Spread = 0.05f;   // (the samples with skin near: spread over the palm this well at least, for a plane - see Seat)
 
-    /// <summary>Gap in drawn metres to the nearest five oriented points. For many trials of the same patch
-    /// prepare a <see cref="Posing.HandPatch"/> once with scratch space.</summary>
+    /// <summary><see cref="Posing.HandPatch.Gap"/> in drawn metres for a single point, looking through the whole patch.
+    /// To ask more than once, as a finger's search does, prepare a <see cref="Posing.HandPatch"/> with scratch space and use its Gap.</summary>
     public static float Gap(ReadOnlySpan<Vector3> points, ReadOnlySpan<Vector3> normals, Vector3 at, float signedWithin) =>
         new Posing.HandPatch(points, normals, signedWithin).Gap(at);
 
