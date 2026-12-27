@@ -7,6 +7,8 @@
     <TargetFramework>net10.0</TargetFramework>
     <!-- Keep a change of JIT tier from dominating whichever provider happens to run first. -->
     <TieredCompilation>false</TieredCompilation>
+    <!-- With collections in the background the "without allocating" checks fail at random, by other bytes each run. -->
+    <ConcurrentGarbageCollection>false</ConcurrentGarbageCollection>
     <!-- CrowdBench asks Windows for its own thread's time. -->
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <Nullable>enable</Nullable>
