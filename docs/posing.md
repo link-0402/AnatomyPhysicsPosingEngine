@@ -478,7 +478,8 @@ point than links, including the free tip. Keep the original goal for measuring a
   current whole bend, surface offset, step fraction, pull limit and a pull kept by the caller.
   It updates the pull once. Both bend and pull are axis times angle.
 - `PathPoint` samples by distance along a polyline. Each quadratic corner uses up to 45% of
-  either adjacent piece. `FollowPath` takes original and mapped distances for every point,
+  either adjacent piece. Its overload also gives the unit way the path goes on there, and `PathLength`
+  its length along the straight pieces. `FollowPath` takes original and mapped distances for every point,
   including the tip. It updates positions and absolute model rotations in place and writes
   the length fraction retained per link. The weight blends the turns. Include any desired
   easing of compression in the mapped distances. Keep the path and distances separate from outputs.
@@ -674,13 +675,41 @@ separate checks. `Straight` detects excess roll along an interpolated path. For 
 upper arm, elbow and wrist. Save its progress on reversal. `ArmSample.Between` does the same for directions without a joint vector,
 with separate progress for upper direction, forearm and wrist bend. `ArmSample.To` takes the wrist relative to the shoulder.
 Use `Eased` after interpolating to soften excessive wrist bend. For example, `arm.Eased(.70f, .26f)` keeps the first .70 radians
-and lets the bend approach .96 radians while preserving roll.
+and lets the bend approach .96 radians while preserving roll. Two arms that hang down and point straight up have no short way
+between them that an arm would take. `ArmSample.Through` goes by way of a third one, and `ForearmTurn` tells how far apart two are.
+`AboutShoulder` turns the whole arm, `TurnHand` just the hand.
+
+A bar can be held in many ways, each a turn of the hand about it. Make the goals, then ask the guide which is easiest:
+
+```csharp
+Span<ArmGuideWay> ways = stackalloc ArmGuideWay[24];
+for (int i = 0; i < ways.Length; i++)
+{
+    var goal = HandRoundBar(i * MathF.Tau / ways.Length);              // yours: grip, fingers, palm in the reference frame
+    ways[i] = new(goal, blocked[i] ? float.PositiveInfinity : price[i]); // what you have against it, in the units of a fit's cost
+}
+var best = guide.Easiest(ways, sheet, out var cost);                   // -1 if every way was left out
+```
+
+- This one uses `Estimate` and is meant for the frame. The cheapest prices come first, so with prices that differ most arms are never tried.
+- Without prices pass the goals alone. That overload uses `Hold`, which is `Fit` with the trunk still and the bend of the wrist in
+  its cost, and gives the joints too. It can stay close to an arm (`near`, `keep`). `refine` says how many of the best are looked at
+  again properly. Zero is enough for a preview, two for a hold that is kept.
+- Nothing is kept between calls. Ask once as the hand sets out, or a hold may go to and fro between two alike.
+
+`Folded` gives the bend in degrees that `FoldCost` prices, `WristOf` the wrist of a goal, and `Collar` the collar's turn of a joint vector
+on a chest with X left, for either side.
 
 ### Guiding a placed arm
 
 `ExamplePole` takes matching examples in one frame. `Pole` takes the resulting preference in model space. Give it the turn
 from the previous pole's chest frame in `hang.Chest`, and store the result rotated back into that frame.
 `BetweenPoles` takes a direction from shoulder to wrist. Keep its sign across an arc with a moving end near a half turn.
+`PoleSpring` lets an elbow or knee swing after the direction asked for, critically damped, about the line from root to end. It turns
+along with that line, so a hand that passes the direction doesn't throw the elbow across. Keep one per limb in the chest's frame and
+`Reset` it when the limb wasn't shown. `MotionMath.EaseWay` with a top speed limits a direction in radians per second instead.
+Both take seconds, at most a tenth at once. `MotionMath.SoftLimit` slows a length down over its last part, for a wrist near full reach.
+`MotionMath.RotationVector` gives a turn as its axis times the radians, the short way, and `FromRotationVector` the turn again.
 `Collar` takes normalized height and forward reach and signed side from the outward direction. `ClearEdge` uses a plane point,
 outward normal and direction into the support. Keep the returned swing in radians for the next frame.
 
@@ -715,6 +744,7 @@ Without it the indices 0, 1, 2 and 3 mean upper, forearm, hand and elbow helper.
 
 - `ReachPalm` carries a hand-local contact in metres and can correct facing once. Its turn cap is radians. It reports the final miss in metres.
   Without `ArmBones` give the side, or a right arm's elbow swings inward. With `keepPlane` the swing is ignored.
+  With a normal, a palm within .02 radians of its facing is left as it is. `faceLeast` changes that.
 - `Presentation` uses the caller's rest-space ramps and desired angles. `Present` takes the whole-degree result and a body frame
   with X left, Y up and Z forward. Keep one history. The predicted and drawn moves both start at the input arm and end with the helper.
   Restore the input before switching between them and refresh any dependent surface after applying either set.

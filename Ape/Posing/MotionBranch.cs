@@ -83,6 +83,32 @@ public static partial class MotionMath
         return Vector3.Normalize(Vector3.Transform(from, Quaternion.CreateFromAxisAngle(Vector3.Normalize(axis), angle * Math.Clamp(share, 0, 1))));
     }
 
+    /// <summary>One step of a unit direction along the arc to another: <paramref name="rate"/> is the share made up per second as it sets out
+    /// (infinite for all of it), <paramref name="fastest"/> the most radians per second. A step takes at most a tenth of a second.</summary>
+    public static Vector3 EaseWay(Vector3 from, Vector3 to, float rate, float fastest, Vector3 oppositeAxis, float seconds)
+    {
+        seconds = Math.Clamp(seconds, 0, .1f);
+        var angle = MathF.Acos(Math.Clamp(Vector3.Dot(from, to), -1, 1));
+        if (!(angle > 1e-4f)) return to;
+        var share = seconds > 0 ? MathF.Min(1 - MathF.Exp(-seconds * rate), fastest * seconds / angle) : 0;
+        return share >= 1 ? to : TurnToward(from, to, share, oppositeAxis);
+    }
+
+    /// <summary>A length left alone up to <paramref name="easy"/>, then slowing down on its way to <paramref name="most"/>, which it never
+    /// passes. It keeps closer to what was asked than <see cref="PinSolver.SoftDistance(float, float, float)"/> does.</summary>
+    public static float SoftLimit(float length, float easy, float most) =>
+        length > easy && most > easy ? easy + (most - easy) * MathF.Tanh((length - easy) / (most - easy)) : MathF.Min(length, most);
+
+    /// <summary>A turn's axis times its angle in radians, the short way round.</summary>
+    public static Vector3 RotationVector(Quaternion turn) => JointLimits.RotationVector(turn);
+
+    /// <summary>The turn a rotation vector stands for, its axis times the angle in radians.</summary>
+    public static Quaternion FromRotationVector(Vector3 vector)
+    {
+        var angle = vector.Length();
+        return angle < 1e-9f ? Quaternion.Identity : Quaternion.CreateFromAxisAngle(vector / angle, angle);
+    }
+
     /// <summary>Interpolate turns while keeping the previous rotation vector (radians) for a moving endpoint near a half turn.</summary>
     public static Quaternion ContinuousTurn(Quaternion from, Quaternion to, float share, ref Vector3 previous)
     {

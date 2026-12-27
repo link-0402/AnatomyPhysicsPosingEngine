@@ -126,15 +126,26 @@ public static partial class PinSolver
         return Vector3.Normalize(axis) * angle;
     }
 
+    /// <summary>A polyline's length along its straight pieces.</summary>
+    public static float PathLength(ReadOnlySpan<Vector3> path)
+    {
+        float length = 0;
+        for (int i = 1; i < path.Length; i++) length += Vector3.Distance(path[i - 1], path[i]);
+        return length;
+    }
+
     /// <summary>
     /// Sample a model polyline by distance in metres along its straight pieces. Round either side of each
     /// corner by at most round metres and continue straight beyond either end.
     /// </summary>
-    public static Vector3 PathPoint(ReadOnlySpan<Vector3> path, float round, float distance)
+    public static Vector3 PathPoint(ReadOnlySpan<Vector3> path, float round, float distance) => PathPoint(path, round, distance, out _);
+
+    /// <summary>The same with the unit way the path goes on there, Z for a path without length.</summary>
+    public static Vector3 PathPoint(ReadOnlySpan<Vector3> path, float round, float distance, out Vector3 way)
     {
+        way = Vector3.UnitZ;
         if (path.Length < 2) return path.IsEmpty ? default : path[0];
         float at = 0;
-        var way = Vector3.UnitZ;
         for (int i = 0; i < path.Length - 1; i++)
         {
             var delta = path[i + 1] - path[i];
@@ -150,7 +161,9 @@ public static partial class PinSolver
                 {
                     float t = (distance - (end - r)) / (2 * r);
                     var b = path[i + 1];
-                    return Vector3.Lerp(Vector3.Lerp(b - way * r, b, t), Vector3.Lerp(b, b + next / after * r, t), t);
+                    var (into, out_) = (way, next / after);
+                    way = TwoBone.Unit(Vector3.Lerp(into, out_, t), out_);
+                    return Vector3.Lerp(Vector3.Lerp(b - into * r, b, t), Vector3.Lerp(b, b + out_ * r, t), t);
                 }
             }
             if (distance < end) return path[i] + way * (distance - at);
