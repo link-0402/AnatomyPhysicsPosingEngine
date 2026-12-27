@@ -537,8 +537,13 @@ The measures on `shown` describe this frame, including the full miss.
 A clear hold within `Keep` stays while it reaches the point and turn. Otherwise a clear alternative can win on
 palm miss, then hand turn left, then clearance and strain. Changing sides takes a gain of more than 1 mm,
 5 degrees or .05 of a joint's range. A smaller gain needs help from a later measure. Lower strain alone
-can't win at the expense of the turn. Near a half turn a small sway can move the correction from one end
-of the wrist's roll to the other. The margin on palm miss includes the distance between those two spots.
+can't win at the expense of the turn.
+
+The hand can roll 168 degrees about the forearm either way, so neither end reaches a turn within 12 degrees of
+half round. There the hand takes the end whose roll the shoulder could take over with the elbow swung round,
+unless the other is more than 12 degrees nearer. Once held, an end gives way only to one 5 degrees nearer
+than that. The easier end can therefore leave a larger `TurnMiss` than the other would. `Prefer` leaves out that
+difference, and its margin on palm miss includes the distance between the two spots.
 
 ## Showing an arm of your own
 

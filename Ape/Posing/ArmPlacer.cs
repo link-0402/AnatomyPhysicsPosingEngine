@@ -35,6 +35,8 @@ public record struct ArmPlaceHistory
     internal float? Roll { get; set; }
     /// <summary>How the hand was asked to be turned on the forearm, and how it was: its roll and its bend, in radians.</summary>
     internal (Quaternion Asked, Vector3 Shown)? Wrist { get; set; }
+    /// <summary>The end of its roll a palm is held for near a half turn: -1 or 1, 0 while it is well short of either.</summary>
+    internal int Side { get; set; }
 }
 
 /// <summary>
@@ -85,9 +87,10 @@ public static partial class ArmPlacer
     }
 
     internal static PlacedArm Trial(ArmBones arm, in ArmHang hang, in ArmAsked asked, in ArmPlaceHistory previous, float seconds, out ArmPlaceHistory state,
-        bool followTurn = true, in PalmGoal palm = default)
+        bool followTurn = true, int? side = null)
     {
         state = previous;
+        state.Side = side ?? 0;
         if (!Usable(hang, asked.Wrist, asked.Elbow, asked.Hand))
             return default;
         state.Fit = default;
@@ -123,8 +126,14 @@ public static partial class ArmPlacer
         var bend = MathF.Sqrt(wrist.Y * wrist.Y + wrist.Z * wrist.Z);
         if (bend > WristBend * ArmRig.Degree)
             wrist = wrist with { Y = wrist.Y * WristBend * ArmRig.Degree / bend, Z = wrist.Z * WristBend * ArmRig.Degree / bend };
-        if (state.Wrist is { } before && MathF.Abs(free.X) > MostRoll && MathF.Abs(before.Shown.X) > RoundBack * ArmRig.Degree &&
-            free.X * before.Shown.X < 0 && (palm.Hand == default || !BetterRoll(arm, bent, wrist, palm)))
+        if (side is { } end)
+        {
+            // Correcting the palm moves the forearm a little, which must not take the hand over to the other end.
+            if (MathF.Abs(free.X) > RoundBack * ArmRig.Degree && free.X * end < 0)
+                wrist.X = end * MostRoll;
+        }
+        else if (state.Wrist is { } before && MathF.Abs(free.X) > MostRoll && MathF.Abs(before.Shown.X) > RoundBack * ArmRig.Degree &&
+            free.X * before.Shown.X < 0)
             wrist.X = -wrist.X;
         // Past those ends the nearest turn a wrist has can lie far from the last one: there it goes over at its own pace, not at once.
         if (state.Wrist is { } last)

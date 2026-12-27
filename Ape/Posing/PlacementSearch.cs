@@ -6,6 +6,8 @@ public static partial class ArmPlacer
 {
     // Differences worth changing the way round for, in metres, degrees and shares of a joint's range.
     private const float MissMargin = .001f, TurnMargin = 5, StrainMargin = .05f;
+    // How many degrees nearer the turn asked for the harder end of the roll must be to win. Half the stretch neither end reaches.
+    private const float EaseMargin = 180 - HandRoll - ForeRoll;
     // Extra depth beyond the drawn pose and the allowed press, in metres.
     private const float Touch = .01f;
 
@@ -222,7 +224,7 @@ public static partial class ArmPlacer
                 var wrist = keep ? wanted.Wrist : Vector3.Lerp(last.Wrist, wanted.Wrist, share);
                 // The short arc between hands can go through the roll stop. Pace the wrist in its own axes.
                 ArmAsked step = new(wrist, goal.Hand, goal.Elbow, float.Lerp(lastSwing, shown.Pose.Swing, share));
-                pose = Trial(arm, Turn(hang, pivot, shown.CollarDelta), step, previous, elapsed * share, out state, followTurn: false, palm: goal);
+                pose = Trial(arm, Turn(hang, pivot, shown.CollarDelta), step, previous, elapsed * share, out state, followTurn: false, side: next.Side);
             }
             if (share == 1)
                 return shown;
