@@ -155,6 +155,29 @@ static class ArmGuideTests
         Test("no projection behind the eye", ElbowSolver.Projected(start, default, new(400), new(50), default, 8, new(-90, 90)) == 8);
         var swing = ElbowSolver.Projected(new(I, default, I, X, I, Z, I), Matrix4x4.Identity, new(400), new(200, 0), default, 0, new(-180, 180));
         Test("projected drag recovers globally", MathF.Abs(swing - 90) < 1);
+        foreach (var side in new[] { MotionSide.Left, MotionSide.Right })
+        {
+            // The picture looks along the arm's line, so a swing is an angle on the screen.
+            float sign = side == MotionSide.Left ? 1 : -1;
+            Vector3 On(float degrees) => .25f * new Vector3(MathF.Cos(degrees * D), sign * MathF.Sin(degrees * D), 0);
+            var pull = new ProjectedElbow();
+            float Drag(float to, float drawn, int frames)
+            {
+                var arm = new ArmTurns(I, default, I, On(drawn), I, .4f * Z, I);
+                var at = On(to) with { Z = 0 };
+                float got = 0;
+                for (int i = 0; i < frames; i++)
+                    got = ElbowSolver.Projected(arm, Matrix4x4.Identity, new(400), new(200 * (1 + at.X), 200 * (1 - at.Y)), null, 0, side, 1, .016f,
+                        new(-180, 180), ref pull);
+                return got;
+            }
+            Drag(0, 0, 1);
+            var asked = Drag(60, 0, 20);
+            pull.Kept(40, side);
+            var held = pull.Swing;
+            var on = Drag(50, 40, 20);
+            check($"arm guide: a drag the arm went only part of goes on from there {side}", MathF.Abs(asked - 60) < 1 && held == 40 && MathF.Abs(on - 50) < 1, $"asked {asked:F1}, kept {held:F1}, then {on:F1} of 50");
+        }
         Test("four passes keep a perpendicular grip", ArmPlacer.FitAxis(hang, .35f * Z, X, -Y, new(.06f, .03f), out var axis) &&
             MathF.Abs(Vector3.Dot(Vector3.Transform(Z, axis.Hand), X)) < .0001f);
         var visible = ArmPlacer.OutsideView(hang, start, view, default, out var previous, out var first);

@@ -555,6 +555,7 @@ outward normal and direction into the support. Keep the returned swing in radian
 
 `ElbowSolver.Projected` takes a model-to-clip matrix, viewport size and target in pixels from its top left. The result and
 `ElbowRoom` use degrees. The simple call finds a target angle. Keep a `ProjectedElbow` for a continuing drag with paced recovery.
+When the arm takes less than the swing returned, call `state.Kept(degrees, side)` with what it took, so the drag goes on from there.
 An unprojectable circle leaves the previous angle alone.
 
 `ComfortableSwing` and `OutsideView` use a separate chest frame scaled to a .46 metre arm, shoulder at (.13, 0, 0), X outward.
