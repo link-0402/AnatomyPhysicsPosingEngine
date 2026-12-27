@@ -91,6 +91,7 @@ if (args.Contains("posingtests")) {
 
 if (args.Length == 0 || args.Contains("bodytests")) BodyControlTests.Run(Check);
 if (args.Length == 0 || args.Contains("bodytests")) StanceTests.Run(Check);
+if (args.Length == 0 || args.Contains("bodytests")) StandingTests.Run(Check);
 if (args.Contains("bodytests")) {
     BodyReachTests.Run(Check);
     if (args.Length >= 3 && args[0] == "bodytests")

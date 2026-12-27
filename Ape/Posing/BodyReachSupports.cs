@@ -13,6 +13,9 @@ public readonly record struct KneelTarget(float GroundY, float Sit, float? KneeA
     float KneeHeight = .055f, float AnkleHeight = .045f, float Drop = 0, float Transfer = 1, float? HipY = null,
     float? KneeWidth = null, float LevelHips = 0);
 
+/// <summary>What a raised heel does to its foot, in model axes: the ankle's way in metres and the turn of the foot about the ball.</summary>
+public readonly record struct HeelLift(Vector3 By, Quaternion Turn);
+
 public static partial class BodyReach
 {
     /// <summary>The legs and a counter-turn of each toe.</summary>
@@ -38,6 +41,26 @@ public static partial class BodyReach
         moves[LegMoves] = new(frame.Rig.Left.Toe, default, Quaternion.Conjugate(l));
         moves[LegMoves + 1] = new(frame.Rig.Right.Toe, default, Quaternion.Conjugate(r));
         return result with { MoveCount = TiptoeMoves };
+    }
+
+    /// <summary>
+    /// One heel up over the ball of its foot by a share from 0 to 1 of most radians. Joints in model metres, unit their size. The heel
+    /// stays down as far as the foot isn't flat below its knee, with the legs crossed or lying down. On a leg almost straight it comes up
+    /// more gently: the knee moves with the square root of the lift. Turn the toes back by the conjugate to keep them on the floor.
+    /// </summary>
+    public static HeelLift LiftHeel(Vector3 hip, Vector3 knee, Vector3 ankle, Vector3 ball, float share, float unit = 1, float most = 25 * Degree)
+    {
+        var foot = ball - ankle;
+        var level = new Vector3(foot.X, 0, foot.Z);
+        // Flat has the ball ahead of the ankle and hardly lower. Upright has the knee well above it.
+        float flat = Math.Clamp((level.Length() - .8f * MathF.Abs(foot.Y + .05f * unit)) / (.03f * unit), 0, 1) *
+            Math.Clamp(((knee.Y - ankle.Y) / unit - .18f) / .08f, 0, 1);
+        if (!(share > 0 && flat > 0))
+            return new(default, Quaternion.Identity);
+        float straight = Math.Clamp((Vector3.Dot(Unit(knee - hip, default), Unit(ankle - knee, default)) - .99f) * 100, 0, 1);
+        share *= 1 - .3f * straight * straight * (1 - share * share);
+        var turn = Quaternion.CreateFromAxisAngle(Unit(Vector3.Cross(Vector3.UnitY, level), Vector3.UnitX), share * flat * most);
+        return new(foot - Vector3.Transform(foot, turn), turn);
     }
 
     private static bool Roll(in ReachFrame frame, ReachRig.Leg bones, FootTarget? pin, Vector3 up, float lift,
