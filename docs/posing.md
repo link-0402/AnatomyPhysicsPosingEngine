@@ -305,12 +305,14 @@ These calls use radians, metres and seconds. Replay the returned `ReachMove`s in
 subtree about its current pivot. Supply a fresh `ReachFrame` after applying a turn. In particular,
 read the shoulder again before placing an arm. Zero moves leaves the move buffer alone.
 The first three calls need only the joints they turn, so they also work for a body whose legs are missing or unreadable.
+`BendToward` needs just the waist (`j_sebo_a`) and the neck. A joint missing between them, or one that can't be read, keeps its
+share: the spine that is there bends that much less. Without hips, a head or arms it bends all the same.
 
 | Call | Inputs and state | Moves |
 | --- | --- | --- |
 | `BodyReach.TurnFor` | World points and weights from 0 to 1. Keep one yaw, initially zero. Optional model rotations for the three joints compose as `additional * yawTurn`. | 3 |
 | `TurnBack` | Model heading and signed yaw, pitch and roll in that order. Give a share per joint, beginning at the waist. | 1 to 5 |
-| `BendToward` | World point, angular limit and four shares through the neck. Counter turns the head back and hang restores the arms, each from 0 to 1. | 4 to 7 |
+| `BendToward` | World point, angular limit and four shares through the neck. Counter turns the head back and hang restores the arms, each from 0 to 1. | 2 to 7 |
 | `Rock` | World displacement of the head, share and limit of the change in bend, soft zone in model metres. The head keeps its orientation. | 3 |
 | `Nod` | Current point on the head and its goal in world space, model rotation axis and a limit per joint. The two passes share the limit. | 2 |
 

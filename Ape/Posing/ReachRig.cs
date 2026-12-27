@@ -13,6 +13,12 @@ public sealed class ReachRig
     internal Leg Right { get; }
     private readonly int[] back = [-1, -1, -1, -1, -1];
     internal ReadOnlySpan<int> Back => back;
+    // Waist, chest, neck and head again, for a bend that makes do with a shorter spine. Each hangs below the last one there is.
+    private readonly int[] trunk = [-1, -1, -1, -1, -1];
+    internal ReadOnlySpan<int> Trunk => trunk;
+    // An upper arm and the highest trunk joint above it.
+    internal (int Bone, int On) LeftArm { get; } = (-1, -1);
+    internal (int Bone, int On) RightArm { get; } = (-1, -1);
     internal int LeftShoulder { get; }
     internal int RightShoulder { get; }
 
@@ -55,6 +61,22 @@ public sealed class ReachRig
         back[4] = Find(PinChains.Head, back[3]);
         LeftShoulder = Find("j_ude_a_l", back[2]);
         RightShoulder = Find("j_ude_a_r", back[2]);
+
+        ReadOnlySpan<string> names = ["j_sebo_a", "j_sebo_b", "j_sebo_c", "j_kubi", PinChains.Head];
+        int last = -1;
+        for (int i = 0; i < names.Length; i++)
+            if (index.TryGetValue(names[i], out int bone) && (last < 0 || PinChains.IsBelow(skeleton, bone, last)))
+                trunk[i] = last = bone;
+        LeftArm = Arm("j_ude_a_l");
+        RightArm = Arm("j_ude_a_r");
+
+        (int, int) Arm(string name)
+        {
+            if (index.TryGetValue(name, out int bone))
+                for (int on = 3; on >= 0; on--)
+                    if (trunk[on] >= 0 && PinChains.IsBelow(skeleton, bone, trunk[on])) return (bone, on);
+            return (-1, -1);
+        }
 
         int Find(string name, int? above) => index.TryGetValue(name, out int bone) && ReachMath.Valid(rest[bone]) &&
             (above == null || above >= 0 && PinChains.IsBelow(skeleton, bone, above.Value)) ? bone : -1;
