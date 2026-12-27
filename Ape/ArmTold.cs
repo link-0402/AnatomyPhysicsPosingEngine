@@ -35,6 +35,26 @@ public sealed partial class ArmRig {
         if (pose.Reaches) shortBy = Vector3.Distance(wrist, pose.WristAt);
         return pose.With(told.Grip);
     }
+
+    /// <summary>
+    /// Swing the elbow of a solved arm about the shoulder to wrist line. Both angles are offsets in degrees
+    /// from this arm, positive outward. Try the last good offset if the requested one goes past the joints.
+    /// </summary>
+    /// <param name="limit">The most strain by ArmLimits.Keep, or as much as the arm already has.</param>
+    public ArmPose SwingElbow(in ArmFrame frame, in ArmPose arm, float degrees, float previous, float limit, out float reached) {
+        reached = 0;
+        if (!arm.Reaches || !frame.IsValid || degrees == 0) return arm;
+        var told = arm.Tell(frame);
+        float most = MathF.Max(limit, ArmLimits.Keep(arm.Angles).Most);
+        foreach (float by in (ReadOnlySpan<float>)[degrees, previous]) {
+            if (by == 0) break;
+            var swung = Build(frame, told with { Swing = told.Swing + by }, out float shortBy);
+            if (!swung.Reaches || shortBy > .005f || !(ArmLimits.Keep(swung.Angles).Most <= most)) continue;
+            reached = by;
+            return swung.With(arm.Grip, arm.Opposed);
+        }
+        return arm;
+    }
 }
 
 /// <summary>Nothing anywhere: for a way that has no body to go round.</summary>

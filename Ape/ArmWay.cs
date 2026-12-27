@@ -341,8 +341,8 @@ public sealed class ArmWay {
 
     // When it gets to each step along the way: as fast as it can with neither elbow, wrist nor fingertips pushed harder than Push, which has
     // it slow down where the way bends or the elbow swings round.
-    float Time(in ArmFrame frame, in ArmPose from, in ArmPose to, Vector4[] moved, bool other) {
-        int points = grasp ? 3 + ArmRig.Fingers : 3;
+    float Time(in ArmFrame frame, in ArmPose from, in ArmPose to, Vector4[] moved, bool other, Span<float> travel = default) {
+        int points = grasp || !travel.IsEmpty ? 3 + ArmRig.Fingers : 3;
         Span<Vector3> at = stackalloc Vector3[points * (Steps + 1)];
         Span<float> bendSpeed = stackalloc float[Steps + 1];
         Grip previous = default;
@@ -351,7 +351,7 @@ public sealed class ArmWay {
             var pose = Along(frame, from, to, Moved(moved, t), t, other);
             int b = points * i;
             (at[b], at[b + 1], at[b + 2]) = (pose.ElbowAt, pose.WristAt, pose.WristAt + Vector3.Transform(Vector3.UnitX, pose.Hand) * Lever);
-            if (!grasp) continue;
+            if (points == 3) continue;
             bendSpeed[i] = 0;
             for (int f = 0; f < ArmRig.Fingers; f++) {
                 at[b + 3 + f] = ArmPose.FingerSweep(rig, frame, f, 1, pose.Grip[f], pose.WristAt, pose.Hand, pose.Opposed).B;
@@ -361,11 +361,15 @@ public sealed class ArmWay {
         }
         // No faster than the bend there lets it.
         for (int i = 1; i < Steps; i++) {
-            float bend = 1e-6f, wide = 1e-6f;
+            float bend = 1e-6f, wide = 1e-6f, farthest = 0;
             for (int p = 0; p < points; p++) {
                 int b = points * i + p;
+                float step = Vector3.Distance(at[b + points], at[b - points]) / 2;
+                // Point two stands for the hand's turn. For the speed limit we have the actual tips.
+                if (!travel.IsEmpty && p != 2) farthest = MathF.Max(farthest, step);
+                if (!grasp && p >= 3) continue;
                 bend = MathF.Max(bend, (at[b + points] - 2 * at[b] + at[b - points]).Length());
-                wide = MathF.Max(wide, Vector3.Distance(at[b + points], at[b - points]) / 2);
+                wide = MathF.Max(wide, step);
             }
             // A kink is over within a frame: there it's the speed that may only change by so much.
             (most[i], push[i]) = (MathF.Min(Push / bend, Push * Push * Frame * Frame / (bend * bend)), Push / wide);
@@ -375,6 +379,7 @@ public sealed class ArmWay {
                 float limit = MathF.Min(1.9f / (wide + hangs), 800 / MathF.Max(bendSpeed[i], bendSpeed[i + 1]));
                 most[i] = MathF.Min(most[i], limit * limit);
             }
+            if (!travel.IsEmpty) travel[i] = farthest;
         }
         (most[0], most[Steps], push[0], push[Steps]) = (most[1], most[Steps - 1], push[1], push[Steps - 1]);
         // From and to a stand.
@@ -421,20 +426,33 @@ public sealed class ArmWay {
     /// <param name="shortest">Seconds the whole way takes at least, and at most: quicker than <see cref="Seconds"/> it is pushed harder.</param>
     /// <param name="hurry">How many times harder than usual it may be pushed: for a hand somebody waits for.</param>
     public float Go(float share, int toward, float seconds, in ArmFrame frame, ReadOnlySpan<Matrix4x4> model, in Matrix4x4 modelToWorld, in ArmPose to,
-        float shortest = 0, float longest = float.PositiveInfinity, float hurry = 1) {
+        float shortest = 0, float longest = float.PositiveInfinity, float hurry = 1) =>
+        Go(share, toward, seconds, frame, model, modelToWorld, to, shortest, longest, hurry, false);
+
+    internal float Go(float share, int toward, float seconds, in ArmFrame frame, ReadOnlySpan<Matrix4x4> model, in Matrix4x4 modelToWorld, in ArmPose to,
+        float shortest, float longest, float hurry, bool bound) {
         if (!frame.IsValid || !to.Reaches || !(seconds > 0)) return share;
         if (share != told) (reached, pace, told) = (At(share) * Steps, 0, share);
         int way = toward == 0 ? Math.Sign(pace) : toward;
         if (way == 0) return share;
         var from = ArmPose.Of(rig, frame, model, modelToWorld);
         Lay(frame, from, to);
-        Seconds = Time(frame, from, to, bestMoved, bestOther);
+        Span<float> travel = bound ? stackalloc float[Steps + 1] : default;
+        Seconds = Time(frame, from, to, bestMoved, bestOther, travel);
         timed = true;
         Span<float> fast = stackalloc float[Steps + 1];
         most.CopyTo(fast);
-        Stop(fast, way > 0);
         // A way that is to take less time than it asks for is gone in another time, which runs faster. Slowing down goes by none.
         float runs = Seconds / Math.Clamp(Seconds / MathF.Sqrt(hurry), shortest, longest), end = way > 0 ? Steps : 0, goes = pace * way / runs;
+        if (bound) {
+            // A click can hurry the hand even on a straight stretch. Leave room below 2.4 m/s for the fingers coming over.
+            for (int i = 1; i < Steps; i++) {
+                float limit = 2.2f / (travel[i] * runs);
+                fast[i] = MathF.Min(fast[i], limit * limit);
+            }
+            (fast[0], fast[Steps]) = (fast[1], fast[Steps - 1]);
+        }
+        Stop(fast, way > 0);
         int parts = Math.Clamp((int)(seconds / .004f) + 1, 1, 32);
         float part = seconds / parts * runs;
         for (int n = 0; n < parts && reached != end; n++) {

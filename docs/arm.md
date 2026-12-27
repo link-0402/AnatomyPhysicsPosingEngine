@@ -340,9 +340,28 @@ are the caller's to check (`ArmLimits.Keep`). `ArmWay.Find` without a clearance 
 
 On a recorded body the arm comes out where it was, to a thousandth of a millimetre. A frame of it takes 0.02 ms, and the bones, both rigs and both ways 0.1 MB.
 
+## Swinging the elbow
+
+Give the rig the solved arm before the owner's turn, each frame. Keep the last good offset per hold.
+
+```csharp
+var target = rig.SwingElbow(frame, solved, degrees, previous, 1.2f, out float reached);
+previous = reached;
+var told = target.Tell(frame);
+```
+
+Angles are offsets from the solved elbow in degrees, positive outward as in `ArmSetting.Swing`. Negate both
+input and output for a handle that turns inward. The wrist and hand stay in place. The rig tries the requested
+turn, then the previous one, then the solved arm. It allows up to 5 mm of lost reach and the greater of the
+given strain limit and the strain the arm already had by `ArmLimits.Keep`. A request for zero clears the turn.
+Tell the result while held and give it to the driver, including on the way home if the handle is still moving.
+
 ## The way there
 
 For a driver that handles the way there, changes of hold and the return, see [Showing an arm of your own](posing.md#showing-an-arm-of-your-own).
+
+Keep one driver on the arm from the first click through the release. A new hold on the same hand reads
+`driver.Weight` and keeps the way and its speed. For a hand that vanishes altogether call `driver.Reset()`.
 
 ```csharp
 var way = new ArmWay(rig);                     // one per hand

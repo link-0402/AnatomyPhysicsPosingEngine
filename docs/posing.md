@@ -538,31 +538,48 @@ For a live `ArmPose`, keep one `ArmDriver` per arm. For a hand round a tube or f
 [`ArmGrasp` has its own driver](#showing-a-grasp). These types live in `Ape`. Both recipes write straight into the model.
 
 Start each frame with the current animation in `model`, one `Matrix4x4` per bone in the `ArmRig`'s order.
-Read the frame before writing the arm. Here the target comes from an [`ArmTold`](arm.md#an-arm-told-to-another-machine).
-You can also pass a held `ArmSolver.Pose` straight to `Write`.
+Read the frame before writing the arm. Here `solved` is the current `ArmSolver.Pose`, or the result of
+`rig.Build(frame, told, out _)` for [an arm told to another machine](arm.md#an-arm-told-to-another-machine).
 
 ```csharp
 // Once per arm
 var driver = new ArmDriver(rig);
+float previous = 0;
 
-// Each frame, including the way back
+// From the click through the last frame of the release
 var frame = rig.Read(model, modelToWorld);
-ArmPose target = holding ? rig.Build(frame, told, out _) : default;
-var progress = driver.Write(frame, target, model, modelToWorld, seconds,
-    clearance, own, changed: switched, pushed: acceleration);
+var target = rig.SwingElbow(frame, solved, degrees, previous, 1.2f, out previous);
+var drive = new ArmDrive(seconds, Back: releasing, Halt: waiting, Changed: switched, Quick: clicked);
+var progress = driver.Write(drive, frame, target, model, modelToWorld, clearance, own);
+float weight = driver.Weight;
 ```
 
+- Give the first goal as soon as the hold is found. Reset `previous` for a new hold. With no elbow handle
+  pass `solved` directly. [SwingElbow](arm.md#swinging-the-elbow) takes degrees positive outward.
+- `Weight` runs from 0 to 1 by the way's own clock. `Phase` goes from `Home` through `Out` to `There`,
+  then `Back` to `Home`. During `Over`, a change from the last arm drawn, weight stays at 1.
+  Keep the driver when a new hold takes over. Read its weight into the new hold, including halfway home.
+  To resume the same hold just clear `Back`. The hand slows before reversing.
+- While looking for another arm set `Halt` each frame with the current target or `default`. The hand brakes
+  and waits. `Stands` tells when the way has stopped and, on a change, the fingers have finished coming over.
+  Clear `Halt` to resume or give the next goal. A moving target can still move a hand at a stand.
 - Pass the bodies the arm can meet as an `IBodyClearance` in the common space of `modelToWorld`.
   `own` lists the parts of this arm to leave out. Without a clearance the way still goes round the trunk by the front.
   For a hand going round a tube, pass `tube: tube` and include the tube's parts in the exclusions.
-- Set `changed` once when switching to another arm. Leave it false while the same hold moves. Where
+- Set `Changed` once when switching to another arm. Leave it false while the same hold moves. Where
   [`ArmFlow.Straight`](arm.md#the-last-step) allows it the hand goes straight over. Otherwise it slows to a
   stand and takes an [`ArmWay`](arm.md#the-way-there) from the last arm drawn. Keep giving it the new target.
-- For a fast stroke give `pushed` the acceleration you asked for in m/s². For a straight stroke use
+  Set `Quick` with `Changed` to hurry a change someone clicked for.
+- For a fast stroke give `Pushed` the acceleration you asked for in m/s². For a straight stroke use
   `MathF.Abs(speed - lastSpeed) / seconds` with signed speeds in m/s. Start from zero speed. Leave out
   the body's own motion and the jump between holds. Without this allowance the flow can hold back each reversal.
-- To let go, pass `default` for the target until `ArmProgress.Home`. A hand still on its way slows before
-  turning back. On valid frames the return ends within 1.7 s even when the animation keeps moving.
+- To let go, clear `Halt` and give `default` for the target until `ArmProgress.Home`. A hand going over to
+  another arm stops and goes back from there. To keep moving the held end during release, set `Back` and
+  give the updated arm each frame. This finishes any change over to that arm first. Once on the way back,
+  the arm reaches home within 1.7 s on valid frames even when the animation keeps moving.
+
+The `ArmDrive` overload limits the pace along the way by the distance the elbow, wrist and fingertips travel,
+including on a quick change. The call with `seconds` alone and `ArmGrasp.Show` keep their own pacing.
 
 `Write` and `Show` return the same `ArmProgress`.
 
@@ -625,8 +642,8 @@ By default a held arm only adjusts its choices locally.
 ## Finding the way on another thread
 
 By default `Write` and `Show` spread the search over frames, with about 250 body queries per call.
-This is separate from the grasp's search for a hold. To supply the way yourself, pass `queries: 0` to
-`Write` or `Show` and use the same driver throughout (`grasp.Driver` for a grasp).
+This is separate from the grasp's search for a hold. To supply the way yourself, use `new ArmDrive(seconds, Queries: 0)`
+or pass `queries: 0` to the call with `seconds` or to `Show`. Use the same driver throughout (`grasp.Driver` for a grasp).
 
 1. Keep a copy of the animation from **before** the write. Afterwards get `var request = driver.Request(out var start, out var end)`.
    Zero means there's nothing to find. Start one search per new request number.
@@ -638,6 +655,25 @@ This is separate from the grasp's search for a hold. To supply the way yourself,
    for an opening. Even on the way home the search runs from the animation to `end`.
 4. On the drawing thread call `driver.Take(request, ref way)`. On success `way` is now a spare ready for
    another search. A late answer can be refused. Call `way.Release()` before reusing a refused way.
+
+A worker that finds the hold itself can bring a way with the goal, before a request. Send it a snapshot of
+`driver.Goal` for `ArmFlow.Straight`, `driver.Shown` for the start and `driver.Stands`. For a straight change
+give the new goal directly. For a change that needs a way, halt first if still moving. Search from the animation
+for a first hold, or from the arm drawn at a stand for a change. Check the answer still belongs to this hold
+and start pose. On the drawing thread call `driver.Start(ref way, over: changing, quick: clicked)`. On success
+write the new goal with `Changed` and `Halt` both false. For an outstanding numbered request use `Take` instead.
+
+For told arms with no measured bodies, share a number of searches between hands. Reset `slots` once a frame.
+An arm already on a way can keep going even after the slots run out.
+
+```csharp
+var drive = new ArmDrive(seconds, Changed: switched, Queries: slots > 0 ? 2500 : null);
+driver.Write(drive, frame, target, model, modelToWorld);
+if (driver.Searched) slots--;
+```
+
+With 2,500 questions a skin way finishes in one call. With `null` a new search waits for a slot. With zero
+the driver expects a worker and can find a way home itself if the worker is late.
 
 ## Contact with bodies
 
