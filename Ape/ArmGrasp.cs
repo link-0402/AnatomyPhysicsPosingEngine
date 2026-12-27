@@ -117,7 +117,7 @@ public sealed class GraspTube {
     }
 
     // Where two pieces of line come nearest, as shares of each (Ericson, Real-Time Collision Detection, 5.1.9).
-    static (float S, float T) Nearest(Vector3 p1, Vector3 q1, Vector3 p2, Vector3 q2) {
+    internal static (float S, float T) Nearest(Vector3 p1, Vector3 q1, Vector3 p2, Vector3 q2) {
         Vector3 d1 = q1 - p1, d2 = q2 - p2, r = p1 - p2;
         float a = d1.LengthSquared(), e = d2.LengthSquared(), f = Vector3.Dot(d2, r);
         const float tiny = 1e-12f;

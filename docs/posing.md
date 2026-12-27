@@ -14,6 +14,9 @@ of it, use `ArmSolver` ([arm.md](arm.md)), which may refuse.
 | `BodyReach`, `FootTarget`, `KneelTarget` | Position the hips, squat, rise on tiptoe or kneel on both knees. | new |
 | `ReachGoal`, `BackJoint`, `ReachMiss` | Bend the back toward a point on the head or bring targets within reach of the hands. | new |
 | `ReachBounds`, `ReachPosture`, `ReachState` | Choose and keep a stance for a live reach. | new |
+| `SupportHistory`, `BodyReach` | Correct drawn height, move a foot and turn the trunk. | new |
+| `GazeFrame`, `GazeHistory`, `GazeResult` | Aim the neck, head and eyes with `HeadSolver`. | new |
+| `PinSolver`, `ArcBend` | Bend a live chain to a point, along a path or over obstacles. | new |
 | `MotionTransform`, `MotionMath` | A bone's transform; local and model space, interpolation, the wrist helper's roll. | both |
 | `PinChains` | Which bones bend for a dragged or held bone, and up to where. | both |
 | `PinSolver` | A hand or foot to an aim with its two-bone limb; any other bone with its strand; a tongue that slides out. | both |
@@ -282,6 +285,108 @@ Use `SolvePosture` for a prescribed pose. Its `transfer` puts a kneel between th
 the full sit. The back reaches at full strength even at zero transfer. Omit `hinge` to follow the goal's
 bend times `transfer`, or supply the pelvis turn to show in radians. Both prescribed calls return zero
 cost and keep only the knee directions in `Next`.
+
+### Turning a live body
+
+These calls use radians, metres and seconds. Replay the returned `ReachMove`s in order, turning each
+subtree about its current pivot. Supply a fresh `ReachFrame` after applying a turn. In particular,
+read the shoulder again before placing an arm. Zero moves leaves the move buffer alone.
+
+| Call | Inputs and state | Moves |
+| --- | --- | --- |
+| `BodyReach.TurnFor` | World points and weights from 0 to 1. Keep one yaw, initially zero. Optional model rotations for the three joints compose as `additional * yawTurn`. | 3 |
+| `TurnBack` | Model heading and signed yaw, pitch and roll in that order. Give a share per joint, beginning at the waist. | 1 to 5 |
+| `BendToward` | World point, angular limit and four shares through the neck. Counter turns the head back and hang restores the arms, each from 0 to 1. | 4 to 7 |
+| `Rock` | World displacement of the head, share and limit of the change in bend, soft zone in model metres. The head keeps its orientation. | 3 |
+| `Nod` | Current point on the head and its goal in world space, model rotation axis and a limit per joint. The two passes share the limit. | 2 |
+
+`TurnFor` smooths each weight before averaging, eases yaw and multiplies by the strongest weight.
+It can advance yaw even when the visible turn is too small to draw. Passing empty goals and no
+additional turns releases it. Use a copy of the yaw for a preview.
+
+`SharedPoint` projects a preferred spot into two reach spheres in any one space. With `ordered: true`
+the second reach has the final say on all twelve passes. Otherwise separated reaches divide the
+distance in proportion to their radii. `Align` gives the weighted mean translation from points to
+goals, limited by its total length. Supply empty weights for equal influence.
+
+### Moving supports
+
+`LevelForDrop` takes the desired vertical drop, body size multiplier, standing hip height, thigh
+length, kneeling knee height and maximum sit angle. Use one scale for all measured lengths. The
+default squat ends at level .40 after .28 metres times size. The upright kneel starts at .41.
+Inside the gap the nearer support wins. The sitting part uses `SitForHeight`.
+
+`Step` takes two world foot targets, a world support normal, the desired lift in metres and the
+fraction of the step elapsed. The foot eases between the targets and lifts by a squared sine.
+The caller decides where and when to step.
+
+Keep a default `SupportHistory` for one stance. Give `SupportHeight` the left and right drawn
+ankle and knee drops in model metres and the standing ankle baseline. Pass NaN for unavailable
+measurements. The last valid support survives a missing frame. Pass the fraction of kneeling
+already shown, the weight of the whole stance and whether the destination is kneeling. The latter
+keeps the standing measurement while the feet leave the floor. Subtract the result from model Y.
+Each support correction is limited to 120 mm and the shown correction eases over .08 seconds.
+
+### Looking at a point
+
+Use model metres, unit rotations and radians. In `GazeFrame` supply the current neck and head
+pivots, the neutral eye midpoint relative to the head, the chest's turn from rest, then the
+current and rest model rotations. A missing neck has both rotations zero. Use `ShareYaw` before
+moving the body, then read the updated frame for the face.
+
+```csharp
+// Keep history for this owner and skeleton. Start with default.
+GazeResult look = HeadSolver.Look(frame, target, weight, seconds, ref history);
+if (look.Found)
+{
+    TurnBranch(neck, look.NeckDelta);
+    TurnBranch(head, look.HeadDelta);
+}
+```
+
+`Look` follows a point squarely from the moving eye origin. It predicts where the neck carries
+the head and eases the resulting yaw and upward pitch. Confidence falls when the target gives
+little indication which way to turn. A zero weight still advances the angles.
+
+For a partial turn call `history.Track(target, weight, seconds)` once per frame. Give its point
+and weight to `HeadSolver.Follow`, with the share of the angle to turn, its cap and the two
+off-axis angles over which to fade. Optional `tip` angles tilt the neck and head back first.
+To ease away, keep supplying the last target with weight zero. `Keep` restores a previous head
+orientation after the trunk has turned. `Predict` rotates a landmark around an estimated pivot.
+`PitchNeeded` subtracts the pitch already present, accounting for the previous lean.
+
+`Eyes(direction, most)` returns a turn in face axes. The span overload takes the latest head,
+a model target, the weight left by the expression, horizontal limit, the face skeleton's rest
+head, and the current transforms and rest rotations of the eyes present. It writes one or two
+absolute model rotations from a shared midpoint. Call it for each face skeleton, and again
+after a later head turn. This leaves gaze history alone.
+
+### Live chains
+
+These `PinSolver` calls borrow spans for one call. Use model metres and radians, with one more
+point than links, including the free tip. Keep the original goal for measuring any miss.
+
+- `FitAxis` fits a positive turn about a unit axis. Give radius vectors from the pivot, their
+  displacement errors and weights. Only the torque is weighted. Damping is a length, gain a
+  multiplier and the final bound an angle.
+- `BendAt` takes a fraction along the chain and a goal. A positive reach first projects the goal
+  within reach of the shoulder. Give one angular limit per link and replay its model deltas
+  parent first. A zero limit pins that joint. For a driven chain use the overload taking the
+  current whole bend, surface offset, step fraction, pull limit and a pull kept by the caller.
+  It updates the pull once. Both bend and pull are axis times angle.
+- `PathPoint` samples by distance along a polyline. Each quadratic corner uses up to 45% of
+  either adjacent piece. `FollowPath` takes original and mapped distances for every point,
+  including the tip. It updates positions and absolute model rotations in place and writes
+  the length fraction retained per link. The weight blends the turns. Include any desired
+  easing of compression in the mapped distances. Keep the path and distances separate from outputs.
+- `ClearArc` fits up to 256 links in the plane from the first direction toward down. Supply
+  starting points, desired lengths per link, radii per point, obstacle sweeps, the preferred
+  last direction and the largest ratio of desired to starting length. The result includes the
+  root. For a measured profile supply `ArcBend`, the fraction of the total turn at each link and
+  the centreline offset at each point. Start `previous` at `float.NaN` and keep the returned
+  root angle. A vertical first link gives no plane and returns false. The search checks
+  midpoints and ends, allowing the original proximity to a surface. If even the highest arc is
+  blocked the detailed overload reports `clear == false` and returns that arc.
 
 ## Threads
 

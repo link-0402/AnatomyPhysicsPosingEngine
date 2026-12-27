@@ -14,7 +14,7 @@ namespace Ape.Posing;
 /// near the pose's own spot as the motion has it, bends only forward, as far as <see cref="MaxBend"/>, and turns about the line to
 /// the aim by a bend angle; other chains have no limits and spread the bend over their bones. Pure.
 /// </summary>
-public static class PinSolver
+public static partial class PinSolver
 {
     /// <summary>The share of a limb's length over which it eases straight, so it never snaps.</summary>
     public const float SoftZone = 0.02f;
