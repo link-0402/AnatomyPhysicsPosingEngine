@@ -171,7 +171,7 @@ static class ArmGuideDriverTests
     }
 
     // One sheet over the reach in front, the elbow down and out, the hand ahead with the palm inwards.
-    static ArmGuide Guide()
+    internal static ArmGuide Guide()
     {
         const int nx = 8, ny = 10, nz = 8;
         var rows = new float[nx * ny * nz * ArmGuide.Columns];
