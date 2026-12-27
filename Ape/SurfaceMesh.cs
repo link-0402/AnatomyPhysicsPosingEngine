@@ -596,15 +596,92 @@ public sealed class SurfaceMesh {
     /// Which way a hand landing on a triangle faces, against the surface's outward there: +1 along it, -1 against. A closed
     /// piece's outward is its outside, whatever side of it was clicked (the body: one closed piece, measured). A sheet's
     /// winding says nothing (hair cards, overlays, a lined garment's thin shell: their files' normals agree 70 to 90%), so
-    /// it's the side clicked (<paramref name="side"/>, as <c>SurfaceHit.Side</c>: +1 its outside, -1 its inside) - or, with
-    /// none (0), the side <paramref name="toward"/> points to from the spot (the way to the shoulder the arm comes from)
-    /// against <paramref name="facing"/>, the surface's outward there (as posed, both in one space).
+    /// it's the side away from the body (<see cref="OpenSide"/>), whatever side was clicked: a hand never lies on it from inside.
+    /// Where that can't be told, the side clicked (<paramref name="side"/>, as <c>SurfaceHit.Side</c>: +1 its outside, -1 its
+    /// inside) - or, with none (0), the side <paramref name="toward"/> points to from the spot (the way to the shoulder the arm
+    /// comes from) against <paramref name="facing"/>, the surface's outward there (as posed, both in one space).
     /// </summary>
     public int LandingSign(int tri, int side, Vector3 facing, Vector3 toward) {
         var piece = (uint)tri < (uint)TriCount ? PieceOf(tri) : -1;
         if(piece < 0 || piece >= Sheet.Length || !Sheet[piece]) return 1;
+        var open = OpenSide(tri);
+        if(Math.Abs(open) >= 3) return Math.Sign(open);
         if(side != 0) return side > 0 ? 1 : -1;
+        if(open != 0) return Math.Sign(open);
         return Vector3.Dot(facing, toward) < 0 ? -1 : 1;
+    }
+
+    /// <summary>
+    /// Which side of a triangle is outside the body, by everything round it at rest: above 0 the side it's wound to, below
+    /// the other, up to 9 the surer (under 3: not clear). Shorts with an outer layer and a lining joined at the hems, and no skin under them, have no
+    /// inside by their winding: the two cancel. But from the inside a line crosses an odd number of walls on its way out,
+    /// from the outside none or an even number - layers close together being one wall. Nine lines, each way, are asked, as
+    /// some leave through a leg's or the waist's opening. The first call on a surface makes the balls it looks through.
+    /// </summary>
+    public int OpenSide(int tri) {
+        const float wall = 0.015f;   // (m: cloth, its lining and the skin under it are one wall)
+        if((uint)tri >= (uint)TriCount) return 0;
+        var (order, balls) = lineBalls ??= MakeLineBalls();
+        var (a, b, c) = Corners(tri);
+        var at = (a + b + c) / 3;
+        var normal = FaceNormal(tri);
+        var u = Vector3.Normalize(Vector3.Cross(normal, MathF.Abs(normal.Y) < 0.9f ? Vector3.UnitY : Vector3.UnitX));
+        var v = Vector3.Cross(normal, u);
+        var hits = new List<float>();
+        var score = 0;
+        for(var k = 0; k < 9; k++) {
+            // (the normal, then a ring 35 degrees off it, turned off the straight so no line runs along a mesh's rows)
+            var (sin, cos) = MathF.SinCos(0.3f + k * MathF.PI / 4);
+            var way = k == 8 ? normal : Vector3.Normalize(normal + 0.7f * (u * cos + v * sin));
+            hits.Clear();
+            for(var p = 0; p < balls.Length; p++) {
+                var (middle, radius) = balls[p];
+                if(Vector3.Cross(middle - at, way).LengthSquared() > radius) continue;
+                var end = Math.Min((p + 1) * BallTris, order.Length);
+                for(var i = p * BallTris; i < end; i++) if(order[i] != tri && Crosses(at, way, order[i], out var along)) hits.Add(along);
+            }
+            hits.Sort();
+            int ahead = 0, behind = 0;
+            var last = 0f;
+            foreach(var d in hits) if(d > 0) { if(d - last > wall) ahead++; last = d; }
+            last = 0;
+            for(var i = hits.Count - 1; i >= 0; i--) if(hits[i] < 0) { if(last - hits[i] > wall) behind++; last = hits[i]; }
+            score += (behind & 1) - (ahead & 1);
+        }
+        return score;
+    }
+
+    private const int BallTris = 16;
+    private sealed record LineBalls(int[] Order, (Vector3 Middle, float RadiusSquared)[] Balls);
+    private LineBalls? lineBalls;   // (the triangles patch by patch, and a ball round every 16 of them at rest)
+
+    private LineBalls MakeLineBalls() {
+        var order = PatchTris.SelectMany(t => t).Concat(LooseTris).ToArray();
+        var balls = new (Vector3, float)[(order.Length + BallTris - 1) / BallTris];
+        for(var p = 0; p < balls.Length; p++) {
+            Vector3 low = new(float.MaxValue), high = new(float.MinValue);
+            foreach(var t in order.AsSpan(p * BallTris, Math.Min(BallTris, order.Length - p * BallTris)))
+                for(var k = 0; k < 3; k++) (low, high) = (Vector3.Min(low, Rest[Tri[t * 3 + k]]), Vector3.Max(high, Rest[Tri[t * 3 + k]]));
+            balls[p] = ((low + high) / 2, Vector3.DistanceSquared(low, high) / 4 + 1e-8f);
+        }
+        return new(order, balls);
+    }
+
+    // (where the whole line through a spot, both ways, crosses a triangle at rest: Moller and Trumbore)
+    private bool Crosses(Vector3 at, Vector3 way, int tri, out float along) {
+        along = 0;
+        var (a, b, c) = Corners(tri);
+        Vector3 ab = b - a, ac = c - a, h = Vector3.Cross(way, ac);
+        var det = Vector3.Dot(ab, h);
+        if(MathF.Abs(det) < 1e-12f) return false;
+        var s = at - a;
+        var u = Vector3.Dot(s, h) / det;
+        if(!(u >= 0 && u <= 1)) return false;
+        var q = Vector3.Cross(s, ab);
+        var v = Vector3.Dot(way, q) / det;
+        if(!(v >= 0 && u + v <= 1)) return false;
+        along = Vector3.Dot(ac, q) / det;
+        return true;
     }
 
     /// <summary>

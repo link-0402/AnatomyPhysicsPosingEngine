@@ -12,7 +12,7 @@ answered by `IBodyClearance` ([clearance.md](clearance.md)); the two don't share
 | `SurfaceMesh.HitAt` | The triangle under a spot on the screen nearest the camera. |
 | `SurfaceMesh.Closest` | The nearest point of the surface. |
 | `SurfaceMesh.Flood`, `Thin` | The skin round a spot, by distance along the surface, so never the far side of a thin part. |
-| `SurfaceMesh.LandingSign`, `NearestReached` | Which side a hand lands on; the nearest spot round a landing that the arm reaches. |
+| `SurfaceMesh.LandingSign`, `OpenSide`, `NearestReached` | Which side a hand lands on, on cloth always away from the body, by the walls a line crosses each way (0.3 ms on 100,000 triangles); the nearest spot round a landing that the arm reaches. |
 | `HandSeat` | Tilts a hand onto the skin round it, then lifts it out of what's left. |
 | `HandWay` | Which way the fingers point, kept steady while the hand slides. |
 

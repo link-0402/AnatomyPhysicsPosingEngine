@@ -540,19 +540,42 @@ static class SkinSurfaceTests {
             }
         Check(spots == 35 && wrong == 0, $"a landing in the saddle faces out whichever side was clicked ({spots} spots, {wrong} not; worst agreement {worst:0.000})");
 
-        // a sheet (the lined skirt, wound with its outside facing the body): the side clicked; with none, the shoulder's
+        // a sheet (the lined skirt, wound with its outside facing the body): out, whatever side was clicked, or none
         var dressed = Dressed();
         var every = AllTris(dressed);
         dressed.Closest(new Vector3(0, (SkirtLow + SkirtHigh) / 2, SkirtOut + 0.01f), every, dressed.Rest, t => TriModel(dressed, t) == 2, out var skirt, out var on, out _);
         var wound = dressed.NormalAt(skirt, on);
         var front = Vector3.UnitZ;   // (the shoulder: in front of the skirt)
-        var clicked = dressed.LandingSign(skirt, 1, wound, front) == 1 && dressed.LandingSign(skirt, -1, wound, front) == -1;
+        var clicked = dressed.LandingSign(skirt, 1, wound, front) == -1 && dressed.LandingSign(skirt, -1, wound, front) == -1;
         var shoulders = Vector3.Dot(wound * dressed.LandingSign(skirt, 0, wound, front), front);
-        Check(clicked && shoulders > 0.9f, $"a landing on a sheet: the side clicked; with none, toward the shoulder ({shoulders:0.000} that way)");
+        Check(clicked && shoulders > 0.9f, $"a landing on a sheet: out, whichever side was clicked, or none ({shoulders:0.000} that way)");
         dressed.Closest(new Vector3(0, 0.12f, ShirtR + 0.01f), every, dressed.Rest, t => TriModel(dressed, t) == 1, out var shirt, out on, out _);
         var shirtOut = dressed.NormalAt(shirt, on);
         Check(dressed.LandingSign(shirt, -1, shirtOut, -front) == 1 && Vector3.Dot(shirtOut, front) > 0.9f,
             "a landing on the open shirt (turned out, not a sheet): out, its inside clicked or not");
+
+        // the shoulder on the body's other side (the other hand of a grab on both sides of the butt, with no side clicked):
+        // still out, on the cloth's outer layer and on its lining, with skin under it and with none
+        foreach(var bare in new[] { false, true }) {
+            var maker = new Maker();
+            if(!bare) maker.Revolve(TorsoRings(), Vector3.Zero, 32, 0, 0);
+            var lined = new List<(float, float)>();
+            for(var k = 0; k <= 11; k++) lined.Add((SkirtLow + (SkirtHigh - SkirtLow) * k / 11, SkirtOut));
+            for(var k = 11; k >= 0; k--) lined.Add((SkirtLow + (SkirtHigh - SkirtLow) * k / 11, SkirtIn));
+            lined.Add((SkirtLow, SkirtOut));
+            maker.Revolve(lined, Vector3.Zero, 32, 2, 0);
+            var worn = maker.Build();
+            int landings = 0, into = 0;
+            for(var t = 0; t < worn.TriCount; t++) {
+                var p = Middle(worn, t);
+                if(TriModel(worn, t) != 2 || p.Y < SkirtLow + 0.01f || p.Y > SkirtHigh - 0.01f) continue;
+                landings++;
+                var way = worn.FaceNormal(t);
+                if(Vector3.Dot(way * worn.LandingSign(t, 0, way, -Radial(p)), Radial(p)) < 0.9f) into++;
+            }
+            Check(worn.Sheet[worn.Piece[Array.FindIndex(worn.Model, m => m == 2)]] && landings > 300 && into == 0,
+                $"a landing on lined cloth {(bare ? "with no skin under it" : "over skin")}, the shoulder behind the body: out ({landings} spots, {into} not)");
+        }
 
         // a landing too near the shoulder: moved to the nearest spot round it the arm reaches (as SurfaceReachPick asks:
         // the skin round it 8 cm along the surface, rings of 1 cm). The shoulder 10 cm above the front of the torso, 3 cm out
