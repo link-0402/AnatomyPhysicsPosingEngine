@@ -150,6 +150,21 @@ static class ArmGuideTests
         var strike = ArmPlacer.Strike(straight, straight.Wrist + .06f * Z, Z, X, -X, 3, .42f, .13f);
         Test("strike levers", Math.Abs(strike.Elbow - .42f * 3 / .2f) < .001f && Math.Abs(strike.Wrist + .13f * 3 / .06f) < .001f &&
             ArmPlacer.StrikeMoves(strike, straight, new(.01f, 0, .01f, .1f), 0, moves) > 0);
+        // A bent left arm across the body and the right arm that mirrors it, both on a chest with X left.
+        ArmTurns leftArm = new(I, new(.1f, 0, 0), I, new(.17f, -.22f, .08f), I, new(.13f, -.12f, .27f), I);
+        var rightArm = new ArmTurns(I, Mirrored(leftArm.Shoulder), I, Mirrored(leftArm.Elbow), I, Mirrored(leftArm.Wrist), I);
+        static Vector3 Mirrored(Vector3 v) => v with { X = -v.X };
+        static bool Mirrors(ReachMove[] a, ReachMove[] b) => Enumerable.Range(0, 3).All(i =>
+            MathF.Abs(Quaternion.Dot(MotionMirror.Rotation(a[i].Rotation), b[i].Rotation)) > .999999f);
+        var other3 = new ReachMove[3];
+        Vector3 palmAt = leftArm.Wrist + new Vector3(.01f, .02f, .06f), palmWay = Vector3.Normalize(new Vector3(-.9f, .1f, .2f));
+        var struck = Vector3.Normalize(new Vector3(.2f, .8f, -.5f));
+        var leftStrike = ArmPlacer.Strike(leftArm, palmAt, Z, palmWay, struck, 3, .42f, .13f);
+        var rightStrike = ArmPlacer.Strike(rightArm, Mirrored(palmAt), Z, Mirrored(palmWay), Mirrored(struck), 3, .42f, .13f);
+        Test("a right arm strikes as the mirror of the left with the chest's X left for both", MathF.Abs(leftStrike.Round) > .2f &&
+            MathF.Abs(leftStrike.Round - rightStrike.Round) < 1e-5f &&
+            ArmPlacer.StrikeMoves(leftStrike, leftArm, new(.03f, .02f, .04f, .15f), 0, moves) == 3 &&
+            ArmPlacer.StrikeMoves(rightStrike, rightArm, new(.03f, .02f, .04f, .15f), 0, other3, side: MotionSide.Right) == 3 && Mirrors(moves, other3));
         Test("palm miss at full extension", ArmPlacer.ReachPalm(start, new(Z, I, default, -Y, 0), false,
             0, .45f, 0, moves, out var miss) && Math.Abs(miss - .551f) < .0001f);
         Test("no projection behind the eye", ElbowSolver.Projected(start, default, new(400), new(50), default, 8, new(-90, 90)) == 8);

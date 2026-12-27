@@ -170,7 +170,7 @@ public static partial class ArmPlacer
     }
 
     /// <summary>Learn a strike once at contact. Speed is metres per second in the supplied arm's space.
-    /// The chest's X points outwards when calculating round. Shares assign speed to the elbow and wrist.</summary>
+    /// The chest has X left, Y up and Z forward for either arm. Say which arm it is to StrikeMoves. Shares assign speed to the elbow and wrist.</summary>
     public static ArmStrike Strike(in ArmTurns start, Vector3 palmAt, Vector3 fingers, Vector3 palm, Vector3 normal,
         float speed, float elbowShare, float wristShare)
     {
