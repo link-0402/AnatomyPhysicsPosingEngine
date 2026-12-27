@@ -113,6 +113,17 @@ public static partial class MotionMath
     }
 
     /// <summary>
+    /// One step of a direction toward another, straight between them: <paramref name="rate"/> is the share made up per second as it
+    /// sets out. A step takes at most a tenth of a second. No direction to come from (zero): there at once.
+    /// </summary>
+    public static Vector3 EaseWay(Vector3 from, Vector3 to, float rate, float seconds)
+    {
+        if (!(from.LengthSquared() > 1e-12f) || !float.IsFinite(from.LengthSquared())) return to;
+        var way = Vector3.Lerp(from, to, 1 - MathF.Exp(-Math.Clamp(seconds, 0, .1f) * rate));
+        return way.LengthSquared() > 1e-8f ? Vector3.Normalize(way) : to;
+    }
+
+    /// <summary>
     /// The wrist helper's local turn <paramref name="helper"/> rolled by half the hand's roll about the forearm as the hand
     /// <paramref name="hand"/> turns from <paramref name="from"/> to <paramref name="to"/> (both local, under the forearm). The forearm's
     /// axis is the hand's rest offset from it.

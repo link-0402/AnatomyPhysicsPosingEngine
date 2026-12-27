@@ -53,6 +53,8 @@ of it, use `ArmSolver` ([arm.md](arm.md)), which may refuse.
   doesn't stretch the offset** in an editor pose. The solvers never change a scale.
 - `MotionMath.Spring` is one critically damped step: the way to a goal that moves, without a jerk where it sets out. It
   goes the same way at every frame rate. Keep the value and its velocity, and clear the velocity where the value is set.
+- `MotionMath.EaseWay` eases a direction the same way. For an elbow over a reach that swings, keep the eased direction whole and
+  let the solver take the part across: dropping the rest every frame turns it a little for good.
 - The rest pose is the skeleton's own, without Customize+. Joint ranges count from it.
 - Bones go by the game's names (`j_te_l`). Editor solves for a missing bone throw `InvalidDataException`, or return null where
   their comment says so.

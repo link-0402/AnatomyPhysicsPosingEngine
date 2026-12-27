@@ -29,6 +29,11 @@ static class HoldTests
         Vector3 kept = Vector3.One, pace = Vector3.UnitY;
         MotionMath.Spring(ref kept, ref pace, goal, 8, 0);
         check("no time, no step", kept == Vector3.One && pace == Vector3.UnitY);
+
+        var way = MotionMath.EaseWay(Vector3.UnitX, Vector3.UnitY, 10, .1f);
+        check("a direction eased the share its rate gives, and still a direction", MathF.Abs(way.Y / way.X - (MathF.E - 1)) < 1e-5f && MathF.Abs(way.Length() - 1) < 1e-6f);
+        check("no direction yet, or halfway between opposites: the one wanted", MotionMath.EaseWay(default, Vector3.UnitY, 10, .1f) == Vector3.UnitY &&
+            MotionMath.EaseWay(-Vector3.UnitY, Vector3.UnitY, MathF.Log(2) * 10, .1f) == Vector3.UnitY);
     }
 
     static void Skin(Action<string, bool> check)
