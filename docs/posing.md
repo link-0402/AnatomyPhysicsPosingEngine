@@ -663,6 +663,7 @@ from the previous pole's chest frame in `hang.Chest`, and store the result rotat
 along with that line, so a hand that passes the direction doesn't throw the elbow across. Keep one per limb in the chest's frame and
 `Reset` it when the limb wasn't shown. `MotionMath.EaseWay` with a top speed limits a direction in radians per second instead.
 Both take seconds, at most a tenth at once. `MotionMath.SoftLimit` slows a length down over its last part, for a wrist near full reach.
+`MotionMath.RotationVector` gives a turn as its axis times the radians, the short way, and `FromRotationVector` the turn again.
 `Collar` takes normalized height and forward reach and signed side from the outward direction. `ClearEdge` uses a plane point,
 outward normal and direction into the support. Keep the returned swing in radians for the next frame.
 
