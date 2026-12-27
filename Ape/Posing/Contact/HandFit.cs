@@ -34,7 +34,7 @@ public static partial class HandShapes
     public static HandFit Fit(HandRig rig, ReadOnlySpan<MotionTransform> rest, ReadOnlySpan<FingerGoal> goals,
         ReadOnlySpan<FingerConstraint> limits, ReadOnlySpan<Sweep> solids, ReadOnlySpan<Plane> planes, Span<Quaternion> local)
     {
-        if (!PalmFrame.TryMake(rig, rest, out var palm)) return default;
+        if (!TryPalm(rig, rest, out var palm)) return default;
         foreach (var solid in solids) if (!solid.IsValid) return default;
         foreach (var plane in planes)
             if (!(plane.Normal.LengthSquared() is > 1e-10f and < float.PositiveInfinity && float.IsFinite(plane.D))) return default;
@@ -106,43 +106,26 @@ public static partial class HandShapes
         return Vector3.Normalize(side);
     }
 
-    // Keep the index side positive on both hands. One frame is a reflection.
-    private readonly record struct PalmFrame(Vector3 Wrist, Vector3 X, Vector3 Y, Vector3 Z, float Length)
+    private static bool TryPalm(HandRig rig, ReadOnlySpan<MotionTransform> rest, out PalmFrame frame)
     {
-        internal Vector3 Point(Vector3 point) => Direction(point - Wrist) / Length;
-        internal Vector3 Direction(Vector3 v) => new(Vector3.Dot(v, X), Vector3.Dot(v, Y), Vector3.Dot(v, Z));
-        internal Vector3 Model(Vector3 v) => X * v.X + Y * v.Y + Z * v.Z;
-
-        internal static bool TryMake(HandRig rig, ReadOnlySpan<MotionTransform> rest, out PalmFrame frame)
+        frame = default;
+        if (rig.Chains.IsDefaultOrEmpty || !ValidBone(rest, rig.Wrist)) return false;
+        HandChain? first = null, last = null, middle = null;
+        foreach (var chain in rig.Chains)
         {
-            frame = default;
-            if (rig.Chains.IsDefaultOrEmpty || !ValidBone(rest, rig.Wrist)) return false;
-            HandChain? first = null, last = null, middle = null;
-            foreach (var chain in rig.Chains)
-            {
-                if (chain.Finger == HandFinger.Thumb) continue;
-                if (chain.Bones.IsDefaultOrEmpty) return false;
-                first ??= chain;
-                last = chain;
-                if (chain.Finger == HandFinger.Middle) middle = chain;
-            }
-            if (first == null || last == null) return false;
-            int a = first.Bones[0], b = last.Bones[0], m = (middle ?? first).Bones[0];
-            if (!ValidBone(rest, a) || !ValidBone(rest, b) || !ValidBone(rest, m)) return false;
-            var wrist = rest[rig.Wrist].Position;
-            var line = rest[m].Position - wrist;
-            var across = rest[a].Position - rest[b].Position;
-            float length = line.Length();
-            if (!(length >= 1e-4f)) return false;
-            var x = line / length;
-            var y = Vector3.Cross(across, x);
-            if (!(y.LengthSquared() >= 1e-12f)) return false;
-            y = Vector3.Normalize(y);
-            if (Vector3.Dot(y, Vector3.Transform(first.SpreadAxis, rest[a].Rotation)) < 0) y = -y;
-            var z = Unit(across - x * Vector3.Dot(across, x) - y * Vector3.Dot(across, y), Vector3.Cross(x, y));
-            frame = new(wrist, x, y, z, length);
-            return true;
+            if (chain.Finger == HandFinger.Thumb) continue;
+            if (chain.Bones.IsDefaultOrEmpty) return false;
+            first ??= chain;
+            last = chain;
+            if (chain.Finger == HandFinger.Middle) middle = chain;
         }
+        if (first == null || last == null) return false;
+        int a = first.Bones[0], b = last.Bones[0], m = (middle ?? first).Bones[0];
+        if (!ValidBone(rest, a) || !ValidBone(rest, b) || !ValidBone(rest, m)) return false;
+        frame = PalmFrame.From(rig.Side, rest[rig.Wrist].Position, rest[m].Position, rest[a].Position, rest[b].Position);
+        if (frame.Length == 0) return false;
+        if (Vector3.Dot(frame.Y, Vector3.Transform(first.SpreadAxis, rest[a].Rotation)) < 0) frame = frame with { Y = -frame.Y };
+        return true;
     }
 
     private readonly record struct Links(Vector3 First, Vector3 Second, Vector3 Last, Vector3 Across, Vector3 NextAcross)
@@ -272,8 +255,8 @@ public static partial class HandShapes
                         var line = rest[chain.Bones[i + 1]].Position - rest[bone].Position;
                         frame.Along = Vector3.Normalize(Vector3.Transform(line, Quaternion.Inverse(Quaternion.Normalize(rest[bone].Rotation))));
                     }
-                    var want = Palm.Model(i == 0 ? aim.First : i == 1 ? aim.Second : aim.Last);
-                    var side = Palm.Model(i == 0 ? aim.Across : aim.NextAcross);
+                    var want = Palm.ModelDirection(i == 0 ? aim.First : i == 1 ? aim.Second : aim.Last);
+                    var side = Palm.ModelDirection(i == 0 ? aim.Across : aim.NextAcross);
                     var model = Basis(side, want) * Quaternion.Inverse(Basis(frame.Across, frame.Along));
                     var turn = Quaternion.Normalize(Quaternion.Inverse(parent) * model);
                     foreach (var limit in limits)

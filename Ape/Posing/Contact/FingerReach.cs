@@ -62,6 +62,9 @@ public readonly record struct FingerMeasure(Vector3 Root, Vector3 Lengths, Vecto
         return at;
     }
 
+    /// <summary>The fingertip in palm lengths for unit link directions in palm axes, such as those of an authored shape.</summary>
+    public Vector3 Tip(Vector3 first, Vector3 second, Vector3 last) => Root + first * Lengths.X + second * Lengths.Y + last * Lengths.Z;
+
     /// <summary>Least centre-line distance in palm lengths to a segment, sampled at quarters of each link.</summary>
     public float Clearance(FingerBend bend, Vector3 from, Vector3 to)
     {
@@ -84,6 +87,9 @@ public readonly record struct ThumbReach(Vector3 First, Vector3 Second, Vector3 
 
 public static partial class HandShapes
 {
+    /// <summary>A resting thumb's pad in palm axes, before it is squared to the thumb.</summary>
+    internal static readonly Vector3 ThumbPad = new(0, .25f, -1);
+
     /// <summary>
     /// Reach a pad centre in palm lengths. Pad is a fraction of the last link, 1 for the tip.
     /// Cost includes the small preference for bending both joints together.
@@ -157,7 +163,7 @@ public static partial class HandShapes
         first = Unit(first, rest);
         second = Unit(second, first);
         var side = Unit(Vector3.UnitZ - rest * rest.Z, Vector3.UnitX);
-        var faces = new Vector3(0, .25f, -1);
+        var faces = ThumbPad;
         faces = Unit(faces - rest * Vector3.Dot(faces, rest), Vector3.UnitY);
         var over = ThumbReach.Carry(rest, first);
         (side, faces) = (Vector3.Transform(side, over), Vector3.Transform(faces, over));
