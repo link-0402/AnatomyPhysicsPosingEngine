@@ -20,7 +20,11 @@ public enum HandFinger : byte { Thumb, Index, Middle, Ring, Little }
 /// times <paramref name="SpreadSign"/> spreads the hand: the index and thumb toward the index side, the
 /// little finger away, the ring finger part of the way, the middle finger not at all.
 /// </summary>
-public sealed record HandChain(HandFinger Finger, ImmutableArray<int> Bones, ImmutableArray<Vector3> BendAxes, Vector3 SpreadAxis, float SpreadSign);
+public sealed record HandChain(HandFinger Finger, ImmutableArray<int> Bones, ImmutableArray<Vector3> BendAxes, Vector3 SpreadAxis, float SpreadSign)
+{
+    // The last joint has no child to aim by. Keep its way at rest, and each joint's roll against the knuckles.
+    internal ImmutableArray<(Vector3 Along, Vector3 Across)> Frames { get; init; }
+}
 
 /// <summary>
 /// One hand's finger chains and how they turn, worked out from the skeleton's rest pose, so it holds
@@ -63,7 +67,8 @@ public sealed record HandRig(MotionSide Side, int Wrist, ImmutableArray<HandChai
             at + 1 < chain.Length ? Vector3.Normalize(rest[chain[at + 1]].Position - rest[chain[at]].Position) : Direction(chain, at - 1);
         Vector3 Local(Vector3 model, int bone) => Vector3.Transform(model, Quaternion.Inverse(rest[bone].Rotation));
 
-        var across = Vector3.Normalize(rest[fingers[0].Bones[0]].Position - rest[fingers[^1].Bones[0]].Position);
+        var knuckles = rest[fingers[0].Bones[0]].Position - rest[fingers[^1].Bones[0]].Position;
+        var across = Vector3.Normalize(knuckles);
         var middle = Direction(fingers.FirstOrDefault(item => item.Finger == HandFinger.Middle).Bones ?? fingers[0].Bones, 0);
         var palm = Vector3.Normalize(Vector3.Cross(across, middle));
         // Zero-length bones or fingers at one spot give no palm; MathF.Sign would throw on the NaN.
@@ -82,8 +87,14 @@ public sealed record HandRig(MotionSide Side, int Wrist, ImmutableArray<HandChai
             var along = Direction(chain, 0);
             if (!Finite(along) || !axes.All(Finite))
                 continue;
+            var frames = ImmutableArray.CreateBuilder<(Vector3, Vector3)>(chain.Length);
+            for (var i = 0; i < chain.Length; i++)
+            {
+                var way = Direction(chain, i);
+                frames.Add((Local(way, chain[i]), Local(knuckles - way * Vector3.Dot(knuckles, way), chain[i])));
+            }
             chains.Add(new HandChain(finger, [.. chain], axes.MoveToImmutable(), Local(palm, chain[0]),
-                spread * MathF.Sign(Vector3.Dot(Vector3.Cross(palm, along), across))));
+                spread * MathF.Sign(Vector3.Dot(Vector3.Cross(palm, along), across))) { Frames = frames.MoveToImmutable() });
             if (finger == HandFinger.Thumb)
                 acrossAxis = Local(middle * MathF.Sign(Vector3.Dot(Vector3.Cross(middle, along), palm)), chain[0]);
         }

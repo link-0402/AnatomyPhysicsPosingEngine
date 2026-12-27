@@ -639,6 +639,59 @@ This is separate from the grasp's search for a hold. To supply the way yourself,
 4. On the drawing thread call `driver.Take(request, ref way)`. On success `way` is now a spare ready for
    another search. A late answer can be refused. Call `way.Release()` before reusing a refused way.
 
+## Posing fingers against a surface
+
+Prepare `HandRig.For` once per skeleton and side. For a live hand, keep a flat table of grip rows
+and their increasing widths. `HandShapes.Sample` takes the width in the table's units even when
+`logarithmic` is true. It interpolates each column and clamps to the end rows. The caller supplies
+the hand dimensions, the width range for each shape and any blend between shapes.
+
+`HandShapes.Apply` takes the starting model pose and the desired directions and across vectors in
+model axes, all indexed by bone. It aims each joint, then matches its roll about that direction.
+Use zero directions to leave joints out. Replay the returned `ReachMove`s parent first. A buffer
+of 15 holds a whole hand. These calls borrow the spans and keep no state.
+
+For contact, give `HandShapes.Curl` the two hinges of one digit, base first. Each
+`FingerConstraint` gives the bone index, starting model axis, turn limits in radians and radians
+per unit of curl. `FingerSample.FromModel` takes a measured point into the carrying bone's local
+frame. Its pad radius is in drawn metres. The search carries the second hinge with the first and applies the model-to-drawn
+matrix once. It returns a curl, leaving the pose untouched. Use `CurlMoves` with that eased curl
+to get the two branch turns in order.
+
+```csharp
+// Reuse the index for all fingers on this patch. Scratch holds two ints per point.
+var skin = new HandPatch(points, normals, signedWithin: .04f, scratch);
+float curl = HandShapes.Curl(samples, model, hinges, drawn, skin,
+    low: -.35f, high: 1, samplesAcross: 12, refinements: 6, previous, seconds);
+```
+
+- Keep the last shown curl per finger. For a search every other frame, keep `CurlTarget` separately
+  and call `EaseCurl` once per frame. It opens at 22/s and closes at 10/s. Time is in seconds.
+  Start a new hold from zero. A nonfinite previous curl takes the target immediately.
+- The search steps outward from the sample nearest zero, opening when already inside. Below zero
+  the second hinge takes a quarter of its share. For a finger without skin samples, `Samples` can
+  estimate the last link and tip with `missing: .8f, extension: .9f, midpoints: false`.
+- For a straight cylinder use an `AxialSurface` with a unit axis, zero slope and the desired axial
+  limits in metres. Infinities leave an end open. A taper takes minimum and maximum changes from
+  the radius at the origin, with an optional `MinimumRadius`. No caps are added.
+  For six samples use a .0075 m pad, `missing: .6f, extension: .8f, midpoints: true` and
+  `straightMissing: true`. Sign the common axis with `CurlAxis`, give the hinges .45 and .55
+  shares, then use `samplesAcross: 0, refinements: 7` and `linearRate: 16`. This checks the
+  two ends before bisecting and uses full hinge shares in both directions. Pass `openingShare: 1`
+  to `CurlMoves` for this search.
+
+`Ape.HandSeat.Gap` asks the same question as `HandPatch.Gap` for one point. The nearest five
+oriented points give a signed gap within the chosen distance and an unsigned distance farther
+away. `Principal` takes the points and their outward normals and finds the facing, tangent of
+greatest curvature and roundness on the chosen side of a fold.
+
+`Ring` measures a section's centre and radius with a squared falloff along its axis. For a bent
+line supply the signed distances along the original line. `Band` measures one side at a time.
+Pass the eligible points on each side separately, a unit axis and a float of scratch per point.
+For the lower fifth use `quantile: .2f` and average the two results only when both succeeded.
+`CorrectWidth` updates a multiplier from the measured and requested widths in metres. Keep the
+returned multiplier until the next measurement.
+
 ## Contact with bodies
 
 ```csharp

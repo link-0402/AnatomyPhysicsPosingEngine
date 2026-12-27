@@ -21,7 +21,7 @@ public readonly record struct FingerPose(string Shape, float Curl = 0, float Spr
 /// saved shape is stored in. A saved shape holds each finger bone's turn from rest relative to the
 /// wrist, in the body's rest axes, under the right hand's bone names; the left hand stores its mirror.
 /// </summary>
-public static class HandShapes
+public static partial class HandShapes
 {
     private const float FingerCurl = 60, ThumbCurl = 30, SpreadTurn = 15, MinBend = -5, MaxBend = 110;
 

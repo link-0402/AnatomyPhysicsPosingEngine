@@ -12,6 +12,7 @@ void Check(string name, bool ok, string detail = "") {
 static bool Near(float actual, float expected, float tolerance = 1e-5f) =>
     MathF.Abs(actual - expected) <= tolerance;
 
+if (args.Length == 0 || args.Contains("contacttests")) FingerTests.Run(Check);
 // "round3" and "round4" run only the clearance's edge cases.
 if (args.Contains("round3")) {
     RoundThree.Run(Check);
