@@ -143,6 +143,12 @@ public static partial class BodyReach
                 toe = Vector3.Transform(frame.Model[bones.Toe].Position - ankle.Position, turn);
         }
 
+        // Only for where the hips may go: a shell of its own about the pin.
+        public Leg(Vector3 hip, Vector3 pin, float near, float far) : this()
+        {
+            (this.hip, this.pin, thigh, shin) = (hip, pin, (far + near) / 2, (far - near) / 2);
+        }
+
         public bool Valid => thigh > 1e-4f && shin > 1e-4f && float.IsFinite(Far) && float.IsFinite(Centre.LengthSquared()) &&
             ReachMath.Valid(turn) && float.IsFinite(pole.LengthSquared()) && float.IsFinite(swing);
 
