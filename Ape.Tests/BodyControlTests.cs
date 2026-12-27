@@ -6,6 +6,46 @@ static class BodyControlTests
     const float Degree = MathF.PI / 180;
     static bool Near(Quaternion a, Quaternion b) => (MotionMath.Align(a, b) - b).Length() < 1e-5f;
 
+    // Creatures have fewer back joints than people. Some have no hips above them.
+    static void ShortSpines(Action<string, bool, string> check)
+    {
+        foreach (var (what, missing, want) in new (string, string[], float)[] {
+            ("three joints", [], 1), ("two joints", ["j_sebo_b"], .7f), ("two joints, no upper chest", ["j_sebo_c"], .8f),
+            ("one joint", ["j_sebo_b", "j_sebo_c"], .5f), ("no hips", ["n_hara"], 1), ("one joint, no hips", ["n_hara", "j_sebo_b", "j_sebo_c"], .5f),
+            ("no head or arms", ["j_sebo_c", "j_kao", "j_ude_a_l", "j_ude_a_r"], .8f), ("no waist", ["j_sebo_a"], 0), ("no neck", ["j_kubi"], 0) })
+        {
+            (string Name, string On, float Up)[] all = [("n_root", "", 0), ("n_hara", "n_root", .9f), ("j_sebo_a", "n_hara", 1), ("j_sebo_b", "j_sebo_a", 1.1f),
+                ("j_sebo_c", "j_sebo_b", 1.2f), ("j_ude_a_l", "j_sebo_c", 1.3f), ("j_ude_a_r", "j_sebo_c", 1.3f), ("j_kubi", "j_sebo_c", 1.4f), ("j_kao", "j_kubi", 1.5f)];
+            var there = all.Where(b => !missing.Contains(b.Name)).ToList();
+            var bones = there.Select(b =>
+            {
+                string on = b.On;
+                while (missing.Contains(on)) on = all.First(p => p.Name == on).On;
+                int parent = there.FindIndex(p => p.Name == on);
+                return new RigBone(b.Name, (short)parent, MotionTransform.Identity with { Position = new(0, b.Up - (parent < 0 ? 0 : there[parent].Up), 0) });
+            });
+            var rig = ReachRig.Prepare(new PoseRig("short", [.. bones]));
+            var model = rig.Rest.ToArray();
+            Span<ReachMove> moves = stackalloc ReachMove[7];
+            int n = BodyReach.BendToward(new(rig, model, MotionTransform.Identity), new(0, 1, 1), .6f, [.35f, .3f, .2f, .15f], .25f, 1, moves);
+            // Each joint's own turn, carried up the tree.
+            var turns = new Quaternion[there.Count];
+            for (int i = 0; i < turns.Length; i++)
+            {
+                turns[i] = bones.ElementAt(i).Parent is >= 0 and var up ? turns[up] : Quaternion.Identity;
+                foreach (var move in moves[..n]) if (move.Bone == i) turns[i] = move.Rotation * turns[i];
+            }
+            bool right = (n == 0) == (want == 0);
+            for (int i = 0; i < turns.Length; i++)
+                right &= Near(turns[i], Quaternion.CreateFromAxisAngle(Vector3.UnitX, there[i].Name switch
+                {
+                    "j_kubi" => .6f * want, "j_kao" when want > 0 => .6f * (want - .25f), "j_sebo_a" when want > 0 => .6f * .35f,
+                    "j_sebo_b" when want > 0 => .6f * .65f, "j_sebo_c" when want > 0 => .6f * (want - .15f), _ => 0,
+                }));
+            check($"back: {what} bend by what they have", right, $"{n} moves");
+        }
+    }
+
     public static void Run(Action<string, bool, string> check)
     {
         GazeTests.Run(check);
@@ -45,6 +85,18 @@ static class BodyControlTests
         check("back: hanging arms undo only the turns above them", n == 7 &&
             Near(moves[5].Rotation * trunk, Quaternion.Identity) && Near(moves[6].Rotation * trunk, Quaternion.Identity) &&
             Near(moves[4].Rotation * moves[3].Rotation * trunk, Quaternion.CreateFromAxisAngle(Vector3.UnitX, .3f)), "");
+        var ankle = model[rig.Left.Ankle];
+        var bent = moves[..n].ToArray();
+        model[rig.Left.Ankle] = ankle with { Rotation = default };
+        check("back: it bends the same with a leg that can't be read", !frame.Valid && BodyReach.BendToward(frame,
+            frame.ToWorld(low + Vector3.UnitZ), .6f, [.35f, .3f, .2f, .15f], .5f, 1, moves) == n && moves[..n].SequenceEqual(bent), "");
+        model[rig.Left.Ankle] = ankle;
+        var chest = model[back[2]];
+        model[back[2]] = chest with { Rotation = default };
+        check("back: a joint that can't be read keeps its share", BodyReach.BendToward(frame, frame.ToWorld(low + Vector3.UnitZ), .6f,
+            [.35f, .3f, .2f, .15f], .5f, 1, moves) == 6 && Near(moves[4].Rotation * moves[1].Rotation * moves[0].Rotation, Quaternion.Identity), "");
+        model[back[2]] = chest;
+        ShortSpines(check);
 
         var head = model[back[4]].Position;
         var point = head + new Vector3(0, -.03f, .08f);
