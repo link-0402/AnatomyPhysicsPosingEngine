@@ -229,9 +229,14 @@ static class BodyReachTests
     static void Kneels(Action<string, bool, string> check, PoseRig skeleton, in ReachFrame frame, float height)
     {
         Span<ReachMove> moves = stackalloc ReachMove[BodyReach.LegMoves];
-        Span<ReachMove> prescribed = stackalloc ReachMove[BodyReach.LegMoves];
+        Span<ReachMove> replay = stackalloc ReachMove[BodyReach.LegMoves];
         Span<ReachMiss> misses = stackalloc ReachMiss[1];
         var rig = frame.Rig;
+        // Kneel writes Identity. SolvePosture turns zero radians about the floor's left axis,
+        // which can carry a negative zero even on this level floor.
+        var up = Vector3.UnitY;
+        var forward = Vector3.Cross(up, Vector3.Cross(Vector3.UnitZ, up));
+        var hinge = Quaternion.CreateFromAxisAngle(Vector3.Cross(up, forward), 0);
         var cases = height switch {
             .95f => new[] { (.200f, .526f), (-.090f, .480f), (-.265f, .279f), (-.185f, .335f) },
             1.04f => new[] { (.210f, .571f), (-.113f, .520f), (-.307f, .296f), (-.228f, .365f) },
@@ -241,12 +246,22 @@ static class BodyReachTests
         foreach (var (degrees, spread) in new[] { (-12, 0f), (30, 0f), (68, 0f), (55, .27f) })
         {
             var (ahead, high) = cases[i++];
-            var result = BodyReach.Kneel(frame, new(0, degrees * MathF.PI / 180, .12f, spread), moves);
-            var stance = new ReachPosture(Sit: degrees * MathF.PI / 180, KneeAhead: .12f, Spread: spread, KneeWidth: null);
+            var target = new KneelTarget(0, degrees * MathF.PI / 180, .12f, spread);
+            var result = BodyReach.Kneel(frame, target, moves);
+            var explicitNull = BodyReach.Kneel(frame, target with { KneeWidth = null }, replay);
+            bool direct = explicitNull == result && MemoryMarshal.AsBytes(moves).SequenceEqual(MemoryMarshal.AsBytes(replay));
+            var stance = new ReachPosture(Sit: target.Sit, KneeAhead: .12f, Spread: spread, KneeWidth: null);
             var same = BodyReach.SolvePosture(frame, [new(ReachPoint.Hips, result.Hips)], new(0, Spread: spread),
-                stance, prescribed, misses);
-            check($"no width at {height} and {degrees} degrees replays bit for bit", result.Found && same == result &&
-                MemoryMarshal.AsBytes(moves).SequenceEqual(MemoryMarshal.AsBytes(prescribed)), "");
+                stance, replay, misses);
+            ReadOnlySpan<ReachMove> bodies = [moves[0], replay[0]];
+            ReadOnlySpan<ReachMove> expected = [
+                new(rig.Body, moves[0].Translation, Quaternion.Identity), new(rig.Body, moves[0].Translation, hinge),
+            ];
+            bool body = MemoryMarshal.AsBytes(bodies).SequenceEqual(MemoryMarshal.AsBytes(expected));
+            bool legs = MemoryMarshal.AsBytes(moves[1..]).SequenceEqual(MemoryMarshal.AsBytes(replay[1..]));
+            check($"no width at {height} and {degrees} degrees replays bit for bit",
+                result.Found && direct && same == result && body && legs,
+                $"direct {direct}, prescribed result {same == result}, body {body}, legs {legs}");
             var pose = Apply(skeleton, frame.Model, moves[..result.MoveCount]);
             var hips = pose[rig.Body].Position / frame.Unit;
             bool held = result.Found && result.SupportError < 1e-5f && Near(result.Hips, hips * frame.Unit);
