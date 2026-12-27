@@ -31,6 +31,8 @@ static class StanceTests
         check("stance: a shaped back with its neck held is what the bone passes gave", found && shaped < .002f && shapedTurn < .5f * Degree, $"{shaped * 1000:F2} mm, {shapedTurn / Degree:F2} degrees");
         check("stance: a shoulder taken straight at its target and the head held up", found && hand < .002f && handTurn < .5f * Degree, $"{hand * 1000:F2} mm, {handTurn / Degree:F2} degrees");
         Legs(check, skeleton, rig);
+        Knees(check, skeleton, rig);
+        Straightened(check, skeleton, rig);
         Refused(check, skeleton, rig);
     }
 
@@ -263,6 +265,131 @@ static class StanceTests
         now.Put(moves[..BodyReach.RestoreArms(now.Frame, leftWas, rightWas, .6f, moves)]);
         now.Compare(old, [.. now.Rig.Back, now.Rig.LeftShoulder, now.Rig.RightShoulder], ref far, ref turned);
         return n == 3;
+    }
+
+    // Somebody on their knees, shaken and turned at the hips in the pose, frame after frame.
+    static void Knees(Action<string, bool, string> check, PoseRig skeleton, ReachRig rig)
+    {
+        ReachMove[] moves = new ReachMove[BodyReach.LegMoves], plain = new ReachMove[BodyReach.LegMoves];
+        float knee = 0, foot = 0, gave = 0, loose = 0, step = 0, share = 0, turned = 0;
+        bool found = true, same = true;
+        foreach (float size in new[] { .84f, 1, 1.16f })
+            foreach (int sit in new[] { -12, 30, 68 })
+            {
+                var pose = new Pose(skeleton, rig, size, 1);
+                float ground = MathF.Min(pose.Model[rig.Left.Toe].Position.Y, pose.Model[rig.Right.Toe].Position.Y);
+                var down = BodyReach.Kneel(pose.Frame, new(ground, sit * Degree, .12f), moves);
+                found &= down.Found;
+                pose.Put(moves.AsSpan(0, down.MoveCount));
+                var root = new MotionTransform(new(2, 1, -3), Quaternion.CreateFromAxisAngle(Vector3.UnitY, .7f), Vector3.One);
+                ReachFrame Frame(Pose at) => new(rig, at.Model, root, size);
+                var stood = Stood.Of(Frame(pose));
+
+                Pose? last = null;
+                for (int i = 0; i <= 120; i++)
+                {
+                    float t = i / 60f;
+                    var by = new Vector3(.004f * MathF.Sin(9 * t), -.022f + .012f * MathF.Sin(6 * t), .018f * MathF.Cos(7 * t)) * size;
+                    var shaken = pose.Copy();
+                    shaken.Turn(rig.Body, Quaternion.CreateFromAxisAngle(Vector3.UnitX, 4 * Degree * MathF.Sin(5 * t)), by);
+                    var hips = ReachMath.Transform(root, shaken.Model[rig.Body].Position);
+                    Pose By(float share)
+                    {
+                        var result = BodyReach.KeepStance(Frame(shaken), hips, stood, share, moves);
+                        found &= result.Found;
+                        gave = MathF.Max(gave, result.Remaining.Length() - by.Length());
+                        var made = shaken.Copy();
+                        made.Put(moves.AsSpan(0, result.MoveCount));
+                        return made;
+                    }
+                    var now = By(1);
+                    now.Compare(pose, [rig.Left.Knee, rig.Right.Knee], ref knee, ref turned);
+                    now.Compare(pose, [rig.Left.Ankle, rig.Right.Ankle], ref foot, ref turned);
+                    if (last != null)
+                        now.Compare(last, [rig.Body, rig.Left.Knee, rig.Right.Knee], ref step, ref turned);
+                    last = now;
+                    if (i % 30 != 0)
+                        continue;
+                    var before = By(0);
+                    before.Compare(pose, [rig.Left.Knee, rig.Right.Knee], ref loose, ref turned);
+                    for (int s = 1; s <= 50; s++)
+                    {
+                        var part = By(s / 50f);
+                        part.Compare(pose, [rig.Left.Ankle, rig.Right.Ankle], ref foot, ref turned);
+                        part.Compare(before, [rig.Body, rig.Left.Knee, rig.Right.Knee], ref share, ref turned);
+                        before = part;
+                    }
+                }
+                var there = ReachMath.Transform(root, pose.Model[rig.Body].Position);
+                var free = BodyReach.KeepStance(Frame(pose), there, stood, 0, moves);
+                same &= free.Found && BodyReach.KeepStance(Frame(pose), there, stood with { LeftKnee = new(5, 0, 0) }, 1, plain) == free && moves.AsSpan().SequenceEqual(plain) &&
+                    !BodyReach.KeepStance(Frame(pose), there, default, 1, plain).Found;
+            }
+        check("stance: shaken on the knees, the knees and feet stay on their spots", found && knee < .0005f && foot < 1e-5f,
+            $"knees {knee * 1000:F3} mm ({loose * 1000:F0} mm without), feet {foot * 1000:F3} mm");
+        check("stance: the hips give little more than the shake, without a jump", gave < .02f && step < .004f && share < .002f,
+            $"{gave * 1000:F1} mm past the shake, {step * 1000:F2} mm a frame, {share * 1000:F2} mm a fiftieth of the share");
+        check("stance: knees out of reach stay free, and nothing stood on is refused", same, "");
+    }
+
+    // Somebody on their feet with nearly straight legs, the hips drawn back and up and let go again.
+    static void Straightened(Action<string, bool, string> check, PoseRig skeleton, ReachRig rig)
+    {
+        var moves = new ReachMove[BodyReach.LegMoves];
+        float foot = 0, turned = 0, step = 0, gave = 0, straightest = 0, knee = 1;
+        bool found = true;
+        foreach (float lying in new[] { 0, -90, 90 })
+            foreach (float size in new[] { .84f, 1, 1.16f })
+                foreach (float bend in new[] { .02f, .06f, .12f, .3f })
+                {
+                    var laid = Quaternion.CreateFromAxisAngle(Vector3.UnitX, lying * Degree);
+                    var pose = new Pose(skeleton, rig, size, 2);
+                    foreach (var (leg, by) in new[] { (rig.Left, bend), (rig.Right, bend * 1.4f) })
+                    {
+                        pose.Turn(leg.Knee, TwoBone.Between(pose.Model[leg.Ankle].Position - pose.Model[leg.Knee].Position, pose.Model[leg.Knee].Position - pose.Model[leg.Thigh].Position));
+                        pose.Turn(leg.Knee, Quaternion.CreateFromAxisAngle(Vector3.UnitX, 2 * by));
+                    }
+                    pose.Turn(rig.Body, laid);
+                    var stood = Stood.Of(pose.Frame);
+                    float was = MathF.Max(Out(pose, rig.Left), Out(pose, rig.Right));
+                    Pose? last = null;
+                    for (int i = 0; i <= 240; i++)
+                    {
+                        float wave = .5f - .5f * MathF.Cos(i / 60f * MathF.PI * 2);
+                        var by = Vector3.Transform(new Vector3(0, .006f, -.023f) * (wave * size), laid);
+                        var moved = pose.Copy();
+                        // (forward and down instead: straight legs have to start bending)
+                        if (i > 120)
+                            by = -by;
+                        moved.Turn(rig.Hips, Quaternion.CreateFromAxisAngle(Vector3.UnitX, 3.5f * Degree * wave), by);
+                        var hips = moved.Model[rig.Body].Position;
+                        var result = BodyReach.KeepStance(moved.Frame, hips, stood, 0, moves);
+                        found &= result.Found;
+                        moved.Put(moves.AsSpan(0, result.MoveCount));
+                        moved.Compare(pose, [rig.Left.Ankle, rig.Right.Ankle], ref foot, ref turned);
+                        gave = MathF.Max(gave, result.Remaining.Length() / size);
+                        foreach (var leg in new[] { rig.Left, rig.Right })
+                        {
+                            var hip = moved.Model[leg.Thigh].Position;
+                            var axis = Vector3.Normalize(moved.Model[leg.Ankle].Position - hip);
+                            var bent = moved.Model[leg.Knee].Position - hip;
+                            bent -= axis * Vector3.Dot(bent, axis);
+                            if (bent.Length() > .02f * size)
+                                knee = MathF.Min(knee, Vector3.Dot(Vector3.Normalize(bent), Vector3.Transform(Vector3.UnitZ, laid)));
+                        }
+                        straightest = MathF.Max(straightest, MathF.Max(Out(moved, rig.Left), Out(moved, rig.Right)) - MathF.Max(was, 1 - .001f / .82f));
+                        if (last != null)
+                            moved.Compare(last, [rig.Left.Knee, rig.Right.Knee], ref step, ref turned);
+                        last = moved;
+                    }
+                }
+        check("stance: hips drawn back over nearly straight legs keep the feet down", found && foot < 1e-5f && gave < .012f, $"{foot * 1000:F3} mm, the hips gave {gave * 1000:F1} mm");
+        check("stance: ...and no knee locks or snaps", straightest < 1e-4f && step < .012f, $"{step * 1000:F1} mm a frame, {straightest:F5} straighter");
+        check("stance: ...bending to the front, standing or lying", knee > .8f, $"{MathF.Acos(knee) / Degree:F0} degrees off it at most");
+
+        // How far out the leg is, of its whole length.
+        static float Out(Pose p, ReachRig.Leg leg) => Vector3.Distance(p.Model[leg.Thigh].Position, p.Model[leg.Ankle].Position) /
+            (Vector3.Distance(p.Model[leg.Thigh].Position, p.Model[leg.Knee].Position) + Vector3.Distance(p.Model[leg.Knee].Position, p.Model[leg.Ankle].Position));
     }
 
     static void Legs(Action<string, bool, string> check, PoseRig skeleton, ReachRig rig)

@@ -122,6 +122,11 @@ A solver above gives one pose. These take a body from one to the next, or back t
   `HipsLevel.Of(moves)` of the last good one. `PlaceHips(frame, target, level, share, moves, previous)` puts the hips
   somewhere with that share of the levelling still in them, so they don't tilt back in a frame. It needs three moves more
   than `LegMoves`, and so does `Between`.
+- `KeepStance(frame, target, stood, knees, moves, previous)` is for a body that something has moved in the pose since it was
+  placed, such as a shake or a breath. Read `Stood.Of(frame)` before that and let `target` be where `n_hara` is after. Both feet
+  go back where they were. For a kneeling body the knees do too, by the share `knees`. The hips give way as little as the legs
+  allow, and stop short of locking a leg straight unless it was straight already.
+  The first move is the way the hips had to give. To take it off the pelvis alone, put that move on `j_kosi`.
 - `Follow(frame, left, right, share, groundY)` eases the pins from the feet last shown to the live ones already in the
   frame. Give the live pins their `Pole`, the way from the ankle to the knee in the animation. The toe stays off the ground
   as the foot rolls. `share` is what's left of the shown feet, so run it from one down to zero.
