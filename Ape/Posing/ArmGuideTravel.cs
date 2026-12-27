@@ -170,7 +170,24 @@ public sealed class ArmGuideState
 
     internal void ForgetCorner() => keptSteps = 0;
 
-    internal void Advance(ArmGuide guide, in ArmGuideGoal target, ReadOnlySpan<float> candidate, ReadOnlySpan<float> via, float dt)
+    /// <summary>What a search leaves for the next one, without the arm shown.</summary>
+    internal void Remember(ArmGuideState search)
+    {
+        (Sheet, Pole, Swing, keptTable, keptSteps) = (search.Sheet, search.Pole, search.Swing, search.keptTable, search.keptSteps);
+        search.kept.CopyTo(kept, 0);
+    }
+
+    /// <summary>The arm shown as well. A crossing stays behind, a search has no use for it.</summary>
+    internal void Copy(ArmGuideState other)
+    {
+        Remember(other);
+        other.joints.CopyTo(joints, 0);
+        Known = other.Known;
+    }
+
+    // With plan it finds its own way over, .08 ms once. With wait, a hand the candidate can't hold on the grip stays where it is.
+    internal void Advance(ArmGuide guide, in ArmGuideGoal target, ReadOnlySpan<float> candidate, ReadOnlySpan<float> via, float dt,
+        bool plan = false, bool wait = false)
     {
         candidate.CopyTo(goal);
         if (!Known) { goal.CopyTo(joints, 0); Known = true; return; }
@@ -200,13 +217,14 @@ public sealed class ArmGuideState
         var fit = guide.Refit(target, eased, 0, put);
         var holds = guide.Holds(eased, fit);
         for (int i = 5; i < N && holds; i++) holds = MathF.Abs(put[i] - eased[i]) < 45 * D;
+        if (wait && !holds) return;
         var far = ArmGuide.Distance(joints, goal);
         if (!holds && far > 50 * D)
         {
             joints.CopyTo(from, 0);
             goal.CopyTo(overTo, 0);
-            detour = !via.IsEmpty;
-            if (detour) via[..N].CopyTo(by);
+            detour = plan ? guide.Plan(joints, goal, by, out _) : !via.IsEmpty;
+            if (detour && !plan) via[..N].CopyTo(by);
             (over, overAt, overLong) = (true, 0, ArmGuide.Duration(far));
             return;
         }

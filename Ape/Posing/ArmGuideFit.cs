@@ -9,6 +9,9 @@ public sealed partial class ArmGuide
     private Vector3 Grid(Vector3 at) => Vector3.Clamp((at - rig.Shoulder - first) / cell, Vector3.Zero,
         new(nx - 1.0001f, ny - 1.0001f, nz - 1.0001f));
 
+    // The distance between two grips in cells.
+    internal float Cells(Vector3 a, Vector3 b) => ((a - b) / cell).Length();
+
     private ReadOnlySpan<float> Corner(int table, Vector3 u, int corner)
     {
         int i = Index(table, (int)u.X + (corner & 1), (int)u.Y + (corner >> 1 & 1), (int)u.Z + (corner >> 2));
@@ -227,7 +230,7 @@ public sealed partial class ArmGuide
         return float.IsFinite(cost) ? Score(joints, goal) : default;
     }
 
-    private float Place(in ArmGuideGoal goal, ReadOnlySpan<float> row, float was, float keep, Span<float> q, out float cost)
+    private float Place(in ArmGuideGoal goal, ReadOnlySpan<float> row, float was, float keep, bool easy, Span<float> q, out float cost)
     {
         float Of(ReadOnlySpan<float> arm)
         {
@@ -238,6 +241,7 @@ public sealed partial class ArmGuide
         if (!float.IsFinite(cost)) return 0;
         cost = Of(q);
         if (cost <= 25 && MathF.Abs(was) <= 36 * D) return swung;
+        if (easy) { cost = float.NaN; return 0; }
         Span<float> other = stackalloc float[Joints];
         var round = Give(goal.Grip, row, goal.Fingers, goal.Palm, 180 * D, was, keep, other, out var found);
         if (!float.IsFinite(found)) return swung;
@@ -250,7 +254,11 @@ public sealed partial class ArmGuide
 
     /// <summary>Choose guidance for a moving grip, remembering the sheet, elbow and swing on the search owner's state.
     /// Pass the last shown arm as near when the search runs on its own thread.</summary>
-    public ArmGuideFit Aim(in ArmGuideGoal goal, ArmGuideState state, Span<float> joints, ReadOnlySpan<float> near = default)
+    public ArmGuideFit Aim(in ArmGuideGoal goal, ArmGuideState state, Span<float> joints, ReadOnlySpan<float> near = default) =>
+        Aim(goal, state, joints, near, false);
+
+    // With easy, only what the blended rows give. Where one strains a joint it finds nothing, and leaves the state as it was.
+    internal ArmGuideFit Aim(in ArmGuideGoal goal, ArmGuideState state, Span<float> joints, ReadOnlySpan<float> near, bool easy)
     {
         if (!goal.Valid || joints.Length < Joints || !near.IsEmpty && !Valid(near)) return default;
         if (near.IsEmpty && state.Known) near = state.Now;
@@ -268,7 +276,8 @@ public sealed partial class ArmGuide
             var (was, keep) = same && k < sheets ? (state.Swing, .08f) : (0f, 0f);
             Look(table, u, same && k < sheets ? state.Pole : null, row);
             Vector3 elbow = new(row[5], row[6], row[7]);
-            var swung = Place(goal, row, was, keep, q, out var cost);
+            var swung = Place(goal, row, was, keep, easy, q, out var cost);
+            if (easy && float.IsNaN(cost)) return default;
             if (!float.IsFinite(cost)) continue;
             var far = FarFrom(q, near);
             if (cost > 25 && k < sheets)
@@ -279,7 +288,7 @@ public sealed partial class ArmGuide
                 {
                     if (!again && Repeated(table, u, i)) continue;
                     var own = again ? state.Kept : Corner(table, u, i);
-                    var turn = Place(goal, own, was, keep, other, out var otherCost);
+                    var turn = Place(goal, own, was, keep, false, other, out var otherCost);
                     if (!float.IsFinite(otherCost)) continue;
                     var distance = FarFrom(other, near);
                     if (otherCost + distance >= (cost + far) * .7f)

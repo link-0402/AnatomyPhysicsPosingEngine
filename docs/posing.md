@@ -301,12 +301,15 @@ cost and keep only the knee directions in `Next`.
 These calls use radians, metres and seconds. Replay the returned `ReachMove`s in order, turning each
 subtree about its current pivot. Supply a fresh `ReachFrame` after applying a turn. In particular,
 read the shoulder again before placing an arm. Zero moves leaves the move buffer alone.
+The first three calls need only the joints they turn, so they also work for a body whose legs are missing or unreadable.
+`BendToward` needs just the waist (`j_sebo_a`) and the neck. A joint missing between them, or one that can't be read, keeps its
+share: the spine that is there bends that much less. Without hips, a head or arms it bends all the same.
 
 | Call | Inputs and state | Moves |
 | --- | --- | --- |
 | `BodyReach.TurnFor` | World points and weights from 0 to 1. Keep one yaw, initially zero. Optional model rotations for the three joints compose as `additional * yawTurn`. | 3 |
 | `TurnBack` | Model heading and signed yaw, pitch and roll in that order. Give a share per joint, beginning at the waist. | 1 to 5 |
-| `BendToward` | World point, angular limit and four shares through the neck. Counter turns the head back and hang restores the arms, each from 0 to 1. | 4 to 7 |
+| `BendToward` | World point, angular limit and four shares through the neck. Counter turns the head back and hang restores the arms, each from 0 to 1. | 2 to 7 |
 | `Rock` | World displacement of the head, share and limit of the change in bend, soft zone in model metres. The head keeps its orientation. | 3 |
 | `Nod` | Current point on the head and its goal in world space, model rotation axis and a limit per joint. The two passes share the limit. | 2 |
 
@@ -531,6 +534,34 @@ and hand turn for the final `ArmPlacer` call. Read the guidance from the arm act
   Supply a `Sweep` for every obstacle the arm should avoid. A nonzero attachment byte turns that sweep about the waist with the trunk.
 - Prepare the guide and buffers once. The guide copies its inputs. Keep separate `ArmGuideState` instances per owner and side.
   Reset on a new arm, or use `From` to ease from a known joint vector. Give a worker its own search state and a copy of the last shown vector.
+
+For an arm that follows a hand from frame to frame, give each one an `ArmGuideDriver`. It keeps the states and works out what
+can be done in the frame.
+
+```csharp
+readonly ArmGuideDriver arm = new(guide);           // one per arm, made once
+
+// Once per frame, on the drawing thread
+var fit = arm.Step(goal, seconds);
+if (arm.Request() is { } search) queue.Enqueue(search);
+if (fit.Found) Use(guide.Pose(arm.Now));
+
+// On a worker of yours, once for each
+search.Find();
+```
+
+- An easy arm is found in the frame, in about .06 ms. Where the examples strain a joint every row nearby has to be tried,
+  which takes 2 ms and up to 3. Only that search is handed out, one at a time per arm. Always run what you get. The driver
+  picks up the answer by itself and starts no thread of its own.
+- While a search is out the hand stays on the live grip and the elbow eases toward the last answer. After a jump that the last
+  elbow can't reach the arm waits where it is. A late answer is used if it is for a grip near this one, or at least nearer than the
+  last. After a reversal it is dropped.
+- The first step after `Reset` or `From` does the whole search in the frame, so the arm never shows up in one pose to leave it for another.
+  A `Reset` with a search still out ignores its answer, and the next one is only given out once that has run.
+- `Settled` says there is nothing left to do. Then a step costs next to nothing until the grip moves by half a millimetre
+  or the hand turns. Keep calling it every frame.
+
+To drive it yourself, use the parts:
 
 ```csharp
 // On the worker, with prepared buffers of ArmGuide.Joints floats.
