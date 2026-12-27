@@ -80,12 +80,14 @@ public static partial class BodyReach
     /// <summary>
     /// Bend waist to neck toward a world point by up to most radians. Supply four shares from the waist up.
     /// Counter turns the head back and hang restores the upper arms, both by fractions. Allow seven moves.
+    /// A spine without one or both joints between waist and neck bends by the others' shares.
     /// </summary>
     public static int BendToward(in ReachFrame frame, Vector3 target, float most, ReadOnlySpan<float> shares,
         float counter, float hang, Span<ReachMove> moves)
     {
-        if (shares.Length != 4 || !HasBack(frame, 4) || most <= 0 || !float.IsFinite(most + counter + hang)) return 0;
-        var back = frame.Rig.Back;
+        if (shares.Length != 4 || !frame.Posed || most <= 0 || !float.IsFinite(most + counter + hang)) return 0;
+        var back = frame.Rig.Trunk;
+        if (!frame.Bone(back[0]) || !frame.Bone(back[3])) return 0;
         var waist = frame.Model[back[0]].Position;
         var up = frame.Model[back[3]].Position - waist;
         var to = frame.ToModel(target) - waist;
@@ -98,30 +100,28 @@ public static partial class BodyReach
         float angle = MathF.Min(most, MathF.Acos(Math.Clamp(Vector3.Dot(up, to), -1, 1)));
         Span<ReachMove> next = stackalloc ReachMove[7];
         int count = 0;
-        var trunk = Quaternion.Identity;
+        Span<Quaternion> turned = stackalloc Quaternion[4];
+        var all = Quaternion.Identity;
         for (int i = 0; i < shares.Length; i++)
         {
-            var turn = Quaternion.CreateFromAxisAngle(axis, angle * shares[i]);
-            if (!ReachMath.Valid(turn)) return 0;
-            next[count++] = new(back[i], default, turn);
-            if (i < 3) trunk = Quaternion.Normalize(turn * trunk);
+            if (frame.Bone(back[i]))
+            {
+                var turn = Quaternion.CreateFromAxisAngle(axis, angle * shares[i]);
+                if (!ReachMath.Valid(turn)) return 0;
+                next[count++] = new(back[i], default, turn);
+                all = Quaternion.Normalize(turn * all);
+            }
+            turned[i] = all;
         }
-        if (counter > 0 && back[4] >= 0)
-        {
-            if (!ReachMath.Valid(frame.Model[back[4]])) return 0;
+        if (counter > 0 && frame.Bone(back[4]))
             next[count++] = new(back[4], default, Quaternion.CreateFromAxisAngle(axis, -angle * MathF.Min(counter, 1)));
-        }
         if (hang > 0)
-        {
-            var undo = Quaternion.Slerp(Quaternion.Identity, Quaternion.Conjugate(trunk), MathF.Min(hang, 1));
             for (int side = 0; side < 2; side++)
             {
-                int arm = side == 0 ? frame.Rig.LeftShoulder : frame.Rig.RightShoulder;
-                if (arm < 0) continue;
-                if (!ReachMath.Valid(frame.Model[arm])) return 0;
-                next[count++] = new(arm, default, undo);
+                var (arm, on) = side == 0 ? frame.Rig.LeftArm : frame.Rig.RightArm;
+                if (!frame.Bone(arm)) continue;
+                next[count++] = new(arm, default, Quaternion.Slerp(Quaternion.Identity, Quaternion.Conjugate(turned[on]), MathF.Min(hang, 1)));
             }
-        }
         if (moves.Length < count) return 0;
         next[..count].CopyTo(moves);
         return count;
