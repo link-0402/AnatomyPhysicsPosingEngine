@@ -22,7 +22,7 @@ public readonly record struct JointLimit(JointRange Twist, JointRange SwingY, Jo
 /// by its name without the side. Angles count from the bone's rest local turn (delta = inverse(rest) * local), split into a twist
 /// about the bone's X and a swing whose rotation vector's Y and Z parts are the two swing angles. Pure.
 /// </summary>
-public static class JointLimits
+public static partial class JointLimits
 {
     // The elbow straightens only as far as straight: its rest bend, read off the skeleton.
     private const float RestBend = float.NaN;
@@ -137,7 +137,7 @@ public static class JointLimits
         limit.Twist.Taking(start.X).Outside(angles.X) + limit.SwingY.Taking(start.Y).Outside(angles.Y) + limit.SwingZ.Taking(start.Z).Outside(angles.Z);
 
     /// <summary>A rotation's axis times its angle in radians, the short way round.</summary>
-    private static Vector3 RotationVector(Quaternion q)
+    internal static Vector3 RotationVector(Quaternion q)
     {
         q = Quaternion.Normalize(q);
         if (q.W < 0)

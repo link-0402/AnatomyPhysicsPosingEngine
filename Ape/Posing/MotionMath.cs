@@ -7,7 +7,7 @@ namespace Ape.Posing;
 /// space. A child's position is turned by the parent's rotation and added, rotations and scales are multiplied: a parent's
 /// scale doesn't stretch the child's offset, unlike in a product of matrices. Pure.
 /// </summary>
-public static class MotionMath
+public static partial class MotionMath
 {
     /// <summary>Bone indices by name.</summary>
     public static Dictionary<string, int> Index(PoseRig skeleton)
