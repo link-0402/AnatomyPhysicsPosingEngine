@@ -100,6 +100,19 @@ public static partial class MotionMath
     public static float SmoothStep(float t) => t * t * (3 - 2 * t);
 
     /// <summary>
+    /// One critically damped step toward a goal. Keep value and velocity (per second) between calls.
+    /// Stiffness is in inverse seconds. A step takes at most a tenth of a second.
+    /// </summary>
+    public static void Spring(ref Vector3 value, ref Vector3 velocity, Vector3 goal, float stiffness, float seconds)
+    {
+        float tick = Math.Clamp(seconds, 0, .1f), left = MathF.Exp(-stiffness * tick);
+        var gap = value - goal;
+        var push = (velocity + gap * stiffness) * tick;
+        value = goal + (gap + push) * left;
+        velocity = (velocity - push * stiffness) * left;
+    }
+
+    /// <summary>
     /// The wrist helper's local turn <paramref name="helper"/> rolled by half the hand's roll about the forearm as the hand
     /// <paramref name="hand"/> turns from <paramref name="from"/> to <paramref name="to"/> (both local, under the forearm). The forearm's
     /// axis is the hand's rest offset from it.

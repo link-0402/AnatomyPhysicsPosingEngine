@@ -3,6 +3,29 @@ using System.Numerics;
 namespace Ape.Posing;
 
 /// <summary>
+/// Find the surface point nearest a place that faces much the same way, so the far side of a gap doesn't win.
+/// Offer the points in any order. Normals and the facing are unit vectors, minimum is the least cosine between them.
+/// </summary>
+public struct NearestFacing(Vector3 at, Vector3 facing, float minimum)
+{
+    private float off = float.MaxValue, anyOff = float.MaxValue;
+
+    /// <summary>The nearest one facing that way, or -1.</summary>
+    public int Index { get; private set; } = -1;
+    /// <summary>The nearest one whichever way it faces, or -1.</summary>
+    public int Any { get; private set; } = -1;
+
+    public void Offer(int index, Vector3 point, Vector3 normal)
+    {
+        float d = Vector3.DistanceSquared(point, at);
+        if (d < anyOff)
+            (Any, anyOff) = (index, d);
+        if (d < off && Vector3.Dot(normal, facing) > minimum)
+            (Index, off) = (index, d);
+    }
+}
+
+/// <summary>
 /// The maths of the body surface: a ray against a triangle, a triangle's closest point (Ericson, Real-Time Collision Detection 5.1.5), and a
 /// transform as a matrix. System.Numerics uses row vectors throughout. Pure.
 /// </summary>
@@ -102,6 +125,32 @@ public static class SkinMath
         var ww = vc * inverse;
         weights = new Vector3(1 - vv - ww, vv, ww);
         return a + ab * vv + ac * ww;
+    }
+
+    /// <summary>
+    /// What takes a surface point from rest to the pose. Supply the bones that can be read, each with its weight.
+    /// They share out what the others leave. False with less than a hundredth of the weight, or if the blend isn't finite.
+    /// </summary>
+    public static bool Blend(ReadOnlySpan<Matrix4x4> bones, ReadOnlySpan<float> weights, out Matrix4x4 blend)
+    {
+        blend = default;
+        if (bones.Length != weights.Length)
+            return false;
+        Matrix4x4 sum = default;
+        float total = 0;
+        for (int i = 0; i < bones.Length; i++)
+        {
+            sum += bones[i] * weights[i];
+            total += weights[i];
+        }
+        if (!(total >= .01f))
+            return false;
+        sum *= 1 / total;
+        sum.M44 = 1;
+        if (!float.IsFinite(sum.M41 + sum.M42 + sum.M43 + sum.M11 + sum.M22 + sum.M33))
+            return false;
+        blend = sum;
+        return true;
     }
 
     /// <summary>A transform as a matrix for row vectors: scale, then rotation, then translation.</summary>

@@ -51,6 +51,8 @@ of it, use `ArmSolver` ([arm.md](arm.md)), which may refuse.
 - Editor solves change `local` and `model` in place and keep them in step. Pass matching copies.
 - In `MotionMath` a child's place is its parent's place plus its own offset turned by the parent. **A parent's scale
   doesn't stretch the offset** in an editor pose. The solvers never change a scale.
+- `MotionMath.Spring` is one critically damped step: the way to a goal that moves, without a jerk where it sets out. It
+  goes the same way at every frame rate. Keep the value and its velocity, and clear the velocity where the value is set.
 - The rest pose is the skeleton's own, without Customize+. Joint ranges count from it.
 - Bones go by the game's names (`j_te_l`). Editor solves for a missing bone throw `InvalidDataException`, or return null where
   their comment says so.
@@ -782,6 +784,8 @@ var placed = ArmPlacer.PlaceGrip(input, contact, history, seconds, out var next,
   Omitting the placement gives the starting turn of at most 45 degrees from the side.
   The contact returned is the eased point and directions as drawn. Its `Radial` can guide
   a measured grasp. `grip.Turn` is the chosen turn before easing, in radians.
+  `grip.Settled` is the contact it is on its way to. Ask with that one for what takes longer to find
+  than the easing lasts, and show the eased one.
 - Each trial follows the collar and finds its own wrist and elbow from the same starting arm.
   `Undo` takes the drawn contact back to the pose. If it moves another body's links, give
   `Scratch` a disjoint span as long as `links`. Every trial starts from the original links.
@@ -1071,6 +1075,9 @@ drag.Keep();   // pose is the one shown
   Clothes over skin add up to more than 1, still inside. Two layers facing opposite ways (a lining) cancel each other, the body under them
   stays. Where a lined sleeve is all there is over a left out arm, its inside reads between the two.
 - Worked out when first asked, or by `SurfaceBuilder` with `outerLayer: true` ahead of time.
+- For a surface you hold yourself, `SkinMath.Blend` carries one of its points from rest to the pose. Leave out the bones that can't
+  be read and the others take their share. `NearestFacing` finds the point nearest a place that faces the same way, so a thigh
+  isn't mistaken for the one beside it. `Any` is the nearest whichever way it faces, for when none does.
 - **The nearest skin is every triangle with outside just off its face**, by the same winding number (`BodySurface.IsSkin`), so the depth is nothing where the
   side changes. A layer under cloth is left out, as it is still inside there. A palm still settles only on the outer layer (`IsOuter`, a ray of 8 cm):
   skin that close to other skin has no room for a hand.

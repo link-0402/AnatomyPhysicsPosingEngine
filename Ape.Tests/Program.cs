@@ -15,6 +15,7 @@ static bool Near(float actual, float expected, float tolerance = 1e-5f) =>
 if (args.Length == 0 || args.Contains("contacttests")) FingerTests.Run(Check);
 if (args.Length == 0 || args.Contains("contacttests")) HandFitTests.Run(Check);
 if (args.Length == 0 || args.Contains("contacttests")) PalmChoiceTests.Run(Check);
+if (args.Length == 0 || args.Contains("contacttests")) HoldTests.Run(Check);
 // "round3" and "round4" run only the clearance's edge cases.
 if (args.Contains("round3")) {
     RoundThree.Run(Check);
