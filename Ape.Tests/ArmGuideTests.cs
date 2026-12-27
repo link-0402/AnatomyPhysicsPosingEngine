@@ -150,6 +150,20 @@ static class ArmGuideTests
         var strike = ArmPlacer.Strike(straight, straight.Wrist + .06f * Z, Z, X, -X, 3, .42f, .13f);
         Test("strike levers", Math.Abs(strike.Elbow - .42f * 3 / .2f) < .001f && Math.Abs(strike.Wrist + .13f * 3 / .06f) < .001f &&
             ArmPlacer.StrikeMoves(strike, straight, new(.01f, 0, .01f, .1f), 0, moves) > 0);
+        // An upper arm hanging down with the elbow at a right angle: three quarters of the way from 60 to 100 degrees.
+        float Lifted(Vector3 asked, ArmPresentRule? rule, out float bend)
+        {
+            var anew = new ArmPresentHistory();
+            ArmPlacer.Present(start, asked, false, true, .016f, ref anew, moves, shown, rule: rule);
+            bend = anew.Turn.Y;
+            return 2 * MathF.Acos(Math.Clamp(MathF.Abs(moves[0].Rotation.W), 0, 1)) / D;
+        }
+        const float left3 = 1 - .75f * .75f * (3 - 2 * .75f);
+        var usual = Lifted(new(45, 80, 0), null, out var bent0);
+        Test("the usual rule for holding an arm forward", MathF.Abs(usual - 45 * left3) < .05f && MathF.Abs(bent0 - 20 * left3) < .01f &&
+            Lifted(new(45, 80, 0), new(), out var bent1) == usual && bent1 == bent0);
+        var free = Lifted(new(45, 80, 0), new() { FoldRange = new(100, 120), BendMost = 115, BendFree = 50 }, out var bent2);
+        Test("a rule of one's own for holding an arm forward", MathF.Abs(free - 45) < .05f && MathF.Abs(bent2 - 25) < .01f);
         // A bent left arm across the body and the right arm that mirrors it, both on a chest with X left.
         ArmTurns leftArm = new(I, new(.1f, 0, 0), I, new(.17f, -.22f, .08f), I, new(.13f, -.12f, .27f), I);
         var rightArm = new ArmTurns(I, Mirrored(leftArm.Shoulder), I, Mirrored(leftArm.Elbow), I, Mirrored(leftArm.Wrist), I);

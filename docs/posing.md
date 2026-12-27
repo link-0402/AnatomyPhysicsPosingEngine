@@ -578,6 +578,7 @@ Without it the indices 0, 1, 2 and 3 mean upper, forearm, hand and elbow helper.
 - `Presentation` uses the caller's rest-space ramps and desired angles. `Present` takes the whole-degree result and a body frame
   with X left, Y up and Z forward. Keep one history. The predicted and drawn moves both start at the input arm and end with the helper.
   Restore the input before switching between them and refresh any dependent surface after applying either set.
+  The bend it stops at and the arms it leaves alone are an `ArmPresentRule`. Leave it out for the usual one, or start from `new()`.
 - `Strike` learns the levers once at contact. Its body frame has X left for a right arm too, and `StrikeMoves` is told the side.
   `StrikeMoves` takes the sampled wrist, elbow and upper arm speed integrals in seconds, round in radians and recoil in metres.
   The motion clock and curves belong to the caller.
