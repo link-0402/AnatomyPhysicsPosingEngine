@@ -45,6 +45,17 @@ static class BodyControlTests
         check("back: hanging arms undo only the turns above them", n == 7 &&
             Near(moves[5].Rotation * trunk, Quaternion.Identity) && Near(moves[6].Rotation * trunk, Quaternion.Identity) &&
             Near(moves[4].Rotation * moves[3].Rotation * trunk, Quaternion.CreateFromAxisAngle(Vector3.UnitX, .3f)), "");
+        var ankle = model[rig.Left.Ankle];
+        var bent = moves[..n].ToArray();
+        model[rig.Left.Ankle] = ankle with { Rotation = default };
+        check("back: it bends the same with a leg that can't be read", !frame.Valid && BodyReach.BendToward(frame,
+            frame.ToWorld(low + Vector3.UnitZ), .6f, [.35f, .3f, .2f, .15f], .5f, 1, moves) == n && moves[..n].SequenceEqual(bent), "");
+        model[rig.Left.Ankle] = ankle;
+        var chest = model[back[2]];
+        model[back[2]] = chest with { Rotation = default };
+        check("back: none without one of its own joints", BodyReach.BendToward(frame, frame.ToWorld(low + Vector3.UnitZ), .6f,
+            [.35f, .3f, .2f, .15f], .5f, 1, moves) == 0, "");
+        model[back[2]] = chest;
 
         var head = model[back[4]].Position;
         var point = head + new Vector3(0, -.03f, .08f);

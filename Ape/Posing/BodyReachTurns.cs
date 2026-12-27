@@ -4,10 +4,10 @@ namespace Ape.Posing;
 
 public static partial class BodyReach
 {
-    // The spine can turn without a head or either shoulder.
+    // The spine can turn without a head, either shoulder or legs.
     private static bool HasBack(in ReachFrame frame, int count)
     {
-        if (!frame.Valid) return false;
+        if (!frame.Posed) return false;
         foreach (int bone in frame.Rig.Back[..count])
             if (bone < 0 || !ReachMath.Valid(frame.Model[bone])) return false;
         return true;

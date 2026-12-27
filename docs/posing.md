@@ -335,6 +335,7 @@ cost and keep only the knee directions in `Next`.
 These calls use radians, metres and seconds. Replay the returned `ReachMove`s in order, turning each
 subtree about its current pivot. Supply a fresh `ReachFrame` after applying a turn. In particular,
 read the shoulder again before placing an arm. Zero moves leaves the move buffer alone.
+The first three calls need only the joints they turn, so they also work for a body whose legs are missing or unreadable.
 
 | Call | Inputs and state | Moves |
 | --- | --- | --- |
