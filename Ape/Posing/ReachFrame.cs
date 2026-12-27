@@ -27,9 +27,12 @@ public readonly ref struct ReachFrame(ReachRig rig, ReadOnlySpan<MotionTransform
     public FootTarget? Right { get; init; }
 
     /// <summary>Check both legs before moving either. Other bones, such as hidden equipment, may have zero scale.</summary>
-    public bool Valid => Rig is { MissingBone: null } && Model.Length == Rig.Rest.Length &&
-        Unit is > 0 and < float.PositiveInfinity && ReachMath.Valid(Root) && Bone(Rig.Body) && Bone(Rig.Hips) &&
+    public bool Valid => Posed && Rig.MissingBone == null && Bone(Rig.Body) && Bone(Rig.Hips) &&
         Leg(Rig.Left) && Leg(Rig.Right);
+
+    // Enough to read any joint. Turning the back alone asks nothing of the legs.
+    internal bool Posed => Rig != null && Model.Length == Rig.Rest.Length &&
+        Unit is > 0 and < float.PositiveInfinity && ReachMath.Valid(Root);
 
     /// <summary>Whether the frame also has the joints needed for this target.</summary>
     public bool ValidFor(ReachPoint point)

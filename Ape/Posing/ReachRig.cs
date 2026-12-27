@@ -11,7 +11,7 @@ public sealed class ReachRig
     internal int Hips { get; }
     internal Leg Left { get; }
     internal Leg Right { get; }
-    private readonly int[] back = new int[5];
+    private readonly int[] back = [-1, -1, -1, -1, -1];
     internal ReadOnlySpan<int> Back => back;
     internal int LeftShoulder { get; }
     internal int RightShoulder { get; }
