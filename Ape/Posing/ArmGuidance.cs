@@ -147,18 +147,40 @@ public static partial class ArmPlacer
         float? requested = null, float referenceLength = .4604f)
     {
         swing = previousSwing;
-        var shoulder = hang.Shoulder;
-        var upper = hang.Upper;
-        var length = upper + hang.Fore;
-        var line = wrist - shoulder;
         if (!Usable(hang, wrist, pole, Quaternion.Identity) || !(referenceLength > 0) ||
             !float.IsFinite(point.LengthSquared() + normal.LengthSquared() + edge.LengthSquared() + previousSwing + seconds)) return pole;
-        var along = Unit(line, Vector3.UnitZ);
-        var reach = Math.Clamp(line.Length(), MathF.Min(MathF.Abs(upper - hang.Fore) + .001f, Reach(hang)), Reach(hang));
-        var angle = MathF.Acos(Cosine(upper, hang.Fore, reach));
-        Vector3 Swung(float by) => Vector3.Transform(pole, Quaternion.CreateFromAxisAngle(along, side == MotionSide.Left ? by : -by));
-        float Into(float by)
+        var reach = Math.Clamp(Vector3.Distance(wrist, hang.Shoulder), MathF.Min(MathF.Abs(hang.Upper - hang.Fore) + .001f, Reach(hang)), Reach(hang));
+        var over = new Support(hang, wrist, reach, pole, point, normal, edge, extent, side, referenceLength);
+        var want = requested ?? 0;
+        if (!requested.HasValue && Vector3.Distance(wrist, hang.Shoulder) > .01f)
+            want = previousSwing > 0 && over.Into(0) > .002f && over.Into(previousSwing) < .002f ? previousSwing : over.Least();
+        swing += (want - swing) * (1 - MathF.Exp(-Math.Clamp(seconds, 0, .1f) * 9));
+        return MathF.Abs(swing) < .003f ? pole : over.Swung(swing);
+    }
+
+    /// <summary>
+    /// The outward swing in radians that takes the forearm off a support, from this pose alone: none if it's clear, otherwise the
+    /// first of nine 9-degree steps that clears it or the one it's least deep at. For a caller that eases the swing itself and
+    /// wants it back down with the arm. The elbow folds as far as Bend and Place have it. ClearEdge keeps a swing that still clears.
+    /// </summary>
+    public static float EdgeSwing(in ArmHang hang, Vector3 wrist, Vector3 pole, Vector3 point, Vector3 normal, Vector3 edge,
+        float extent, MotionSide side = MotionSide.Left, float referenceLength = .4604f) =>
+        Usable(hang, wrist, pole, Quaternion.Identity) && referenceLength > 0 && Vector3.Distance(wrist, hang.Shoulder) > .01f &&
+        float.IsFinite(point.LengthSquared() + normal.LengthSquared() + edge.LengthSquared())
+            ? new Support(hang, wrist, Line(hang, wrist).Far, pole, point, normal, edge, extent, side, referenceLength).Least() : 0;
+
+    // An arm of the given lengths over a support that ends a way in front of the point.
+    private readonly struct Support(in ArmHang hang, Vector3 wrist, float reach, Vector3 pole, Vector3 point, Vector3 normal, Vector3 edge,
+        float extent, MotionSide side, float referenceLength)
+    {
+        private readonly Vector3 shoulder = hang.Shoulder, pole = pole, along = Unit(wrist - hang.Shoulder, Vector3.UnitZ);
+        private readonly float upper = hang.Upper, fore = hang.Fore, reach = reach, thick = (hang.Upper + hang.Fore) / referenceLength;
+
+        public Vector3 Swung(float by) => Vector3.Transform(pole, Quaternion.CreateFromAxisAngle(along, side == MotionSide.Left ? by : -by));
+
+        public float Into(float by)
         {
+            var angle = MathF.Acos(Cosine(upper, fore, reach));
             var bends = Across(Swung(by), along) ?? -Vector3.UnitY;
             var elbow = shoulder + (along * MathF.Cos(angle) + bends * MathF.Sin(angle)) * upper;
             var depth = 0f;
@@ -166,24 +188,57 @@ public static partial class ArmPlacer
             {
                 var p = Vector3.Lerp(elbow, shoulder + along * reach, i / 9f);
                 if (Vector3.Dot(point - p, edge) > extent + .02f) continue;
-                depth = MathF.Max(depth, (.038f - .012f * i / 9) * length / referenceLength - Vector3.Dot(p - point, normal));
+                depth = MathF.Max(depth, (.038f - .012f * i / 9) * thick - Vector3.Dot(p - point, normal));
             }
             return depth;
         }
-        var want = requested ?? 0;
-        if (!requested.HasValue && line.Length() > .01f && Into(0) is var least && least > .002f)
+
+        public float Least()
         {
-            if (previousSwing > 0 && Into(previousSwing) < .002f) want = previousSwing;
-            else for (int i = 1; i <= 9; i++)
+            float want = 0, least = Into(0);
+            if (!(least > .002f)) return 0;
+            for (int i = 1; i <= 9; i++)
             {
                 var by = i * 9 * MathF.PI / 180;
                 var depth = Into(by);
                 if (depth < least - .001f) (least, want) = (depth, by);
                 if (depth < .002f) break;
             }
+            return want;
         }
-        swing += (want - swing) * (1 - MathF.Exp(-Math.Clamp(seconds, 0, .1f) * 9));
-        return MathF.Abs(swing) < .003f ? pole : Swung(swing);
+    }
+
+    /// <summary>
+    /// How far to move a hand along a unit way to bring it within reach of its shoulder, in metres. Zero if it's within reach or
+    /// already past the nearest point of that way, and as far as that point if even that is out of reach.
+    /// </summary>
+    public static float SlideIntoReach(Vector3 fromShoulder, Vector3 way, float reach)
+    {
+        float square = fromShoulder.LengthSquared(), along = -Vector3.Dot(fromShoulder, way);
+        if (!(reach > 0) || !float.IsFinite(square + along) || square <= reach * reach)
+            return 0;
+        return MathF.Max(0, along - MathF.Sqrt(MathF.Max(0, reach * reach - (square - along * along))));
+    }
+
+    /// <summary>
+    /// Bring a wrist, given from its shoulder, within reach without taking it off what it's on: along a unit axis for a bar, over
+    /// the plane with that normal otherwise. As the bar or plane itself gets as far off as the arm is long the wrist eases over to
+    /// the straight way back to the shoulder, during the last ease as a share of the reach.
+    /// </summary>
+    public static Vector3 KeepInReach(Vector3 fromShoulder, Vector3 axis, bool bar, float reach, float ease)
+    {
+        float far = fromShoulder.Length();
+        if (!(far > reach) || !(reach > 0) || !float.IsFinite(far + axis.LengthSquared()))
+            return fromShoulder;
+        float off = Vector3.Dot(fromShoulder, axis);
+        var across = fromShoulder - axis * off;
+        var back = fromShoulder * (reach / far);
+        float stays = bar ? across.Length() : MathF.Abs(off);
+        if (stays >= reach)
+            return back;
+        float rest = MathF.Sqrt(reach * reach - stays * stays);
+        var on = bar ? across + axis * (MathF.Sign(off) * rest) : axis * off + across * (rest / MathF.Max(across.Length(), 1e-4f));
+        return Vector3.Lerp(back, on, MotionMath.SmoothStep(Math.Clamp((reach - stays) / MathF.Max(ease * reach, 1e-6f), 0, 1)));
     }
 
     /// <summary>Apply wrist bend, side and twist in degrees, then axial upper and forearm turns.

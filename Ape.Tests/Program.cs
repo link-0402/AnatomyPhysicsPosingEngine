@@ -16,6 +16,7 @@ if (args.Length == 0 || args.Contains("contacttests")) FingerTests.Run(Check);
 if (args.Length == 0 || args.Contains("contacttests")) HandFitTests.Run(Check);
 if (args.Length == 0 || args.Contains("contacttests")) PalmChoiceTests.Run(Check);
 if (args.Length == 0 || args.Contains("contacttests")) HandPoseTests.Run(Check);
+if (args.Length == 0 || args.Contains("contacttests")) SurfaceHandTests.Run(Check);
 if (args.Length == 0 || args.Contains("contacttests")) HoldTests.Run(Check);
 // "round3" and "round4" run only the clearance's edge cases.
 if (args.Contains("round3")) {
@@ -88,6 +89,7 @@ if (args.Contains("posingtests")) {
 }
 
 if (args.Length == 0 || args.Contains("bodytests")) BodyControlTests.Run(Check);
+if (args.Length == 0 || args.Contains("bodytests")) StanceTests.Run(Check);
 if (args.Contains("bodytests")) {
     BodyReachTests.Run(Check);
     if (args.Length >= 3 && args[0] == "bodytests")

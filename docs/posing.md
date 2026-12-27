@@ -15,6 +15,7 @@ of it, use `ArmSolver` ([arm.md](arm.md)), which may refuse.
 | `ReachGoal`, `BackJoint`, `ReachMiss` | Bend the back toward a point on the head or bring targets within reach of the hands. | new |
 | `ReachBounds`, `ReachPosture`, `ReachState` | Choose and keep a stance for a live reach. | new |
 | `SupportHistory`, `BodyReach` | Correct drawn height, move a foot and turn the trunk. | new |
+| `HipsLevel`, `BodyReach` | Go from one placement of the hips and feet to another. | new |
 | `GazeFrame`, `GazeHistory`, `GazeResult` | Aim the neck, head and eyes with `HeadSolver`. | new |
 | `PinSolver`, `ArcBend` | Bend a live chain to a point, along a path or over obstacles. | new |
 | `MotionTransform`, `MotionMath` | A bone's transform; local and model space, interpolation, the wrist helper's roll. | both |
@@ -106,6 +107,24 @@ var result = BodyReach.Squat(frame, drop, straight, moves, previous);
 - If the feet cannot both be held, a leg has no length, the pose is invalid or the buffer is too short,
   `Found` is false and the buffer stays untouched.
 
+### From one placement to another
+
+A solver above gives one pose. These take a body from one to the next, or back to its animation.
+
+- `KneesAhead(frame, drop)` returns the frame with a `Pole` on both pins. The knees go over from the bend in the pose
+  to straight ahead of the body during the first 0.12 of drop, for a squat on toes that point in.
+- `Between(frame, from, to, share, level, moves, previous)` takes two results solved from the same frame. The hips go in
+  a line and the knee directions with them, both feet on their pins. Ease `share` yourself.
+- A kneel with `LevelHips` can become impossible for a moment, for instance as a stride lifts a foot. Keep
+  `HipsLevel.Of(moves)` of the last good one. `PlaceHips(frame, target, level, share, moves, previous)` puts the hips
+  somewhere with that share of the levelling still in them, so they don't tilt back in a frame. It needs three moves more
+  than `LegMoves`, and so does `Between`.
+- `Follow(frame, left, right, share, groundY)` eases the pins from the feet last shown to the live ones already in the
+  frame. Give the live pins their `Pole`, the way from the ankle to the knee in the animation. The toe stays off the ground
+  as the foot rolls. `share` is what's left of the shown feet, so run it from one down to zero.
+- `ShoulderAfter(frame, translation, body, back, side, out at, out turn)` tells where a shoulder ends up after moving the body and
+  turning its back joints, without replaying a pose. Use it to see whether a hand will still reach before you bend.
+
 ### Tiptoe and kneeling
 
 Give each solve the original pose and vary the amount on the way up or down. The caller sets the pace.
@@ -189,6 +208,22 @@ or too little space. Both buffers then stay untouched.
   of bend left from there. Zero holds that joint. `Extra` gives the head's facing allowance or the additional
   room for the second reach below it. With both neck and head held, the base reaches first and the upper
   back helps with what remains. The caller supplies any motion over time.
+
+Four settings of a `ReachGoal` are for a reach that comes and goes. Without them the reach is as above.
+
+- `Weight` is how much of a head goal to show. The target starts where `Bias` has put the point and the head takes that
+  share of its turn to `Facing`. Scale each joint's `Limit` and `Extra` by the same weight.
+- `Tilt` adds yaw, pitch and roll in radians after the look, about up, the face's left and the way it looks. The back
+  brings the point back onto its target.
+- `Meet` makes up what the passes leave after the head has turned. The neck opens or closes to the target's distance from
+  the waist, then the waist swings the point there.
+- `Bow` is how much of the forward bow to take near the waist, along with the chin's lift. At zero each joint turns straight at
+  the target. For one hand by itself zero takes the back straight at it and twists it to a target at the side, where the usual
+  arc stays in front. A target passing under a pivot can then fold the back the other way, so keep it for targets ahead.
+
+`ShapeBack(frame, angles, weight, joints, tipped)` fills in `Bias` to pitch each joint to an angle against its rest,
+whatever the animation has it at. Pass the forward turn already in the hips as `tipped`. Hold the neck and head with a
+`Limit` of zero and the back alone reaches out of that shape.
 
 For forward pitch alone, `BodyReach.PitchForReach` takes the starting pivots from the bottom up, their shares
 of the bend, the pitch axis, shoulder, target, reach radius and maximum pitch in radians. Use one space
@@ -314,6 +349,9 @@ share: the spine that is there bends that much less. Without hips, a head or arm
 | `BodyReach.TurnFor` | World points and weights from 0 to 1. Keep one yaw, initially zero. Optional model rotations for the three joints compose as `additional * yawTurn`. | 3 |
 | `TurnBack` | Model heading and signed yaw, pitch and roll in that order. Give a share per joint, beginning at the waist. | 1 to 5 |
 | `BendToward` | World point, angular limit and four shares through the neck. Counter turns the head back and hang restores the arms, each from 0 to 1. | 2 to 7 |
+| `Pitch` | An angle per joint in radians from the waist up, about the line from hip to hip. | 1 to 5 |
+| `RestoreHead` | The head's model rotation before the body moved, the share of the way back, the most to turn, and a weight on both. | 0 or 1 |
+| `RestoreArms` | Both upper arms' model rotations from before, null to leave one, and the share of the way back. | 0 to 2 |
 | `Rock` | World displacement of the head, share and limit of the change in bend, soft zone in model metres. The head keeps its orientation. | 3 |
 | `Nod` | Current point on the head and its goal in world space, model rotation axis and a limit per joint. The two passes share the limit. | 2 |
 
@@ -343,6 +381,8 @@ measurements. The last valid support survives a missing frame. Pass the fraction
 already shown, the weight of the whole stance and whether the destination is kneeling. The latter
 keeps the standing measurement while the feet leave the floor. Subtract the result from model Y.
 Each support correction is limited to 120 mm and the shown correction eases over .08 seconds.
+`KneesBelow` is how much lower the knees were last measured than the feet. Add it to a height taken over
+from a squat to a kneel.
 
 ### Looking at a point
 
@@ -597,6 +637,15 @@ from the previous pole's chest frame in `hang.Chest`, and store the result rotat
 `BetweenPoles` takes a direction from shoulder to wrist. Keep its sign across an arc with a moving end near a half turn.
 `Collar` takes normalized height and forward reach and signed side from the outward direction. `ClearEdge` uses a plane point,
 outward normal and direction into the support. Keep the returned swing in radians for the next frame.
+
+`ClearEdge` keeps a swing that still clears, so where an elbow stays can depend on how it got there. To have it come back down
+with the arm, take the swing from `EdgeSwing` instead and ease it yourself. It has the same inputs, looks at this pose only and
+answers in steps of 9 degrees up to 81. Close to the shoulder its elbow folds no further than `Bend` and `Place` fold it. A zero edge direction makes a wall of the support.
+
+A hand resting on something can end up out of reach as the body moves. `SlideIntoReach` takes the hand from its shoulder and the
+unit way it may slide, and gives how far to go along it in metres. `KeepInReach` returns the wrist itself, still on its plane or
+bar. Close to the end of the arm it eases over to the straight way back to the shoulder. `ease` is that last part as a share of the
+reach. Neither keeps anything between frames, and any space will do as long as both inputs share it.
 
 `ElbowSolver.Projected` takes a model-to-clip matrix, viewport size and target in pixels from its top left. The result and
 `ElbowRoom` use degrees. The simple call finds a target angle. Keep a `ProjectedElbow` for a continuing drag with paced recovery.
@@ -1124,6 +1173,24 @@ link. A thumb has two links, with the second estimated at .30 of the first.
   to drawn metres, the three skin radii in metres and the range of each joint relative to the
   preceding link in degrees. The returned bend again measures each link from straight.
 
+### A surface seen from one side
+
+Points read from one look have holes where something was in front. `SeenPoints` takes such points and the unit way each faces in
+palm axes, lengths in palm lengths. `reach` is how near the closest point has to be to say anything about a place, `beside` how far
+to its side the place still counts as seen. It borrows the spans.
+
+- `HandShapes.Close` closes one finger against it link by link. `FingerClosing` has the range and step of each link in degrees past
+  the link before. Where nothing's known a finger feels its way on only for the first `Feel` degrees, and the outer links then stay
+  `Unseen` past the link before. Where the surface is known and just not met they stay at `Free`. False means there was nothing
+  to close on, so keep your own loose finger.
+- `HandShapes.LayThumb` lowers a thumb held out flat and returns the last rise in degrees that didn't touch. Pass the two link
+  directions in the palm's plane.
+- `FlatHand.On` works out how an open hand lies on its lowest places: the wrist's height in palm lengths, the dip of the fingers and
+  the roll to the little finger in radians. Work it out once per hand and keep it. `At` then gives the wrist, fingers and palm for a
+  point and outward normal, in the left hand's axes. For a right hand mirror the inputs and the results.
+
+These searches try many poses. Run them when the hand gets a new place. They keep nothing between calls.
+
 ## Contact with bodies
 
 ```csharp
@@ -1305,6 +1372,8 @@ then sweeps the width on a swaying body and glides down, holds and rises again.
 It checks three recorded head reaches, turns about a prescribed pose, separate arm lengths and bounded pitch.
 It also replays 75 stance choices on three body shapes, compares each with the same prescribed stance,
 and checks the pelvis turn, knee stop, a blocking plane and retention.
+Weighted, tilted and shaped reaches, the way from one placement to another and the turns back are compared with the
+per-bone passes they come from, on three sizes, both sides and a moving target. Those passes are only in the test.
 On the recorded skeleton, 110 targets for each hand, both hands together and a head point with and without
 a facing are checked at rest and in the idle. For a single goal a different stance must recover a miss in
 the original one. For a pair both hands must reach for the target to count.

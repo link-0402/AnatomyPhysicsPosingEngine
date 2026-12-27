@@ -7,6 +7,9 @@ public record struct SupportHistory
 {
     private float squat, knee, shown;
 
+    /// <summary>How much lower the knees of a kneel are drawn than the feet of a squat, as last measured. Add it to a height taken over from one to the other.</summary>
+    public readonly float KneesBelow => knee - squat;
+
     internal float Update(float ankles, float knees, float standing, float kneeling, float weight, float seconds, bool kneelTarget)
     {
         float feet = squat;
