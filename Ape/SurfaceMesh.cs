@@ -49,6 +49,7 @@ public sealed class SurfaceMesh {
     private int[]? floodSeen;
     private int floodRound;
 
+    internal ReadOnlySpan<int> LinksOf(int v) => links.AsSpan(linkStart[v]..linkStart[v + 1]);
     public int TriCount => Tri.Length / 3;
     public int PieceCount => Sign.Length;
 
@@ -668,7 +669,7 @@ public sealed class SurfaceMesh {
     }
 
     // (where the whole line through a spot, both ways, crosses a triangle at rest: Moller and Trumbore)
-    private bool Crosses(Vector3 at, Vector3 way, int tri, out float along) {
+    internal bool Crosses(Vector3 at, Vector3 way, int tri, out float along) {
         along = 0;
         var (a, b, c) = Corners(tri);
         Vector3 ab = b - a, ac = c - a, h = Vector3.Cross(way, ac);

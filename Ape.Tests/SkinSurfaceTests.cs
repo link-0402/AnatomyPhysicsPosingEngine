@@ -28,6 +28,7 @@ static class SkinSurfaceTests {
         Hits();
         Nearest();
         Floods();
+        Outside();
         Landings();
         Seating();
         HandWays();
@@ -491,6 +492,44 @@ static class SkinSurfaceTests {
     }
 
     // (the saddle's surface and its true facing, as Orientation has them)
+    // the outside of skin and cloth as one: from the skin below a lined skirt up onto it, from the skirt down onto the skin,
+    // never in under it
+    private static void Outside() {
+        var maker = new Maker();
+        maker.Revolve(CapsuleRings(TorsoLow, TorsoHigh, TorsoR, 8, 60), Vector3.Zero, 32, 0, 0);
+        const float outer = TorsoR + 0.008f, inner = TorsoR + 0.004f, low = -0.1f, high = 0.1f;
+        var lined = new List<(float, float)>();
+        for(var k = 0; k <= 20; k++) lined.Add((low + (high - low) * k / 20, outer));
+        for(var k = 20; k >= 0; k--) lined.Add((low + (high - low) * k / 20, inner));
+        lined.Add((low, outer));
+        maker.Revolve(lined, Vector3.Zero, 32, 1, 0);
+        var mesh = maker.Build();
+        var outside = new OuterSurface(mesh);
+        var signs = new sbyte[mesh.Rest.Length];
+        var reached = new List<int>();
+        var every = AllTris(mesh);
+        bool Under(int v) => mesh.Rest[v].Y > low + 0.004f && mesh.Rest[v].Y < high - 0.004f && new Vector2(mesh.Rest[v].X, mesh.Rest[v].Z).Length() < outer - 0.002f;
+        foreach(var (y, model) in new[] { (low - 0.03f, 0), (low + 0.03f, 1) }) {
+            mesh.Closest(new Vector3(0, y, outer), every, mesh.Rest, null, out var tri, out var bary, out _);
+            mesh.Flood(tri, bary, 0.09f, null, reached);
+            var before = reached.Count(Under);
+            var sign = mesh.LandingSign(tri, 0, mesh.FaceNormal(tri), Vector3.UnitZ);
+            var walked = outside.Flood(tri, bary, sign, 0.09f, null, reached, signs);
+            int under = reached.Count(Under), skin = reached.Count(v => mesh.Model[v] == 0), cloth = reached.Count(v => mesh.Model[v] == 1);
+            var into = reached.Count(v => MathF.Abs(mesh.Rest[v].Y - low) > 0.004f && Vector3.Dot(mesh.Normal[v] * signs[v], Radial(mesh.Rest[v])) < 0.8f);
+            Check(TriModel(mesh, tri) == model && walked && before > 10 && under == 0 && skin > 10 && cloth > 10 && into == 0,
+                $"the outside round a hem, from the {(model == 0 ? "skin" : "cloth")}: {skin} spots of skin, {cloth} of cloth, {under} under it (one piece alone: {before}), {into} facing in");
+        }
+        // under the skirt: out from there
+        mesh.Closest(new Vector3(0, 0, TorsoR), every, mesh.Rest, t => TriModel(mesh, t) == 0, out var hidden, out var at, out _);
+        var way = 1;
+        var refused = !outside.Flood(hidden, at, 1, 0.09f, null, reached, signs);
+        var out1 = outside.ToOutside(ref hidden, ref at, ref way);
+        var spot = mesh.RestAt(hidden, at);
+        Check(refused && out1 && new Vector2(spot.X, spot.Z).Length() > outer - 0.002f && Vector3.Dot(mesh.FaceNormal(hidden) * way, Radial(spot)) > 0.9f,
+            $"a spot under the cloth: put on its outer layer, {(new Vector2(spot.X, spot.Z).Length() - TorsoR) * 1000:0.0} mm out");
+    }
+
     private static Vector3 HollowAt(float u, float y) {
         var r = TorsoR - Saddle(u, y);
         return new Vector3(MathF.Sin(u) * r, y, MathF.Cos(u) * r);

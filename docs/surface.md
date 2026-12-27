@@ -13,6 +13,7 @@ answered by `IBodyClearance` ([clearance.md](clearance.md)); the two don't share
 | `SurfaceMesh.Closest` | The nearest point of the surface. |
 | `SurfaceMesh.Flood`, `Thin` | The skin round a spot, by distance along the surface, so never the far side of a thin part. |
 | `SurfaceMesh.LandingSign`, `OpenSide`, `NearestReached` | Which side a hand lands on, on cloth always away from the body, by the walls a line crosses each way (0.3 ms on 100,000 triangles); the nearest spot round a landing that the arm reaches. |
+| `OuterSurface` | The outside of skin and cloth as one surface: `Flood` walks over a hem from one onto the other, never into a lining or under the cloth, `ToOutside` moves a covered spot onto what covers it. Made once a surface, on a background thread. |
 | `HandSeat` | Tilts a hand onto the skin round it, then lifts it out of what's left. |
 | `HandWay` | Which way the fingers point, kept steady while the hand slides. |
 
