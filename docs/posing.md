@@ -532,6 +532,54 @@ palm miss, then hand turn left, then clearance and strain. Changing sides takes 
 can't win at the expense of the turn. Near a half turn a small sway can move the correction from one end
 of the wrist's roll to the other. The margin on palm miss includes the distance between those two spots.
 
+### Choosing a palm around an axis
+
+`PalmRest.From(side, wrist, middle, index, little)` takes the wrist and three knuckle positions
+in model metres. The centre lies 60% of the way to the middle knuckle. Use `knuckle: true` to
+put that knuckle on the target instead. `Along` keeps the full wrist-to-knuckle vector.
+For a single contact use `ArmPlacer.Palm(start, rest.Centre, rest.Normal, rest.Along, point,
+facing, fingers, swingDegrees)`. Swing is positive outward. Choose the elbow from the resulting
+wrist as above. `FingersAcrossPalm` eases toward the reach when the desired fingers point nearly
+along the facing.
+
+For a round grip, give `GripFrame` the rest axis, its up direction and the current unit axis
+in the same model frame. It carries the grip across vertical. `Outward` measures from the axis
+to the palm against the facing. `Along` measures back along the fingers. Both are in metres.
+
+```csharp
+var (x, y) = ArmPlacer.GripFrame(restAxis, up, axis);
+var arc = new GripArc(at, axis, x, y, outward, along, tiltDegrees);
+var input = new GripPlacement(bones, start, collar, rest, pivot, rule, links, actor, drawnHand)
+{
+    Undo = undo, Scratch = scratch, Held = (heldPart, contactRadius),
+    Preferred = elbowWay, CollarDegrees = extraDegrees, SwingDegrees = swingDegrees
+};
+var contact = ArmPlacer.Grip(arc, start.Shoulder, side, GripSide.Over, thumb, seconds,
+    ref grip, input, search);
+var placed = ArmPlacer.PlaceGrip(input, contact, history, seconds, out var next, out var follow);
+```
+
+- Prepare a `GripSearch` with room for all links outside the frame loop. Keep it with one
+  `GripTurnHistory` per hand and grip. Reset both on a change of skeleton, owner or a jump.
+  Preview with a copy of the history and its own search or no search. The cache compares with
+  the last full search so a drift of 5 mm or 2 degrees eventually asks again.
+- `GripSide.Free` follows the reach. Thumb +1 goes along the axis, −1 against it and 0 lets a
+  sustained lean choose. For `Over` or `Under` with a placement, supply a fixed thumb sign.
+  Omitting the placement gives the starting turn of at most 45 degrees from the side.
+  The contact returned is the eased point and directions as drawn. Its `Radial` can guide
+  a measured grasp. `grip.Turn` is the chosen turn before easing, in radians.
+- Each trial follows the collar and finds its own wrist and elbow from the same starting arm.
+  `Undo` takes the drawn contact back to the pose. If it moves another body's links, give
+  `Scratch` a disjoint span as long as `links`. Every trial starts from the original links.
+  Optional `Support` lifts the palm off another point before undoing the drawn change.
+- Only call `PlaceGrip` with the arm history for the contact to show. It takes the previous
+  follow turn and blend if the collar is eased. On success apply `follow` around the pivot,
+  then `placed.CollarDelta` and the arm. Keep `next` and `follow` for the next frame.
+- For a fixed starting direction, `GripTurn` takes signed radians and an `IPalmTrials` value.
+  It tests the requested turn and incumbent, then eight intervals toward the side and four
+  refinements. A fit allows 1 mm miss, 5 degrees of turn error, 10 mm penetration and strain
+  up to 1 under Take or Keep. If none fits it uses `Prefer`. The return value includes easing.
+
 ## Showing an arm of your own
 
 For a live `ArmPose`, keep one `ArmDriver` per arm. For a hand round a tube or fingers in an opening,
