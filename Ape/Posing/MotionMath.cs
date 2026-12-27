@@ -100,6 +100,30 @@ public static partial class MotionMath
     public static float SmoothStep(float t) => t * t * (3 - 2 * t);
 
     /// <summary>
+    /// One critically damped step toward a goal. Keep value and velocity (per second) between calls.
+    /// Stiffness is in inverse seconds. A step takes at most a tenth of a second.
+    /// </summary>
+    public static void Spring(ref Vector3 value, ref Vector3 velocity, Vector3 goal, float stiffness, float seconds)
+    {
+        float tick = Math.Clamp(seconds, 0, .1f), left = MathF.Exp(-stiffness * tick);
+        var gap = value - goal;
+        var push = (velocity + gap * stiffness) * tick;
+        value = goal + (gap + push) * left;
+        velocity = (velocity - push * stiffness) * left;
+    }
+
+    /// <summary>
+    /// One step of a direction toward another, straight between them: <paramref name="rate"/> is the share made up per second as it
+    /// sets out. A step takes at most a tenth of a second. No direction to come from (zero): there at once.
+    /// </summary>
+    public static Vector3 EaseWay(Vector3 from, Vector3 to, float rate, float seconds)
+    {
+        if (!(from.LengthSquared() > 1e-12f) || !float.IsFinite(from.LengthSquared())) return to;
+        var way = Vector3.Lerp(from, to, 1 - MathF.Exp(-Math.Clamp(seconds, 0, .1f) * rate));
+        return way.LengthSquared() > 1e-8f ? Vector3.Normalize(way) : to;
+    }
+
+    /// <summary>
     /// The wrist helper's local turn <paramref name="helper"/> rolled by half the hand's roll about the forearm as the hand
     /// <paramref name="hand"/> turns from <paramref name="from"/> to <paramref name="to"/> (both local, under the forearm). The forearm's
     /// axis is the hand's rest offset from it.

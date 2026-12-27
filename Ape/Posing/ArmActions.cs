@@ -163,9 +163,9 @@ public static partial class ArmPlacer
         var fade = MathF.Exp(-spring * dt);
         if (!history.There) history.Turn = want + (history.Turn - want) * fade;
         var to = !coming ? Vector3.Zero : history.There ? want : history.Turn;
-        var push = (history.Speed + (history.Drawn - to) * spring) * dt;
-        history.Drawn = to + (history.Drawn - to + push) * fade;
-        history.Speed = (history.Speed - push * spring) * fade;
+        var (drawn, speed) = (history.Drawn, history.Speed);
+        MotionMath.Spring(ref drawn, ref speed, to, spring, dt);
+        (history.Drawn, history.Speed) = (drawn, speed);
         history.There |= Vector3.Distance(history.Drawn, history.Turn) < by.Arrived;
         if (history.There) history.Turn = history.Drawn;
         history.Turn = history.Turn with { Y = MathF.Min(history.Turn.Y, room) };
