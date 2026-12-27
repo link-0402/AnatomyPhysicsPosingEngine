@@ -310,4 +310,19 @@ public sealed partial class ArmGuide
         var bent = Angle(Vector3.Dot(Unit(wrist - Pose(joints).Elbow), fingers)) / D;
         return 1.6f * MathF.Max(0, bent - 45) + 2.4f * MathF.Max(0, bent - 65);
     }
+
+    /// <summary>The wrist a goal asks for, in reference metres.</summary>
+    public Vector3 WristOf(in ArmGuideGoal goal) => goal.Grip - goal.Fingers * rig.GripOffset.X - goal.Palm * rig.GripOffset.Y;
+
+    /// <summary>How far the hand is bent off this forearm once the requested wrist and fingers are restored, in degrees.</summary>
+    public float Folded(ReadOnlySpan<float> joints, in ArmGuideGoal goal) =>
+        Angle(Vector3.Dot(Unit(WristOf(goal) - Pose(joints).Elbow), goal.Fingers)) / D;
+
+    /// <summary>The collar's turn on a chest with X left, Y up and Z forward.</summary>
+    public static Quaternion Collar(ReadOnlySpan<float> joints, MotionSide side)
+    {
+        var outward = side == MotionSide.Left ? 1 : -1;
+        return Quaternion.CreateFromAxisAngle(Vector3.UnitY, -outward * joints[Forward]) *
+            Quaternion.CreateFromAxisAngle(Vector3.UnitZ, outward * joints[Lift]);
+    }
 }

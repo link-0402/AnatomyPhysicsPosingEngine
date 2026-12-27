@@ -61,10 +61,11 @@ public static partial class ArmPlacer
     /// <summary>Reach a hand-local contact in model metres, then correct the facing by at most faceMost radians and reach once more.
     /// For normal-only alignment supply the hand-local normal. Writes three parent-first moves for upper, fore and hand.
     /// The goal's swing is degrees outward, for the arm the bones or the side name. With keepPlane the elbow stays in the plane the arm
-    /// already bends in, so the swing is ignored and its elbow direction only counts for a straight arm.</summary>
+    /// already bends in, so the swing is ignored and its elbow direction only counts for a straight arm. With a normal a facing within
+    /// faceLeast radians is left as it is.</summary>
     public static bool ReachPalm(in ArmTurns start, in PalmGoal goal, bool keepPlane, float near, float far, float faceMost,
         Span<ReachMove> moves, out float miss, ArmBones? bones = null, Vector3 localNormal = default, float faceShare = 1,
-        MotionSide side = MotionSide.Left)
+        MotionSide side = MotionSide.Left, float faceLeast = .02f)
     {
         miss = 0;
         if (!ValidArm(start) || moves.Length < 3 || !ValidTurn(goal.Hand) || !(near >= 0 && far >= near && faceMost >= 0) ||
@@ -102,7 +103,7 @@ public static partial class ArmPlacer
             var turn = localNormal == default ? Quaternion.Normalize(goal.Hand * Quaternion.Inverse(hand)) :
                 TwoBone.Between(Vector3.Transform(localNormal, hand), Vector3.Transform(localNormal, goal.Hand));
             var angle = 2 * MathF.Acos(Math.Clamp(MathF.Abs(turn.W), 0, 1));
-            if (angle <= (localNormal == default ? 0 : .02f)) break;
+            if (angle <= (localNormal == default ? 0 : faceLeast)) break;
             hand = Quaternion.Normalize(Quaternion.Slerp(Quaternion.Identity, turn,
                 Math.Clamp(faceShare, 0, 1) * MathF.Min(1, faceMost / angle)) * hand);
         }
