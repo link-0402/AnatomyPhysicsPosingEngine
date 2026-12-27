@@ -30,7 +30,7 @@ public readonly record struct SwungArm(ArmTurns Arm, Quaternion ShoulderHelper, 
 /// <see cref="ArmLimits.Keep"/>; an arm the pose has past that already may stay so, but gets no further out. On a nearly straight arm the circle is
 /// small and the elbow hardly moves. Pure.
 /// </summary>
-public static class ElbowSolver
+public static partial class ElbowSolver
 {
     /// <summary>How much farther than the aim the elbow goes at most: pi, what it takes for one step from the start to always arrive.</summary>
     public const float Pace = MathF.PI;

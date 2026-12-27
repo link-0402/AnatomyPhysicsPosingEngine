@@ -398,6 +398,83 @@ var got = ArmPlacer.Solve(arm, hang, new(wrist, hand, elbowWay, swing), state, s
 - `ArmPlacer.Bend` only bends the arm to a spot and leaves the hand on the forearm as it is.
 - For an arm the game's animation has, `ElbowSolver.Follow` keeps a swing on it from frame to frame and `ElbowSolver.Swung` gives the turns, in model space.
 
+### Choosing an arm from examples
+
+`ArmGuide` works before a skeleton is available. It suggests a trunk, collar and elbow for a requested grip. Keep the requested wrist
+and hand turn for the final `ArmPlacer` call. Read the guidance from the arm actually shown this frame.
+
+- Use reference metres, X outward, Y up, Z forward. Reflect X with `MotionMirror.Position` and turns with `MotionMirror.Rotation`
+  on the other side. Scale a wrist offset by reference length divided by measured arm length, then add the reference shoulder.
+  Add the grip offset along the two unit hand axes after scaling.
+- Supply decoded sheets one after another, Z varying fastest, then Y, then X. The first cell is relative to the reference shoulder.
+  Each cell has fourteen floats. The first five are trunk twist, pitch, side, collar lift and forward in radians. Next come the
+  elbow direction, finger direction and palm normal, three floats each. Supply the nearest valid example even for an invalid cell.
+  A separate byte per cell says which sheet covers a goal. Opposing elbows lose weight in the blend.
+- A joint vector starts with the same five angles, then the X and Z components of one swing vector, upper roll, elbow bend,
+  forearm roll, wrist bend and wrist side, all radians. Supply crossing midpoints as consecutive vectors of twelve.
+  The elevation curve has plane, maximum and comfortable elevation in degrees, ordered by plane from -180 to 180.
+  Supply a `Sweep` for every obstacle the arm should avoid. A nonzero attachment byte turns that sweep about the waist with the trunk.
+- Prepare the guide and buffers once. The guide copies its inputs. Keep separate `ArmGuideState` instances per owner and side.
+  Reset on a new arm, or use `From` to ease from a known joint vector. Give a worker its own search state and a copy of the last shown vector.
+
+```csharp
+// On the worker, with prepared buffers of ArmGuide.Joints floats.
+var fit = guide.Aim(goal, search, candidate, lastShown);
+var detour = fit.Found && guide.Plan(lastShown, candidate, via, out _);
+
+// Once per frame, after accepting a current, successful result.
+var drawn = guide.Step(goal, history, seconds, candidate, detour ? via : ReadOnlySpan<float>.Empty, shown);
+var pose = guide.Pose(shown);
+```
+
+`Natural` prefers the last sheet. `Estimate` tries a 60 degree swing. `Aim` starts with 35 degrees and searches all the way round
+when necessary, keeping a good corner for up to six more searches. `Fit` compares alternatives with an optional proximity cost.
+Set `allowTrunk` false for a fixed torso. A failed bound leaves the output untouched. `Score` includes grip distance and angular
+error. `FoldCost` prices the extra bend when the exact requested wrist must be restored. `Refit` uses a known elbow without a table search.
+
+`Plan` samples nine points per path. False and positive seconds means a direct crossing. `Step` first tries to recover the grip
+after easing each joint, then uses the prepared path for a large change that cannot hold the grip. Movement and settling are
+separate checks. `Straight` detects excess roll along an interpolated path. For a timed movement give `Travel` the three windows for
+upper arm, elbow and wrist. Save its progress on reversal. `ArmSample.Between` does the same for directions without a joint vector,
+with separate progress for upper direction, forearm and wrist bend. `ArmSample.To` takes the wrist relative to the shoulder.
+Use `Eased` after interpolating to soften excessive wrist bend. For example, `arm.Eased(.70f, .26f)` keeps the first .70 radians
+and lets the bend approach .96 radians while preserving roll.
+
+### Guiding a placed arm
+
+`ExamplePole` takes matching examples in one frame. `Pole` takes the resulting preference in model space. Give it the turn
+from the previous pole's chest frame in `hang.Chest`, and store the result rotated back into that frame.
+`BetweenPoles` takes a direction from shoulder to wrist. Keep its sign across an arc with a moving end near a half turn.
+`Collar` takes normalized height and forward reach and signed side from the outward direction. `ClearEdge` uses a plane point,
+outward normal and direction into the support. Keep the returned swing in radians for the next frame.
+
+`ElbowSolver.Projected` takes a model-to-clip matrix, viewport size and target in pixels from its top left. The result and
+`ElbowRoom` use degrees. The simple call finds a target angle. Keep a `ProjectedElbow` for a continuing drag with paced recovery.
+An unprojectable circle leaves the previous angle alone.
+
+`ComfortableSwing` and `OutsideView` use a separate chest frame scaled to a .46 metre arm, shoulder at (.13, 0, 0), X outward.
+Supply the camera axes in that frame. Keep the returned `ArmViewHistory` for the displayed arm only. Start the five-seed search
+on a worker and pass elapsed seconds for the subsequent eased displacements. The display has no effect on the actual grip.
+`FitAxis` takes the signed axis across the fingers, a bend pole, and the two grip offsets in metres. Its hand frame has fingers
+on Z and the palm normal on Y. Use `MotionMath.FrameTurn` from the measured hand axes to apply this to another wrist basis.
+`Adjust` takes wrist bend, side and twist, then upper and forearm twist in degrees. The upper twist affects that bone alone.
+
+`ReachPalm`, `Present` and `StrikeMoves` write three parent-first branch rotations in model space. Supply `ArmBones` for rig indices.
+Without it the indices 0, 1, 2 and 3 mean upper, forearm, hand and elbow helper. Skip a missing helper (-1).
+
+- `ReachPalm` carries a hand-local contact in metres and can correct facing once. Its turn cap is radians. It reports the final miss in metres.
+- `Presentation` uses the caller's rest-space ramps and desired angles. `Present` takes the whole-degree result and a body frame
+  with X left, Y up and Z forward. Keep one history. The predicted and drawn moves both start at the input arm and end with the helper.
+  Restore the input before switching between them and refresh any dependent surface after applying either set.
+- `Strike` learns the levers once at contact. `StrikeMoves` takes the sampled wrist, elbow and upper arm speed integrals in seconds,
+  round in radians and recoil in metres. The motion clock and curves belong to the caller.
+
+For branch blending, pass full model buffers indexed by bone and a parent-first subset in `order`. Use a separate result.
+`MotionMath.BlendBranch` preserves goal-local offsets for unowned bones. Keep speed across a reversal of `Rise`.
+`RiseWeights` gives the four shares for upper arm, forearm, wrist and fingers. `JointLimits.Measured` supplies the side-specific
+collar and shoulder ranges for `ClampLocal`. Pass extra room and the fold limit for `ArmRange` in degrees. The rotation-vector
+clamp keeps fixed axes locked. `KneeDirection` takes three model-space offsets and preserves the proposed shin length.
+
 ### Letting the collarbone follow the hand
 
 Start with the collar and shoulder as drawn in this frame. Keep the last turn per arm, starting at `Quaternion.Identity`.

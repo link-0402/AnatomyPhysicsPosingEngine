@@ -28,7 +28,7 @@ public static class TwoBone
         var way = Unit(goal - root, Vector3.UnitZ);
         var most = MathF.Max(a + b - Room, Tiny);
         var far = Math.Clamp(Vector3.Distance(goal, root), MathF.Min(MathF.Abs(a - b) + Room, most), most);
-        var cos = Math.Clamp((a * a + far * far - b * b) / (2 * a * far), -1, 1);
+        var cos = Cosine(a, b, far);
         var side = Unit(pole - way * Vector3.Dot(pole, way), Unit(Vector3.Cross(way, Vector3.UnitX), -Vector3.UnitY));
         at = root + (way * cos + side * MathF.Sqrt(1 - cos * cos)) * a;
         upper = Between(mid - root, at - root);
@@ -82,5 +82,8 @@ public static class TwoBone
         return Quaternion.CreateFromAxisAngle(Vector3.Normalize(axis.LengthSquared() < 1e-6f ? Vector3.Cross(from, Vector3.UnitY) : axis), MathF.PI);
     }
 
-    private static Vector3 Unit(Vector3 v, Vector3 otherwise) => v.LengthSquared() > 1e-10f ? Vector3.Normalize(v) : otherwise;
+    internal static float Cosine(float a, float b, float far) =>
+        Math.Clamp((a * a + far * far - b * b) / (2 * a * far), -1, 1);
+
+    internal static Vector3 Unit(Vector3 v, Vector3 otherwise) => v.LengthSquared() > 1e-10f ? Vector3.Normalize(v) : otherwise;
 }
