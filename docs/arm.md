@@ -313,6 +313,7 @@ if (rig.Free(frame, arm, clearance, own, more: .01f)) arm.Write(rig, frame, mode
 
 - The arm is a closed form of the spot and the way the skin faces, no search: it moves as evenly as they do. The hand goes on from the arm's line, bent back to lay the fingers on the skin by as much as there
   is length to spare. A spot out of reach gets the arm toward it, which stops short of straight softly. `shortBy` is what the middle fingertip is off it.
+- However far the spot is, there is such an arm. How far short is still worth reaching is the caller's to say, against `ArmFrame.Length`: pass it as `most`, and let go of a kept one beyond it.
 - An `ArmReach` is all there is to choose: the palm turned by 0 or 40 degrees each way about the arm, and the tips on the skin, 2 or 4 cm off it. The caller keeps it while it is good. Chosen anew every frame it
   would jump.
 - The joints are held to like anywhere. Where the elbow's natural side fails them, it swings as far as it has to. `Free` asks the bodies: the arm may be 3 cm in one, the hand 12 mm.

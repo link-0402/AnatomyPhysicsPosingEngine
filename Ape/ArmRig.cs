@@ -305,6 +305,8 @@ public readonly struct ArmFrame {
     /// <summary>Per finger the same: along and across.</summary>
     internal readonly FingerSizes Fingers;
     public bool IsValid { get; }
+    /// <summary>Metres from the shoulder over the elbow to the wrist, as the bones are now.</summary>
+    public float Length => Upper + Fore;
 
     internal ArmFrame(ArmRig rig, ReadOnlySpan<Matrix4x4> model, in Matrix4x4 modelToWorld) {
         if (model.Length != rig.Body.Bones.Length || !Proper(modelToWorld)) return;
