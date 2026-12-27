@@ -18,6 +18,7 @@ if (args.Length == 0 || args.Contains("contacttests")) PalmChoiceTests.Run(Check
 if (args.Length == 0 || args.Contains("contacttests")) HandPoseTests.Run(Check);
 if (args.Length == 0 || args.Contains("contacttests")) SurfaceHandTests.Run(Check);
 if (args.Length == 0 || args.Contains("contacttests")) HoldTests.Run(Check);
+if (args.Length == 0 || args.Contains("contacttests")) LimpTests.Run(Check);
 // "round3" and "round4" run only the clearance's edge cases.
 if (args.Contains("round3")) {
     RoundThree.Run(Check);

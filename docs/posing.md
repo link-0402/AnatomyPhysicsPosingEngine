@@ -42,6 +42,8 @@ of it, use `ArmSolver` ([arm.md](arm.md)), which may refuse.
 | `DrawnPose` | Where a posed character's bones are drawn when Customize+ or a body gaze changes them after the plugin. | new |
 | `HandRig`, `HandShapes` | A hand's finger bones; the built-in shapes, and saved ones (`FingerPose.Turns`). | both, saved ones Instant Edit |
 | `PalmFrame` | A palm's own axes: points of a hand in palm lengths, and the wrist for a hand put to a target. | new |
+| `LimpLimb`, `LimpRule`, `LimpState` | Lets a limb, head or tail hang and swing by its own weight, kept out of bodies and off the ground. | Slappy |
+| `RestPose` | Puts a whole pose, kept as turns from rest, on a body of any size. | Slappy |
 | `MotionMirror` | A bone's twin, and turns and places mirrored. | both |
 | `PosingText` | What a refusal says. A plugin sets its own words once, when it starts. | both |
 
@@ -1191,6 +1193,47 @@ to its side the place still counts as seen. It borrows the spans.
 
 These searches try many poses. Run them when the hand gets a new place. They keep nothing between calls.
 
+## A limb left limp
+
+`LimpLimb` swings one joint's branch as a weight on a rod. Keep a `LimpState` a joint and go parents first, each from where the one
+before has left it.
+
+```csharp
+var rule = new LimpRule(Stiffness: 0, Damping: 2, Push: new(0, -9.8f, 0));
+var end = LimpLimb.Hang(ref state, pivot, posedEnd, goal: default, rule, seconds, bodies, floor);
+if (LimpLimb.Within(posedEnd - pivot, end - pivot, most, out var turn))
+    state.Stop(pivot + Vector3.Transform(posedEnd - pivot, turn), seconds, hit: .2f, keep: .5f);
+// Turn the branch by `turn` about the pivot. `most` is in radians.
+```
+
+- With a `Stiffness` it is drawn to `goal`, for a limb that only gives a little or a back that slumps. `WithGoal` slows it against
+  the goal's own motion, so it doesn't trail somebody walking along steadily.
+- `Ride` is for short parts, a hand or a head. It works in the body's axes, where only the pivot speeding up or slowing swings it.
+  In the world a rod that short is flung round.
+- When a joint limit or hinge of your own moves the end further, tell the state with `Stop`. Otherwise it keeps pushing against it.
+- Obstacles are `Sweep` capsules, passed out of straight away from their middle. The floor is a height, Y up.
+- A pivot moved more than a metre in a frame, or an end that is no number, starts it again as posed. It never flies after a teleport.
+- Steps are short but not exact, so the swing differs a little between frame rates. Loose, fast settings magnify the smallest
+  difference: two runs that start a hair apart soon swing differently.
+
+## A whole pose on another body
+
+A pose kept as each bone's turn from rest against its parent's fits any body with the same joints. `RestPose` walks it over the
+model buffers. It takes the parents, model-space rest turns, the pose as animated and a separate buffer for the result.
+
+```csharp
+var body = new RestPose(parents, rest, start, posed);
+for (int bone = 0; bone < count; bone++)
+{
+    if (!body.Hangs(bone)) { body.Leave(bone); continue; }
+    body.Put(bone, Quaternion.Slerp(body.Change(bone), pose[bone], weight));
+}
+```
+
+Every bone keeps its distance from its parent and its scale. `Change` gives the turn as animated, so the same call records a pose.
+Go parents first and put or leave every bone, children read it. The hips take a place of their own in the longer `Put`. Its turn
+is from rest in model space, as are `Turned` and `StartTurned`. `Put` leaves a bone as animated and says so when a turn is no number.
+
 ## Contact with bodies
 
 ```csharp
@@ -1406,7 +1449,7 @@ cover transfers from a squat and opposite knee directions at touchdown and at th
 `-- steadytests` runs what a swing has to be worth and when the one kept is left: a body whose depth is told by how far the knee has swung.
 
 `-- contacttests` runs the contact tests, on made shapes: the surface against brute force, trimming and skinning, a body
-that follows its pose, whole-arm drags against a surface, palms settling, limbs swung clear.
+that follows its pose, whole-arm drags against a surface, palms settling, limbs swung clear, limp limbs, poses kept from rest.
 
 The benches need real characters, which are not in the repository ([reader.md](reader.md#tests)). Each takes a folder and, if wanted, a name in it:
 
