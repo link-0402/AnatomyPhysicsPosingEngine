@@ -105,9 +105,10 @@ Give each solve the original pose and vary the amount on the way up or down. The
 - `BodyReach.Tiptoe(frame, rise, moves, previous)` needs `BodyReach.TiptoeMoves` slots and a toe on each foot.
   Each ankle rises by `rise * unit` up to the top of its own arc about the ball. A counter-turn keeps the toe
   facing the same way. An explicit foot pin sets the starting place and turn, including any heel lift.
-- `BodyReach.Kneel(frame, target, moves, previous)` needs `BodyReach.LegMoves` slots. In `KneelTarget` give the
-  actual floor's world `GroundY`, even when shoes have raised the root. Give distances at size one, including
-  knee and ankle heights above that floor (defaults 0.055 and 0.045). The shins lie back with room for the toes.
+- `BodyReach.Kneel(frame, target, moves, previous)` needs `BodyReach.LegMoves` slots, plus three when levelling
+  the hips. In `KneelTarget` give the actual floor's world `GroundY`, even when shoes have raised the root.
+  Give distances at size one, including knee and ankle heights above that floor (defaults 0.055 and 0.045).
+  The shins lie back with room for the toes.
 - `Sit` is the thigh angle back from upright in radians. A negative angle puts the hips ahead of the knees.
   During a transfer to a negative angle the thighs first come upright, then the hips ease forward.
   Reversing `Transfer` follows the same path back.
@@ -119,6 +120,14 @@ Give each solve the original pose and vary the amount on the way up or down. The
   as far forward as its length allows, so one knee can land ahead of the other. `KneeAhead` and `Spread`
   still place the hips. Near upright the hips can come down up to 0.002 to make room, unless you give
   `HipY`. Each knee stops at the edge of its own reach. Leave `KneeWidth` out for the usual spread.
+- With weight on one leg the hips can tilt far enough to send one knee out or ahead.
+  Give `KneelTarget` or `ReachBounds` `LevelHips: 1` to ease out the roll by the time both knees touch
+  at `Transfer` 0.5. Use a fraction for part of the tilt, or omit it to keep the animated tilt.
+  The pelvis keeps its pitch, yaw and forward hinge. Near upright with `KneeWidth`, the thighs take up
+  the difference in depth between the hips. A knee changing direction can swing a little wider on the way.
+  The three back joints turn the other way, mostly at the waist so the chest travels little. This needs
+  the back through `j_sebo_c` and uses none of the `BackJoint` bend allowance. Like the width, the fraction
+  on a chosen posture takes precedence over the bounds and stays with the glide through release.
 - For a handover set `Drop` to the squat depth and `HipY` to the squat result's world `Hips.Y`. This height
   overrides `Sit`. Vary `Transfer` from 0 (straight squat) through 0.5 (both knees down, feet still pinned)
   to 1 (kneeling, the default). The knees stay at support height while the feet turn back. Raise `HipY` to rise
@@ -864,6 +873,10 @@ and checks the pelvis turn, knee stop, a blocking plane and retention.
 On the recorded skeleton, 110 targets for each hand, both hands together and a head point with and without
 a facing are checked at rest and in the idle. For a single goal a different stance must recover a miss in
 the original one. For a pair both hands must reach for the target to count.
+
+`-- bodytests level <idle recording> [more idle recordings]` checks level kneels on the recorded bodies.
+At 0.185 across, the knees must finish within 40 mm in depth and the upper body within 15 mm of its
+animated position over the hips. A held reach, transfer and glide allow 40 mm per frame beyond the idle.
 
 `-- bodytests <reader folder> <idle recording> [more idle recordings]` runs each idle's local turns and body
 shift on all 18 vanilla skeletons. For each joint from the hips down to the toes and up to the shoulders and
