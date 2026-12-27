@@ -189,6 +189,16 @@ public static partial class BodyReach
         return MathF.Min(maximum, MathF.Acos(Math.Clamp((height - kneeHeight) / projected, -1, 1)));
     }
 
+    /// <summary>
+    /// How far a kneel at a hip joint height has sat down, for a control whose deepest squat is lower than an upright kneel: zero with
+    /// the joints as high as in that squat, one at the maximum sit in radians. All lengths use the same units.
+    /// </summary>
+    public static float SeatForHeight(float height, float squat, float kneeHeight, float thigh, float maximum)
+    {
+        float from = SitForHeight(squat, kneeHeight, thigh, 0, maximum);
+        return Math.Clamp((SitForHeight(height, kneeHeight, thigh, 0, maximum) - from) / MathF.Max(maximum - from, .01f), 0, 1);
+    }
+
     private ref struct Search
     {
         private readonly ReachFrame frame;

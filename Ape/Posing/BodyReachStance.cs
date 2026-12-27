@@ -281,6 +281,21 @@ public static partial class BodyReach
     }
 
     /// <summary>
+    /// Put the neck, and the head on it, back toward the model place and orientation it had before the back moved, by weight from 0 to 1.
+    /// The neck gives by what the chest moved, so keep to small moves. Zero or one move.
+    /// </summary>
+    public static int RestoreNeck(in ReachFrame frame, in MotionTransform was, float weight, Span<ReachMove> moves)
+    {
+        if (moves.Length < 1 || !frame.ValidFor(ReachPoint.HeadPoint) || !ReachMath.Valid(was) || !(weight > 0))
+            return 0;
+        var neck = frame.Model[frame.Rig.Back[3]];
+        weight = MathF.Min(weight, 1);
+        moves[0] = new(frame.Rig.Back[3], (was.Position - neck.Position) * weight,
+            Quaternion.Slerp(Quaternion.Identity, Quaternion.Normalize(was.Rotation * Quaternion.Inverse(neck.Rotation)), weight));
+        return 1;
+    }
+
+    /// <summary>
     /// Turn the upper arms back to the model orientations they had before the body moved, by a share of the way, so they hang as
     /// they did. Null leaves that arm with the body. Up to two moves.
     /// </summary>
