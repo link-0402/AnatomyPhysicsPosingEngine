@@ -13,6 +13,25 @@ public readonly record struct HipsLevel(Quaternion Hips, ReachMove Waist, ReachM
         ? new(moves[0].Rotation, moves[^3], moves[^2], moves[^1]) : default;
 }
 
+/// <summary>What a body stood or knelt on, read before something else moves it in the pose: both feet and knees in the world, and how
+/// far each ankle was from its hip in model space.</summary>
+public readonly record struct Stood(FootTarget Left, FootTarget Right, Vector3 LeftKnee, Vector3 RightKnee, float LeftReach, float RightReach)
+{
+    /// <summary>Read the pose as it is. Default for a body without both legs.</summary>
+    public static Stood Of(in ReachFrame frame)
+    {
+        if (!frame.Valid)
+            return default;
+        var (left, right) = (frame.Rig.Left, frame.Rig.Right);
+        return new(Foot(frame, left), Foot(frame, right), frame.ToWorld(frame.Model[left.Knee].Position), frame.ToWorld(frame.Model[right.Knee].Position),
+            Reach(frame, left), Reach(frame, right));
+    }
+
+    private static FootTarget Foot(in ReachFrame frame, ReachRig.Leg leg) => new(frame.ToWorld(frame.Model[leg.Ankle].Position),
+        Quaternion.Normalize(Quaternion.Normalize(frame.Root.Rotation) * frame.Model[leg.Ankle].Rotation));
+    private static float Reach(in ReachFrame frame, ReachRig.Leg leg) => Vector3.Distance(frame.Model[leg.Thigh].Position, frame.Model[leg.Ankle].Position);
+}
+
 public static partial class BodyReach
 {
     /// <summary>
@@ -111,6 +130,66 @@ public static partial class BodyReach
             Right = Pin(frame.Right, from.Next.RightPole, to.Next.RightPole)
         };
         return PlaceHips(pinned, Vector3.Lerp(from.Hips, to.Hips, share), level, 1 - share, moves, previous);
+    }
+
+    /// <summary>
+    /// PlaceHips for a body that something has moved or turned in the pose since it stood as told. Both feet go back where they
+    /// were, and by a share of the way the knees of a kneeling body too. The hips give way as little as the legs allow, before
+    /// a leg locks straight or as far as it was out already. Knees the thighs can't bring back stay free.
+    /// </summary>
+    public static ReachResult KeepStance(in ReachFrame frame, Vector3 target, in Stood stood, float knees, Span<ReachMove> moves, in ReachState previous = default)
+    {
+        if (!frame.Valid || stood.Left.Turn == default || !float.IsFinite(knees))
+            return default;
+        var pinned = frame with { Left = stood.Left with { Pole = Knee(frame, frame.Rig.Left) }, Right = stood.Right with { Pole = Knee(frame, frame.Rig.Right) } };
+        var body = frame.Model[frame.Rig.Body].Position;
+        var wanted = frame.ToModel(target) - body;
+        var (left, right) = (frame.Rig.Left, frame.Rig.Right);
+        var shift = Fit(Short(frame, left, stood.Left, stood.LeftReach), Short(frame, right, stood.Right, stood.RightReach), wanted, out var near) ? near : wanted;
+        var free = PlaceHips(pinned, frame.ToWorld(body + shift), moves, previous) is { Found: true } placed ? placed with { Remaining = target - placed.Hips } : default;
+        if (!free.Found || !(knees > 0) || !Fit(Thigh(frame, left, stood.LeftKnee), Thigh(frame, right, stood.RightKnee), wanted, out shift))
+            return free;
+        var held = free with
+        {
+            Hips = frame.ToWorld(body + shift),
+            Next = new(Way(frame, left, stood.Left, stood.LeftKnee, shift), Way(frame, right, stood.Right, stood.RightKnee, shift))
+        };
+        var kept = Between(pinned, free, held, knees, default, moves, previous);
+        return kept.Found ? kept with { Remaining = target - kept.Hips } : free;
+    }
+
+    // The way the knee is bent. With hardly a bend to read, the thigh's own front, so that it's right lying down too.
+    private static Vector3 Knee(in ReachFrame frame, ReachRig.Leg leg)
+    {
+        var (hip, thigh) = (frame.Model[leg.Thigh].Position, frame.Model[leg.Knee].Position - frame.Model[leg.Thigh].Position);
+        var axis = Unit(frame.Model[leg.Ankle].Position - hip, -Vector3.UnitY);
+        var front = Vector3.Transform(Vector3.UnitZ, frame.Model[leg.Thigh].Rotation * Quaternion.Conjugate(frame.Rig.Rest[leg.Thigh].Rotation));
+        var bend = Across(thigh, axis);
+        float trust = MotionMath.SmoothStep(Math.Clamp((bend.Length() / thigh.Length() - .02618f) / (.07846f - .02618f), 0, 1));
+        var way = Vector3.Lerp(Unit(Across(front, axis), default), Unit(bend, default), trust);
+        return Vector3.Transform(way * frame.Root.Scale, Quaternion.Normalize(frame.Root.Rotation));
+    }
+
+    // A whole leg, not to be locked straight.
+    private static Leg Short(in ReachFrame frame, ReachRig.Leg leg, in FootTarget foot, float was)
+    {
+        var (hip, knee, ankle) = (frame.Model[leg.Thigh].Position, frame.Model[leg.Knee].Position, frame.Model[leg.Ankle].Position);
+        float thigh = Vector3.Distance(hip, knee), shin = Vector3.Distance(knee, ankle), least = MathF.Abs(thigh - shin);
+        return new(hip, frame.ToModel(foot.At), least, MathF.Max(least, MathF.Min(thigh + shin, MathF.Max(thigh + shin - .001f * frame.Unit, was))));
+    }
+
+    // Just the thigh, on a knee that stays put.
+    private static Leg Thigh(in ReachFrame frame, ReachRig.Leg leg, Vector3 knee)
+    {
+        var hip = frame.Model[leg.Thigh].Position;
+        float length = Vector3.Distance(hip, frame.Model[leg.Knee].Position);
+        return new(hip, frame.ToModel(knee), length, length);
+    }
+
+    private static Vector3 Way(in ReachFrame frame, ReachRig.Leg leg, in FootTarget foot, Vector3 knee, Vector3 shift)
+    {
+        var hip = frame.Model[leg.Thigh].Position + shift;
+        return Unit(Across(frame.ToModel(knee) - hip, Unit(frame.ToModel(foot.At) - hip, -Vector3.UnitY)), default);
     }
 
     /// <summary>
