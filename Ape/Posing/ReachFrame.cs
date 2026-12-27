@@ -56,7 +56,7 @@ public readonly ref struct ReachFrame(ReachRig rig, ReadOnlySpan<MotionTransform
     private bool Leg(ReachRig.Leg leg) => Bone(leg.Thigh) && Bone(leg.Knee) && (leg.Calf < 0 || Bone(leg.Calf)) &&
         Bone(leg.Ankle) && (leg.Toe < 0 || Bone(leg.Toe));
 
-    private bool Bone(int bone) => bone >= 0 && ReachMath.Valid(Model[bone]);
+    internal bool Bone(int bone) => bone >= 0 && ReachMath.Valid(Model[bone]);
 
     internal Vector3 ToWorld(Vector3 point) => ReachMath.Transform(Root, point);
     internal Vector3 ToModel(Vector3 point) => ReachMath.Untransform(Root, point);
