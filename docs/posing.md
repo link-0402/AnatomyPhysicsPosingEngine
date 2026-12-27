@@ -410,12 +410,39 @@ and leaves a foot alone that isn't flat below its knee. `Tiptoe` raises both and
 with a hand in each other's, `ApartFor` gives how far apart they stand at ease and `ApartAtMost` the limit a large difference in
 height sets, or null. Both take a `HoldingArm` of each in world space.
 
+### Two heads that meet
+
+`Meet` looks for the spot two heads reach with the least strain on both, or with the smallest gap if none is reached. Give each a
+`MeetingBody`: its frame with both feet pinned, bounds and the mouth's offset in its own axes, and where those are in the world. Start
+`MeetingSearch.Between` with both mouths and how high each is standing at rest. Each call tries at least one spot, then more while
+they should fit in the milliseconds left, so keep the poses as they were until it returns true. `Best` then has the share of the way
+over, the height, the slope the two look along, who rises, and both stances for `SolvePosture`. The two frames of that solve come from
+`YawTo`, `Turned` and `KneesAhead`, as here.
+
+### A stance that's kept
+
+Give `Solve` a `ReachStay` to keep the posture in `previous` while it still does. It stays while the goals are within `Room`, or while
+another of the same kind at nearly the same height would gain less than `Better`. `Next` is then `previous` itself. A change leads back through
+standing, so it's worth more than a few millimetres. Set `Lost` for a reach that had contact until this frame: outside `Room` it may then change at once.
+
+### Down until both feet reach
+
+`Settle` says how far the hips come down for legs that wouldn't reach their feet, eased from the last answer. What can't be made up by
+going down brings the hips along over the floor, or the foot, if it `Gives`. Pass the stride and the feet's lifts while stepping. Then
+place the hips lower by the answer.
+
+`RestoreNeck` puts the neck and the head back where they were before the back moved, for a mouth that stays on its spot. It's for a
+sway of a few centimetres, the neck itself gives.
+
 ### Moving supports
 
 `LevelForDrop` takes the desired vertical drop, body size multiplier, standing hip height, thigh
 length, kneeling knee height and maximum sit angle. Use one scale for all measured lengths. The
 default squat ends at level .40 after .28 metres times size. The upright kneel starts at .41.
 Inside the gap the nearer support wins. The sitting part uses `SitForHeight`.
+
+`SeatForHeight` is the kneeling half for a control whose deepest squat is lower than an upright kneel: how far from that squat's
+height to the full sit a hip height is.
 
 `Step` takes two world foot targets, a world support normal, the desired lift in metres and the
 fraction of the step elapsed. The foot eases between the targets and lifts by a squared sine.
