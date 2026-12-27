@@ -110,7 +110,8 @@ public static partial class HandShapes
                 float through = 0, miss;
                 if (space.Constrained)
                 {
-                    var fit = space.Place(finger, space.Aim(finger, trial), pad, default);
+                    // Score the whole reach. The caller blends the winner, once.
+                    var fit = space.Place(finger, space.Aim(finger, trial, 1), pad, default);
                     through = fit.Depth;
                     miss = fit.Miss / space.Palm.Length;
                 }

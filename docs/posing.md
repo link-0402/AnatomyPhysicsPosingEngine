@@ -988,6 +988,7 @@ var fit = HandShapes.Fit(hand, rest, goals, limits, solids, planes, local);
 
 - `Pad` is the fraction along the last link. The defaults are .72 for a finger and .62 for the
   thumb. Use 1 for a tip. Weight runs from the supplied bend and spread at 0 to full reach at 1.
+  The full reach is found first and then blended. A partial weight that would end up in a solid takes the nearest clear share.
   Supply the three angles from straight and the spread toward the index side in radians.
 - Give a constrained joint one `FingerConstraint` with its rest axis in model space and limits
   in radians relative to rest. Static hinges turn independently, so the curl share is unused.
