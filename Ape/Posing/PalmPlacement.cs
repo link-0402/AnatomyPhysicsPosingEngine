@@ -51,7 +51,13 @@ public static partial class ArmPlacer
         var best = new PalmPlacement { AskedDistance = distance };
         var bestWrist = wrist;
         float rollGap = 0, turnGap = 0;
+        // Every correction and the arm shown keep the end picked here, or the hand could go over between them.
         int side = 0;
+        if (Usable(hang, wrist, goal.Elbow, goal.Hand))
+        {
+            var (way, far) = Line(hang, wrist);
+            side = RollSide(arm, Bent(hang, way, far, Toward(arm, hang, way, far, goal.Elbow), goal.Hand), previous.Side, out turnGap);
+        }
         // Pacing each guess from the last corrected wrist can make two corrections trade places every frame.
         for (int pass = 0; pass < 4; pass++)
         {
@@ -59,9 +65,6 @@ public static partial class ArmPlacer
             var pose = Trial(arm, hang, ask, default, 0, out var tried, side: side);
             if (!pose.Found)
                 break;
-            // Every correction and the arm shown keep the end picked here, or the hand could go over between them.
-            if (pass == 0 && (side = RollSide(arm, pose.Arm, tried.Wrist!.Value.Asked, previous.Side, out turnGap)) != 0)
-                pose = Trial(arm, hang, ask, default, 0, out tried, side: side);
             var offset = Vector3.Transform(goal.InHand, pose.Arm.Hand);
             // Near a half turn the correction can land on either roll stop. Allow the distance between the two spots.
             if (tried.Wrist is { } joint && MathF.Abs(joint.Shown.X) == MostRoll)
@@ -118,10 +121,10 @@ public static partial class ArmPlacer
     /// swings, unless the other is nearer by more than <see cref="EaseMargin"/>. One already held for (<paramref name="kept"/>) has another
     /// <see cref="TurnMargin"/>, so a sway never takes the hand over. <paramref name="gap"/> is how much nearer the other end is, degrees.
     /// </summary>
-    private static int RollSide(ArmBones arm, in ArmTurns pose, Quaternion turned, int kept, out float gap)
+    private static int RollSide(ArmBones arm, in ArmTurns pose, int kept, out float gap)
     {
         gap = 0;
-        float roll = ArmPose.Wrist(arm.Zero.HandRest, Quaternion.Identity, turned).X / ArmRig.Degree;
+        float roll = ArmPose.Wrist(arm.Zero.HandRest, pose.Fore, pose.Hand).X / ArmRig.Degree;
         if (!(MathF.Abs(roll) > RoundBack))
             return 0;
         int near = roll < 0 ? -1 : 1;
@@ -138,6 +141,27 @@ public static partial class ArmPlacer
         // The forearm goes round with the elbow, so this swing takes its whole share of that roll off it.
         float Shoulder(in ArmTurns from, int end) =>
             ArmLimits.Keep(arm.Angles(from.Swung(arm, end * ForeRoll * arm.Out)) with { Aside = 0 }).Shoulder;
+    }
+
+    // A hand that gives its wrist has no palm to weigh: it stays at the end it was at until the other side can have the roll itself.
+    private static int KeptSide(ArmBones arm, in ArmTurns pose, int kept)
+    {
+        float roll = ArmPose.Wrist(arm.Zero.HandRest, pose.Fore, pose.Hand).X;
+        if (!(MathF.Abs(roll) > RoundBack * ArmRig.Degree))
+            return 0;
+        return kept != 0 && MathF.Abs(roll) > MostRoll ? kept : roll < 0 ? -1 : 1;
+    }
+
+    // Swinging the elbow or correcting the palm turns the forearm a little, which must not take the hand over to the other end.
+    private static float HeldRoll(float roll, int end) => MathF.Abs(roll) > RoundBack * ArmRig.Degree && roll * end < 0
+        ? end * MostRoll : Math.Clamp(roll, -MostRoll, MostRoll);
+
+    /// <summary>The arm with its hand rolled only as far as it goes on that side. Its bend stays as asked.</summary>
+    private static ArmTurns Held(ArmBones arm, in ArmTurns bent, int end)
+    {
+        var wrist = ArmPose.Wrist(arm.Zero.HandRest, bent.Fore, bent.Hand);
+        float roll = HeldRoll(wrist.X, end);
+        return roll == wrist.X ? bent : bent with { Hand = ArmPose.Jointed(arm.Zero.HandRest, bent.Fore, wrist with { X = roll }) };
     }
 
     private static float TurnMiss(Quaternion wanted, Quaternion got)

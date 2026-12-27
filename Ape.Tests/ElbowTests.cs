@@ -402,7 +402,9 @@ static class ElbowTests
                 foreach (int roll in new[] { 190, 181, 179, 182, 163, 98, 0 })
                 {
                     var hand = Quaternion.Normalize(first.Arm.Fore * arm.Zero.HandRest * Quaternion.CreateFromAxisAngle(Vector3.UnitX, way * roll * Degree));
-                    frames.Add(ArmPlacer.Solve(arm, hang, ask with { Hand = hand }, state, 1 / 60f));
+                    var got = ArmPlacer.Solve(arm, hang, ask with { Hand = hand }, state, 1 / 60f);
+                    // Past the end of the roll the elbow's room is the shown hand's. Dragged elbows check that on their own.
+                    frames.Add(roll > 168 ? got with { Room = default } : got);
                 }
                 foreach (float reach in new[] { .75f, 1.4f, 0, .6f })
                 {
@@ -412,11 +414,11 @@ static class ElbowTests
             }
             ulong expected = name switch
             {
-                "idle_l" => 0x4725EB7830EDF679, "idle_r" => 0x8741592E8231B460,
-                "hanging_l" => 0xB34B63BA3064AF8C, "hanging_r" => 0x16A451D14CF1F429,
-                "emote_l" => 0x7BEC9BD14A1D5012, "emote_r" => 0x638A4805712B9052,
-                "bent_l" => 0xA8120EF5ED669CAB, "bent_r" => 0x53CFF221113A6133,
-                "rolled_l" => 0x46E27A568D4EA5AE, "rolled_r" => 0x170117069F7FD099,
+                "idle_l" => 0x39F41579172705F9, "idle_r" => 0xC7699A764D2ECB8C,
+                "hanging_l" => 0xFC80F03D3EF7FB43, "hanging_r" => 0x6B92B31229E7E39C,
+                "emote_l" => 0x308557B519973BA9, "emote_r" => 0x03D13924E57BF82D,
+                "bent_l" => 0x31D000BFDC3F6C9E, "bent_r" => 0x4B35738D05A8FE81,
+                "rolled_l" => 0x0C8E3B3533E95046, "rolled_r" => 0xCB54CFCF0D94E026,
                 _ => throw new ArgumentOutOfRangeException(nameof(name))
             };
             var bits = CrowdBench.Digest(frames.ToArray());
@@ -1694,9 +1696,33 @@ static class ElbowTests
             Check($"a palm about half round on the forearm rolls to the side the shoulder can help {name}", wrong == 0,
                 $"{wrong} of {tried} the other way, strain {worst:F2} at most");
 
-            var eased = ArmPlacer.Trial(arm, hang, goalAt(174) with { Swing = -100 }, default, 0, out _);
-            Check($"with the elbow swung in that side reaches the turn in comfort {name}", eased.TurnMiss < .1f && eased.Pose.Strain.Most < 1,
-                $"{eased.TurnMiss:F1} degrees left, strain {eased.Pose.Strain.Most:F2}, swung {eased.Pose.Swing:F0}");
+            foreach (int roll in new[] { 174, 184 })
+            {
+                var eased = ArmPlacer.Trial(arm, hang, goalAt(roll) with { Swing = -100 }, default, 0, out _);
+                Check($"with the elbow swung in that side reaches a roll of {roll} degrees in comfort {name}", eased.TurnMiss < .1f && eased.Pose.Strain.Most < 1,
+                    $"{eased.TurnMiss:F1} degrees left, strain {eased.Pose.Strain.Most:F2}, swung {eased.Pose.Swing:F0}");
+
+                // Dragged in, held on a sway across the half turn and let go again, for a palm and for a hand that gives its wrist.
+                ArmPlaceHistory palm = default;
+                var state = new ArmPlaceState();
+                ArmPlacer.Solve(arm, hang, new(ArmPlacer.Wrist(goalAt(174)), goalAt(174).Hand, goalAt(174).Elbow, 0), state, 0);
+                float least = 0, back = 0, step = 0;
+                ArmTurns? was = null, had = null;
+                for (int i = 0; i < 360; i++)
+                {
+                    var goal = goalAt(roll + 3 * MathF.Sin(.1f * i)) with { Swing = i < 240 ? -100 : 0 };
+                    var a = ArmPlacer.Trial(arm, hang, goal, palm, 1 / 60f, out palm).Pose;
+                    var b = ArmPlacer.Solve(arm, hang, new(ArmPlacer.Wrist(goal), goal.Hand, goal.Elbow, goal.Swing), state, 1 / 60f);
+                    if (i is > 60 and < 240) least = MathF.Min(least, -MathF.Max(a.Swing, b.Swing));
+                    if (i == 60) least = -MathF.Max(a.Swing, b.Swing);
+                    if (i > 330) back = MathF.Max(back, MathF.Max(MathF.Abs(a.Swing), MathF.Abs(b.Swing)));
+                    if (was is { } p && had is { } q)
+                        step = MathF.Max(step, MathF.Max(Vector3.Distance(p.Elbow, a.Arm.Elbow), Vector3.Distance(q.Elbow, b.Arm.Elbow)));
+                    (was, had) = (a.Arm, b.Arm);
+                }
+                Check($"an elbow dragged in at a roll of {roll} degrees goes there, stays and comes back {name}", least > 99 && back < .01f && step < .01f,
+                    $"{least:F0} degrees in at least, {back:F1} left, {step * 1000:F1} mm a frame at most");
+            }
 
             foreach (int fps in new[] { 30, 60 })
             {
