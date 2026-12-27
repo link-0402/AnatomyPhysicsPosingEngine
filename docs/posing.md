@@ -117,6 +117,8 @@ A solver above gives one pose. These take a body from one to the next, or back t
 - `Follow(frame, left, right, share, groundY)` eases the pins from the feet last shown to the live ones already in the
   frame. Give the live pins their `Pole`, the way from the ankle to the knee in the animation. The toe stays off the ground
   as the foot rolls. `share` is what's left of the shown feet, so run it from one down to zero.
+- `ShoulderAfter(frame, translation, body, back, side, out at, out turn)` tells where a shoulder ends up after moving the body and
+  turning its back joints, without replaying a pose. Use it to see whether a hand will still reach before you bend.
 
 ### Tiptoe and kneeling
 
@@ -600,6 +602,15 @@ from the previous pole's chest frame in `hang.Chest`, and store the result rotat
 `Collar` takes normalized height and forward reach and signed side from the outward direction. `ClearEdge` uses a plane point,
 outward normal and direction into the support. Keep the returned swing in radians for the next frame.
 
+`ClearEdge` keeps a swing that still clears, so where an elbow stays can depend on how it got there. To have it come back down
+with the arm, take the swing from `EdgeSwing` instead and ease it yourself. It has the same inputs, looks at this pose only and
+answers in steps of 9 degrees up to 81. A zero edge direction makes a wall of the support.
+
+A hand resting on something can end up out of reach as the body moves. `SlideIntoReach` takes the hand from its shoulder and the
+unit way it may slide, and gives how far to go along it in metres. `KeepInReach` returns the wrist itself, still on its plane or
+bar. Close to the end of the arm it eases over to the straight way back to the shoulder. `ease` is that last part as a share of the
+reach. Neither keeps anything between frames, and any space will do as long as both inputs share it.
+
 `ElbowSolver.Projected` takes a model-to-clip matrix, viewport size and target in pixels from its top left. The result and
 `ElbowRoom` use degrees. The simple call finds a target angle. Keep a `ProjectedElbow` for a continuing drag with paced recovery.
 When the arm takes less than the swing returned, call `state.Kept(degrees, side)` with what it took, so the drag goes on from there.
@@ -1073,6 +1084,24 @@ link. A thumb has two links, with the second estimated at .30 of the first.
 - `Wrap` closes the links in order against an `IPointGap`. Give the transform from palm lengths
   to drawn metres, the three skin radii in metres and the range of each joint relative to the
   preceding link in degrees. The returned bend again measures each link from straight.
+
+### A surface seen from one side
+
+Points read from one look have holes where something was in front. `SeenPoints` takes such points and the unit way each faces in
+palm axes, lengths in palm lengths. `reach` is how near the closest point has to be to say anything about a place, `beside` how far
+to its side the place still counts as seen. It borrows the spans.
+
+- `HandShapes.Close` closes one finger against it link by link. `FingerClosing` has the range and step of each link in degrees past
+  the link before. Where nothing's known a finger feels its way on only for the first `Feel` degrees, and the outer links then stay
+  `Unseen` past the link before. Where the surface is known and just not met they stay at `Free`. False means there was nothing
+  to close on, so keep your own loose finger.
+- `HandShapes.LayThumb` lowers a thumb held out flat and returns the last rise in degrees that didn't touch. Pass the two link
+  directions in the palm's plane.
+- `FlatHand.On` works out how an open hand lies on its lowest places: the wrist's height in palm lengths, the dip of the fingers and
+  the roll to the little finger in radians. Work it out once per hand and keep it. `At` then gives the wrist, fingers and palm for a
+  point and outward normal, in the left hand's axes. For a right hand mirror the inputs and the results.
+
+These searches try many poses. Run them when the hand gets a new place. They keep nothing between calls.
 
 ## Contact with bodies
 

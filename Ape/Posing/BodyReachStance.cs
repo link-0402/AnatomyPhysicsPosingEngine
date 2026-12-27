@@ -113,6 +113,28 @@ public static partial class BodyReach
         return PlaceHips(pinned, Vector3.Lerp(from.Hips, to.Hips, share), level, 1 - share, moves, previous);
     }
 
+    /// <summary>
+    /// Where a shoulder goes with the body moved and turned in model axes, then up to three back joints turned from the waist up,
+    /// each about its moved place. Nothing's replayed. Turn is what they add up to there. False for a missing joint.
+    /// </summary>
+    public static bool ShoulderAfter(in ReachFrame frame, Vector3 translation, Quaternion body, ReadOnlySpan<Quaternion> back, MotionSide side,
+        out Vector3 at, out Quaternion turn)
+    {
+        (at, turn) = (default, body);
+        if (back.Length > 3 || !frame.ValidFor(side == MotionSide.Left ? ReachPoint.LeftHand : ReachPoint.RightHand) || !ReachMath.Valid(body))
+            return false;
+        var from = frame.Model[frame.Rig.Body].Position;
+        at = from + translation;
+        for (int i = 0; i < back.Length; i++)
+        {
+            var joint = frame.Model[frame.Rig.Back[i]].Position;
+            at += Vector3.Transform(joint - from, turn);
+            (from, turn) = (joint, Quaternion.Normalize(back[i] * turn));
+        }
+        at += Vector3.Transform(frame.Model[side == MotionSide.Left ? frame.Rig.LeftShoulder : frame.Rig.RightShoulder].Position - from, turn);
+        return float.IsFinite(at.LengthSquared()) && ReachMath.Valid(turn);
+    }
+
     // The body's own left, from hip to hip.
     private static Vector3 AcrossHips(in ReachFrame frame) =>
         Unit(frame.Model[frame.Rig.Left.Thigh].Position - frame.Model[frame.Rig.Right.Thigh].Position, Vector3.UnitX);
