@@ -30,6 +30,12 @@ public record struct SupportHistory
     }
 }
 
+/// <summary>One arm of somebody holding hands: its shoulder, the middle of the body and the arm's length, in the world's metres.</summary>
+public readonly record struct HoldingArm(Vector3 Shoulder, Vector3 Middle, float Length)
+{
+    internal float Width => new Vector2(Shoulder.X - Middle.X, Shoulder.Z - Middle.Z).Length();
+}
+
 public static partial class BodyReach
 {
     /// <summary>
@@ -90,6 +96,42 @@ public static partial class BodyReach
         var off = point - centre;
         float length = off.Length();
         return length > radius ? centre + off * (radius / length) : point;
+    }
+
+    /// <summary>
+    /// How far apart, middle to middle, two people stand at ease with a hand in each other's: each arm hanging about 25 degrees out.
+    /// </summary>
+    public static float ApartFor(in HoldingArm one, in HoldingArm other) => one.Width + other.Width + .42f * (one.Length + other.Length);
+
+    /// <summary>
+    /// How far apart at most a tall and a small one stand with a hand in each other's, so the small one's arm goes up at an angle to a hand
+    /// that hangs low. Null when that hand comes down to where the small one's is at ease anyway: there is no limit. Points in world space.
+    /// </summary>
+    public static float? ApartAtMost(in HoldingArm one, in HoldingArm other)
+    {
+        var (small, tall) = one.Length <= other.Length ? (one, other) : (other, one);
+        float lowest = tall.Shoulder.Y - .96f * tall.Length;
+        if (lowest <= small.Shoulder.Y - .55f * small.Length)
+            return null;
+        // The small arm goes out by part of what is left of its reach at that height.
+        float reach = .92f * small.Length, rise = Math.Clamp(lowest - small.Shoulder.Y, -reach, reach);
+        return small.Width + .6f * MathF.Sqrt(MathF.Max(reach * reach - rise * rise, 0)) + .12f * tall.Length + tall.Width;
+    }
+
+    /// <summary>
+    /// Whether a hand gets to a point, both in model metres with the floor at zero. The arm may be stretched by a factor and a few metres of
+    /// slack. With legs the body may step in, crouch and bow for it: the point then lies between the floor and an arm's length above the
+    /// shoulder, no further off than nine tenths of the arm and about a third of a metre at size one.
+    /// </summary>
+    public static bool InReach(Vector3 shoulder, float arm, Vector3 point, float stretch = 1, float slack = 0, bool legs = false)
+    {
+        if (Vector3.Distance(shoulder, point) <= arm * stretch + slack)
+            return true;
+        if (!legs)
+            return false;
+        // The shoulder of a body at size one is this high.
+        float size = shoulder.Y / 1.29f;
+        return size > .1f && point.Y > -.15f * size && point.Y < shoulder.Y + arm && MathF.Sqrt(point.X * point.X + point.Z * point.Z) <= arm * .9f + .35f * size;
     }
 
     /// <summary>Least-squares translation from points to goals in one space, capped in metres. Empty weights give equal votes.</summary>
