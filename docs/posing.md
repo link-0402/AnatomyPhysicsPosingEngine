@@ -16,6 +16,7 @@ of it, use `ArmSolver` ([arm.md](arm.md)), which may refuse.
 | `ReachBounds`, `ReachPosture`, `ReachState` | Choose and keep a stance for a live reach. | new |
 | `SupportHistory`, `BodyReach` | Correct drawn height, move a foot and turn the trunk. | new |
 | `HipsLevel`, `BodyReach` | Go from one placement of the hips and feet to another. | new |
+| `StandBody`, `StandPlace`, `BodyReach` | Find where to stand for a reach, walk there and lean on the feet. | new |
 | `GazeFrame`, `GazeHistory`, `GazeResult` | Aim the neck, head and eyes with `HeadSolver`. | new |
 | `PinSolver`, `ArcBend` | Bend a live chain to a point, along a path or over obstacles. | new |
 | `MotionTransform`, `MotionMath` | A bone's transform; local and model space, interpolation, the wrist helper's roll. | both |
@@ -368,6 +369,44 @@ additional turns releases it. Use a copy of the yaw for a preview.
 the second reach has the final say on all twelve passes. Otherwise separated reaches divide the
 distance in proportion to their radii. `Align` gives the weighted mean translation from points to
 goals, limited by its total length. Supply empty weights for equal influence.
+
+### Standing for a reach
+
+These work out where a body stands before the pose is solved. A `StandPlace` is a step along the model's x and z at size one and
+a yaw in radians about the body's pivot, off where the pose has it. A foot has one too.
+
+```csharp
+var body = new StandBody(pivot, leftShoulder, rightShoulder, leftArm, rightArm, unit);
+StandPlace goal = BodyReach.StandFor(body, leftWrist, rightWrist);
+// With both feet down and one of them far enough from the goal:
+var (foot, to) = BodyReach.NextStep(left, right, goal, stride: .33f, last);
+// Each frame, progress on the caller's clock:
+StandPlace now = BodyReach.Step(from, to, progress, out float lift);
+StandPlace hips = BodyReach.HipsBetween(left, right, goal.Yaw);
+```
+
+- `StandFor` puts the shoulder of each hand an easy reach off its wrist target, on the side the body comes from. `ease` is how
+  straight the arm is there, `drop` how much lower a crouch will have the shoulders. A target well to a side turns the body, sooner
+  if it has to walk. Give `yaw` to keep it facing one way. It knows nothing of what stands there: stop the result before it.
+- `RoundPastArm` says how far a target has gone round a shoulder past where a hand can stay on it. Turn the body back by that.
+- `NextStep` picks the foot and its landing. Whether to go is the caller's choice. A rest below `LastStep` isn't worth a step.
+  Give `last` as null for a first step.
+- `Step` for places eases along the way and lifts the foot by a third power, up to 7 cm. The knee of a nearly straight leg moves
+  with the square root of the lift, so the squared sine of the other `Step` would start it with a jerk.
+- `HipsBetween` turns the hips toward a yaw by at most 45 degrees off the feet. Ease it with `MotionMath.Spring`.
+
+Feet moved off the pose lean the whole body. `TipFromAnkles` returns the root for that: along with the feet's middle, tipped about
+the ankles toward the reach. Solve the legs there with both feet pinned, then call `FinishReach` on the same frame and buffers.
+Feet set wide pull the hips lower than asked. It keeps `give` of that, puts the hips back up by the rest and bends the back for what
+is missing. Give a squat's `drop`, or null for a kneel. Its leg moves are still those of the lower hips: place the feet again from
+`Hips` when the pose is drawn.
+
+`LiftHeel` raises one heel over the ball of its foot, for a tap. It takes the joints, returns the ankle's way and the foot's turn,
+and leaves a foot alone that isn't flat below its knee. `Tiptoe` raises both and the body with them.
+
+`InReach` says whether a hand gets to a point, by the arm alone or with `legs` that step in and crouch for it. For two people
+with a hand in each other's, `ApartFor` gives how far apart they stand at ease and `ApartAtMost` the limit a large difference in
+height sets, or null. Both take a `HoldingArm` of each in world space.
 
 ### Moving supports
 
