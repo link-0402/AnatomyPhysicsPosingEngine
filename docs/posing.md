@@ -41,6 +41,7 @@ of it, use `ArmSolver` ([arm.md](arm.md)), which may refuse.
 | `LimbClear` | Swings an elbow or knee out of a body, the hand or foot kept. | new |
 | `DrawnPose` | Where a posed character's bones are drawn when Customize+ or a body gaze changes them after the plugin. | new |
 | `HandRig`, `HandShapes` | A hand's finger bones; the built-in shapes, and saved ones (`FingerPose.Turns`). | both, saved ones Instant Edit |
+| `PalmFrame` | A palm's own axes: points of a hand in palm lengths, and the wrist for a hand put to a target. | new |
 | `MotionMirror` | A bone's twin, and turns and places mirrored. | both |
 | `PosingText` | What a refusal says. A plugin sets its own words once, when it starts. | both |
 
@@ -1021,6 +1022,56 @@ if (driver.Searched) slots--;
 
 With 2,500 questions a skin way finishes in one call. With `null` a new search waits for a slot. With zero
 the driver expects a worker and can find a way home itself if the worker is late.
+
+### A palm's own axes
+
+A saved spot in a hand, a grip's centre or a fingertip is kept in a `PalmFrame`, so that it fits a hand
+of any size and either side. The wrist is the origin, the unit is the distance to the middle knuckle. X runs along the
+fingers, Y out of the palm and Z toward the index side on both hands. One hand's axes are therefore a
+reflection of the other's, so don't make a quaternion of all three.
+
+`From` measures a hand as it is posed. `Facing` and `Across` are a hand as it should be: by its fingers and
+palm, or laid across an axis that comes out on the index side. `Reaching` moves such a hand until a point of it lies on
+a target, and its `Wrist` is the goal to give an arm. Joints or directions that give no palm return a default
+frame, with a length of zero. Nothing is kept between calls.
+`FingerMeasure.Tip` gives a fingertip in the same axes from the measured finger and its links' directions.
+
+```csharp
+var held = PalmFrame.Across(side, axis, palm, slantDegrees: 12, length);
+var wrist = ArmPlacer.Within(shoulder, held.Reaching(gripInHand, gripAt).Wrist, .97f * armLength);
+```
+
+`ArmPlacer.Within` brings a wrist that is too far away back along its line from the shoulder. Use it when the
+hand is to stop short of a straight arm; `Place` has a limit of its own.
+
+## Setting finger joints
+
+Every way to set joints gives branch turns to replay parent first, as `ReachMove`s, and borrows its spans. The
+start is the pose as it stands, so the wrist can have been moved already. All arrays are indexed by bone. A
+buffer of 15 holds a whole hand, one too short is left untouched with a count of zero. Nothing is kept or allocated.
+
+| Call | The shape is given as |
+| --- | --- |
+| `Apply` | a model direction per joint, and the way across the knuckles for its roll |
+| `ApplyPads` | a model direction per joint, and the way its pad faces for its roll |
+| `ApplyTurns` | turns from rest, counted from the wrist and in the body's rest axes |
+| `ApplyLocal` | absolute local rotations, as `Fit` and `Targets` return them |
+| `AimAt` | model points for one finger: the next joint of each toward its point, the tip toward the last |
+
+A zero direction or a default quaternion leaves a joint out. It then goes along with the joint before.
+`Loosen` opens a shape of directions before `Apply`. It leaves each finger joint a share of its bend, so
+the fingers straighten together, and leaves the thumb alone.
+
+```csharp
+HandShapes.Loosen(hand, directions, palm.X, share: .6f);
+int count = HandShapes.Apply(hand, model, directions, across, moves);
+foreach (var move in moves[..count]) TurnBranch(move.Bone, move.Rotation);
+```
+
+A thumb posed by hand has figures of its own. `ThumbLevel` lays it level with the palm, `ThumbTurn` is its first joint
+spread, lifted and twisted in degrees. `ThumbHinges` gives the two hinges it closes by, for `Curl` and
+`CurlMoves`: the first from the thumb's line and the palm, the second as the caller's own X and Y against them.
+`HingeOnto` is the first hinge for a thumb that has to come onto a straight shaft by the shortest way.
 
 ## Posing fingers against a surface
 

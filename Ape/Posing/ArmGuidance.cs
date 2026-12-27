@@ -96,6 +96,14 @@ public static partial class ArmPlacer
             Quaternion.CreateFromAxisAngle(Vector3.UnitZ, outward * lift * ArmRig.Degree);
     }
 
+    /// <summary>A wrist asked for in model space, brought along its line from the shoulder to at most that many metres from it.</summary>
+    public static Vector3 Within(Vector3 shoulder, Vector3 wrist, float most)
+    {
+        var line = wrist - shoulder;
+        float far = line.Length();
+        return far > most && far > 0 ? shoulder + line * (most / far) : wrist;
+    }
+
     /// <summary>Orient a grip across an axis. The offset in metres runs along the fingers then out of the palm.
     /// The returned frame has fingers on Z and palm on Y. Supply a signed axis and a downwards pole.</summary>
     public static bool FitAxis(in ArmHang hang, Vector3 point, Vector3 axis, Vector3 pole, Vector2 offset, out ArmAsked asked,
