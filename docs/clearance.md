@@ -54,6 +54,16 @@ with nonzero error can be unknown. This test covers a single frozen scene, not m
 frames. On one scene with a fixed mask the true ball gap changes by at most the centre motion
 plus the radius change. Allow both reported errors when comparing estimates.
 
+### Separating two capsules
+
+`Clearance.Separate(a, b, fallback, most)` returns a translation for **b** away from **a**,
+limited to `most` metres. Use the same space for both sweeps and the fallback direction.
+It finds the nearest points on the finite centrelines, including parallel lines and points,
+and interpolates the radii there. Within `ambiguous` metres (default .01) it uses the supplied
+direction because a small change can reverse the line between the centres. A zero fallback
+uses +Z. This is a local correction. For tapered sweeps or several obstacles, check the
+result with the scene provider.
+
 ## Which provider
 
 | Provider | Use |

@@ -34,6 +34,22 @@ public readonly record struct Clearance(float Gap, float Error, Part Part, Quali
     public static Clearance Unavailable => new(float.NaN, float.PositiveInfinity, default, Quality.Unavailable);
     public static Clearance Unknown => new(float.NaN, float.PositiveInfinity, default, Quality.Unknown);
 
+    /// <summary>
+    /// Shift b away from a where their finite centrelines come nearest, capped at <paramref name="most"/> metres.
+    /// Interpolate each radius there. Within <paramref name="ambiguous"/> metres use the supplied direction.
+    /// </summary>
+    public static Vector3 Separate(in Sweep a, in Sweep b, Vector3 fallback, float most, float ambiguous = .01f) {
+        if (!a.IsValid || !b.IsValid || !(most > 0) || !(ambiguous >= 0)) return default;
+        var (s, t) = GraspTube.Nearest(a.A, a.B, b.A, b.B);
+        var apart = (b.A + (b.B - b.A) * t) - (a.A + (a.B - a.A) * s);
+        float distance = apart.Length();
+        float depth = float.Lerp(a.RadiusA, a.RadiusB, s) + float.Lerp(b.RadiusA, b.RadiusB, t) - distance;
+        if (!(depth > 0)) return default;
+        var away = distance > ambiguous ? apart / distance :
+            fallback.LengthSquared() is > 0 and < float.PositiveInfinity ? Vector3.Normalize(fallback) : Vector3.UnitZ;
+        return away * MathF.Min(depth, most);
+    }
+
     /// <summary>Compare the whole interval to minus the allowed press-in, including equality on the clear side.</summary>
     public static Clearance From(float gap, float error, Part part, float compression) {
         if (!float.IsFinite(gap) || !(error >= 0) || !(compression >= 0 && float.IsFinite(compression)))
