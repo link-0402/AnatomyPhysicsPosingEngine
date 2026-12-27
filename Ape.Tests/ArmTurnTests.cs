@@ -51,7 +51,8 @@ static class ArmTurnTests
         var (limited, eased) = (MotionMath.EaseWay(X, Y, float.PositiveInfinity, 7, Z, 1 / 60f), MotionMath.EaseWay(X, Y, 24, 1000, Z, 1 / 60f));
         Test("a direction turns no faster than it may", MathF.Abs(MathF.Acos(limited.X) - 7 / 60f) < 1e-5f &&
             MathF.Abs(MathF.Acos(eased.X) - MathF.PI / 2 * (1 - MathF.Exp(-24 / 60f))) < 1e-5f && MotionMath.EaseWay(X, Y, float.PositiveInfinity, 1000, Z, 1 / 60f) == Y &&
-            MotionMath.EaseWay(X, Y, float.PositiveInfinity, 7, Z, 0) == X);
+            MotionMath.EaseWay(X, Y, float.PositiveInfinity, 7, Z, 0) == X &&
+            Enumerable.Range(0, 500).Select(_ => (From: Way(), To: Way())).All(w => MotionMath.EaseWay(w.From, w.To, float.PositiveInfinity, 1000, Z, 1 / 60f) == w.To));
 
         // The soft end of a reach.
         float off = 0, last = 0;

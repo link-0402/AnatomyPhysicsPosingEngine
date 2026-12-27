@@ -91,7 +91,7 @@ public static partial class MotionMath
         var angle = MathF.Acos(Math.Clamp(Vector3.Dot(from, to), -1, 1));
         if (!(angle > 1e-4f)) return to;
         var share = seconds > 0 ? MathF.Min(1 - MathF.Exp(-seconds * rate), fastest * seconds / angle) : 0;
-        return TurnToward(from, to, share, oppositeAxis);
+        return share >= 1 ? to : TurnToward(from, to, share, oppositeAxis);
     }
 
     /// <summary>A length left alone up to <paramref name="easy"/>, then slowing down on its way to <paramref name="most"/>, which it never
