@@ -61,10 +61,8 @@ public record struct GazeHistory
         }
         if (target is { } goal && point is { } last && amount >= .02f)
         {
-            var lag = last - goal;
-            var step = (velocity + lag * stiffness) * tick;
-            point = goal + (lag + step) * left;
-            velocity = (velocity - step * stiffness) * left;
+            MotionMath.Spring(ref last, ref velocity, goal, stiffness, tick);
+            point = last;
         }
         else
         {
