@@ -1178,6 +1178,37 @@ link. A thumb has two links, with the second estimated at .30 of the first.
   to drawn metres, the three skin radii in metres and the range of each joint relative to the
   preceding link in degrees. The returned bend again measures each link from straight.
 
+### Finding a hold
+
+These search for where a hand holds a thing. Everything is in palm axes and palm lengths, so one description of a
+thing serves every hand. They take milliseconds and keep nothing: ask once per hand and thing, on a worker, and keep the answer.
+Pass the hand as five `FingerMeasure`s from thumb to little finger. What a thing is like (its size, which fingers, what looks easy)
+stays with the caller.
+
+| Call | Holds |
+| --- | --- |
+| `Meet` | pads put round a common centre. It tries every centre and turn you give and takes the easiest |
+| `Rim` | a round thing from above, fingertips and thumb just under its rim |
+| `OnSphere`, `ThumbOnSphere` | a ball of known centre and radius, one finger at a time |
+| `Lay` | a bar of any profile under a finger, its middle and pad touching |
+| `ThumbAround` | the same bar, by the thumb |
+| `Hook` | an edge, one finger bent round it |
+| `Beside`, `Lift`, `ThumbAlong`, `ThumbThrough` | a finger straight beside a flat side, a finger opened until it is clear, a thumb anywhere along a line, a thumb over two points |
+
+- A `PadGoal` is an offset from the centre in the thing's axes with its weight. Give the thumb's goal apart, with the
+  direction it presses. `HoldTaste` decides between centres that are all in reach. A part left at zero has no say.
+- For a ball in some fingertips and the thumb, put the goals on its surface (radius plus the finger's skin) and let `Meet` find the
+  centre. For one lying against the palm the centre is known: ask `OnSphere` for the fingers that hold it and `ThumbOnSphere`.
+- A hold is found even where the thing is too big. Look at the thumb's `Miss`.
+- `ProfileSurface` is a bar that gets thicker and thinner, `RoundedBar` a box with round edges. Both also do for `Wrap`.
+
+```csharp
+Span<FingerBend> bends = stackalloc FingerBend[3];
+var held = HandShapes.Meet(hand, [new(HandFinger.Index, one, 3), new(HandFinger.Middle, two, 3), new(HandFinger.Ring, three, 3)],
+    thumb: new(HandFinger.Thumb, across, 4), press: -Vector3.Normalize(across), centres, turns: [], new() { Stretch = new(.84f, .12f) }, bends);
+if (held.Found) Keep(centres[held.Centre], bends, held.Thumb);
+```
+
 ### A surface seen from one side
 
 Points read from one look have holes where something was in front. `SeenPoints` takes such points and the unit way each faces in
