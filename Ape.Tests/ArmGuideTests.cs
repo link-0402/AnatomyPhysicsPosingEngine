@@ -206,6 +206,32 @@ static class ArmGuideTests
             ArmPlacer.OutsideView(hang, start, view, previous, out var next, out var display, .016f) && next.Turn == 1 &&
             next.Move is { } move && Vector3.Distance(display.Wrist, Vector3.Lerp(first.Wrist, start.Wrist +
                 new Vector3(move.X, move.Y, move.Z), 1 - MathF.Exp(-.016f * 16))) < .00001f);
+        // A hand bone's fingers go along its X on either arm.
+        var tilted = start with { Hand = Quaternion.CreateFromYawPitchRoll(-1.2f, .3f, .4f) };
+        var along = Vector3.Transform(X, tilted.Hand);
+        ArmPlacer.OutsideView(hang, tilted, view, default, out _, out var given, fingers: along);
+        Test("without a finger direction the view goes by the hand's X", ArmPlacer.OutsideView(hang, tilted, view, default, out _, out var plain) && plain == given);
+        foreach (var side in new[] { "_l", "_r" })
+        {
+            var rig = PosingTests.Read.Value.Idle.Rig;
+            var handed = ArmBones.For(rig, "j_te" + side)!;
+            var pose = ArmPlacer.Bend(handed, hang, start.Wrist, -Y, handed.Zero.HandRest);
+            Vector3 At(string bone) => rig.Bones.First(b => b.Name == bone + side).Reference.Position;
+            var toward = Vector3.Normalize(At("j_naka_a"));
+            var face = Vector3.Normalize(Vector3.Cross(At("j_hito_a") - At("j_ko_a"), toward));
+            if (Vector3.Dot(face, At("j_oya_a")) < 0) face = -face;
+            // Bend, side and twist in turn.
+            var least = new[] { 30 * X, 30 * Y, 30 * Z }.Min(by => MathF.Abs(Quaternion.Dot(ArmPlacer.Adjust(handed, pose, by, default).Arm.Hand,
+                ArmPlacer.Adjust(handed, pose, by, default, Vector3.Transform(toward, pose.Arm.Hand), Vector3.Transform(face, pose.Arm.Hand)).Arm.Hand)));
+            check($"arm guide: a wrist turns about the measured hand's axes by default {side}", pose.Found && least > .999f, $"{least:F5}");
+        }
+        // A right hand whose fingers point the mirrored way. In the frame with X outward its turn has them on -X, so they are given.
+        var rightHand = Quaternion.Normalize(MotionMirror.Rotation(tilted.Hand) * Quaternion.CreateFromAxisAngle(Z, MathF.PI));
+        var fingers = MotionMirror.Position(Vector3.Transform(X, rightHand));
+        Test("a right arm's view is the mirror of the left's", Vector3.Distance(fingers, along) < 1e-6f &&
+            ArmPlacer.OutsideView(hang, tilted with { Hand = MotionMirror.Rotation(rightHand) }, view, default, out _, out var right2, fingers: fingers) &&
+            right2.Wrist == given.Wrist && Vector3.Distance(Vector3.Transform(X, MotionMirror.Rotation(right2.Hand)),
+                MotionMirror.Position(Vector3.Transform(X, given.Hand))) < 1e-5f);
 
         void Frame()
         {
