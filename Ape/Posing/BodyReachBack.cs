@@ -7,7 +7,25 @@ namespace Ape.Posing;
 /// to look in and an extra world turn. For a hand give its reach from that shoulder in model metres.
 /// </summary>
 public readonly record struct ReachGoal(ReachPoint Point, Vector3 Target, Vector3 Offset = default,
-    Vector3 Facing = default, Quaternion Turn = default, float Radius = 0);
+    Vector3 Facing = default, Quaternion Turn = default, float Radius = 0)
+{
+    /// <summary>For a point on the head, how much of the reach to show from 0 to 1. The target starts where the joints' Bias has put the point
+    /// and the head takes this share of its turn to Facing. Null for all of it. Scale the joints' limits with it yourself.</summary>
+    public float? Weight { get; init; }
+
+    /// <summary>Yaw, pitch and roll of the head in radians on top of its look, about up, its own left and the way it looks. The point stays on its target.</summary>
+    public Vector3 Tilt { get; init; }
+
+    /// <summary>After the head's turn, how much of what's still missing to make up in one step from 0 to 1. The neck sets the distance
+    /// from the waist and the waist swings the point there, both within the room they have left.</summary>
+    public float Meet { get; init; }
+
+    /// <summary>How much of the forward bow to take as the target comes close to the waist, and of the chin's lift out of a deep one,
+    /// from 0 to 1. Null for all of it. At zero the joints only ever turn straight at the target and the face straight to its look.
+    /// For one hand by itself, how much of the forward arc its shoulder takes. Less than one turns the back straight at the target for
+    /// what's left, twisting it to a target at the side. It says nothing for two hands or a hand beside the head.</summary>
+    public float? Bow { get; init; }
+}
 
 /// <summary>The point reached and the way left in world metres, and the final angle off the requested facing in radians.</summary>
 public readonly record struct ReachMiss(Vector3 At, Vector3 Remaining, float FacingError = 0)
@@ -66,7 +84,8 @@ public static partial class BodyReach
             ref readonly var goal = ref goals[i];
             if (!frame.ValidFor(goal.Point) || !float.IsFinite(frame.ToModel(goal.Target).LengthSquared()) ||
                 !float.IsFinite(goal.Offset.LengthSquared()) || !float.IsFinite(goal.Facing.LengthSquared()) ||
-                !ValidTurn(goal.Turn) || !(goal.Radius is >= 0 and < float.PositiveInfinity))
+                !ValidTurn(goal.Turn) || !(goal.Radius is >= 0 and < float.PositiveInfinity) ||
+                !((goal.Weight ?? 0) is >= 0 and <= 1 && goal.Meet is >= 0 and <= 1 && (goal.Bow ?? 0) is >= 0 and <= 1) || !float.IsFinite(goal.Tilt.LengthSquared()))
                 return 0;
             switch (goal.Point)
             {
@@ -134,7 +153,7 @@ public static partial class BodyReach
                 if (left >= 0 && right >= 0)
                     BothShoulders(chain, l, r);
                 else
-                    OneShoulder(chain, left >= 0 ? l : r);
+                    OneShoulder(chain, left >= 0 ? l : r, goals[left >= 0 ? left : right].Bow ?? 1);
 
                 // Keep the head most of the way up as the shoulders go forward.
                 if (chain.Length == BackMoves)
@@ -254,26 +273,28 @@ public static partial class BodyReach
     private static ReachMiss HeadPoint(in ReachFrame frame, in ReachGoal goal, Span<Pivot> chain, ReadOnlySpan<BackJoint> joints)
     {
         var (offset, forward) = HeadAxes(frame, goal);
-        var point = new BackTarget(offset, frame.ToModel(goal.Target), 0);
+        float weight = goal.Weight ?? 1;
+        var aim = frame.ToModel(goal.Target);
+        var point = new BackTarget(offset, weight < 1 ? Vector3.Lerp(chain[4].Point(offset), aim, weight) : aim, 0);
         var waist = frame.Model[frame.Rig.Body].Position;
         float length = Vector3.Distance(frame.Model[frame.Rig.Back[4]].Position, waist);
-        float fold = ForwardFold(point.Target - waist, length, .9f);
+        float fold = ForwardFold(point.Target - waist, length, .9f) * (goal.Bow ?? 1);
         Bow(chain, offset == default ? 4 : 5, fold);
         const int first = 4, extra = 3;
         bool held = joints[3].Limit == 0 && joints[4].Limit == 0;
         bool look = goal.Facing != default && joints[4].Extra > 0;
-        bool turn = goal.Turn is not { X: 0, Y: 0, Z: 0 };
+        bool turn = goal.Turn is not { X: 0, Y: 0, Z: 0 } || goal.Tilt != default;
         // Only an offset point can move when the head turns.
         bool reachAgain = offset != default && (look || turn);
         int total = first + (held ? extra : 0) + (reachAgain ? extra : 0);
         if (held)
         {
             // With the neck and head held in shape, reach from the base before spending the upper back's slack.
-            HeadPasses(chain, point, fold, total, count: 1, passes: first, share: .5f);
-            HeadPasses(chain, point, fold, total, count: 3, passes: extra, share: .5f);
+            Passes(chain, point, fold, total, count: 1, passes: first, share: .5f);
+            Passes(chain, point, fold, total, count: 3, passes: extra, share: .5f);
         }
         else
-            HeadPasses(chain, point, fold, total, count: 5, passes: first, share: .4f);
+            Passes(chain, point, fold, total, count: 5, passes: first, share: .4f);
 
         var root = Quaternion.Normalize(frame.Root.Rotation);
         var inverse = Quaternion.Conjugate(root);
@@ -291,13 +312,22 @@ public static partial class BodyReach
                 if (angle > MathF.PI / 2 && onto.Z > 0)
                 {
                     var up = Quaternion.CreateFromAxisAngle(-Vector3.UnitX, MathF.Min(angle, joints[4].Extra));
-                    float weight = MathF.Min(1, (angle - MathF.PI / 2) / (MathF.PI / 4));
-                    adjustment = Quaternion.Slerp(adjustment, up, weight * onto.Z);
+                    float lift = MathF.Min(1, (angle - MathF.PI / 2) / (MathF.PI / 4));
+                    adjustment = Quaternion.Slerp(adjustment, up, lift * onto.Z * (goal.Bow ?? 1));
                 }
+                if (weight < 1)
+                    adjustment = Quaternion.Slerp(Quaternion.Identity, adjustment, weight);
             }
         }
+        if (goal.Tilt != default)
+        {
+            var ahead = Unit(Vector3.Transform(Vector3.Transform(forward, chain[4].Turn), adjustment), Vector3.UnitZ);
+            var left = Unit(Vector3.Cross(Vector3.UnitY, ahead), Vector3.UnitX);
+            adjustment = Quaternion.Normalize(Quaternion.CreateFromAxisAngle(ahead, goal.Tilt.Z) *
+                Quaternion.CreateFromAxisAngle(Vector3.UnitY, goal.Tilt.X) * Quaternion.CreateFromAxisAngle(left, goal.Tilt.Y) * adjustment);
+        }
         // Either sign of the identity must leave a free head alone, including the number of reach passes.
-        if (turn)
+        if (goal.Turn is not { X: 0, Y: 0, Z: 0 })
             adjustment = Quaternion.Normalize(inverse * goal.Turn * root * adjustment);
         if (adjustment is not { X: 0, Y: 0, Z: 0 })
         {
@@ -306,10 +336,32 @@ public static partial class BodyReach
             {
                 for (int i = 0; i < 4; i++)
                     chain[i].Room += joints[i].Extra * (1 - fold);
-                HeadPasses(chain, point, fold, total, count: 4, passes: extra, share: .5f);
+                Passes(chain, point, fold, total, count: 4, passes: extra, share: .5f);
+                if (goal.Meet > 0)
+                    MeetPoint(chain, point, goal.Meet, weight);
             }
         }
         return HeadMiss(frame, goal, chain[4], offset, forward);
+    }
+
+    // Turning the head can leave the point short along the neck, where the passes crawl. Open or close the neck
+    // to the target's distance from the waist, then swing the whole back.
+    private static void MeetPoint(Span<Pivot> chain, in BackTarget point, float share, float weight)
+    {
+        var low = chain[0].At;
+        var at = chain[4].Point(point.Offset);
+        if (!TwoBone.InPlane(low, chain[3].At, at, point.Target, out var bend, out _))
+            return;
+        bend = Within(bend, chain[3].Room);
+        at = chain[3].At + Vector3.Transform(at - chain[3].At, bend);
+        Rotate(chain, 3, bend);
+        Rotate(chain, 0, Within(TwoBone.Between(at - low, point.Target - low), chain[0].Room));
+
+        Quaternion Within(Quaternion turn, float room)
+        {
+            float angle = 2 * MathF.Acos(MathF.Min(MathF.Abs(turn.W), 1));
+            return room > 0 && angle > .0005f ? Quaternion.Slerp(Quaternion.Identity, turn, MathF.Min(weight, room / angle) * share) : Quaternion.Identity;
+        }
     }
 
     private static ReachMiss HeadMiss(in ReachFrame frame, in ReachGoal goal, in Pivot head, Vector3 offset, Vector3 forward)
@@ -348,7 +400,8 @@ public static partial class BodyReach
         }
     }
 
-    private static void HeadPasses(Span<Pivot> chain, in BackTarget point, float fold, int total, int count, int passes, float share)
+    // Turn each joint a share of the way that would put the point on its target, or just within its radius. The last pass goes all the way.
+    private static void Passes(Span<Pivot> chain, in BackTarget point, float fold, int total, int count, int passes, float share, int tip = 4)
     {
         for (int pass = 0; pass < passes; pass++)
             for (int i = 0; i < count; i++)
@@ -356,8 +409,17 @@ public static partial class BodyReach
                 ref var joint = ref chain[i];
                 if (joint.Room <= .0005f)
                     continue;
-                var from = chain[4].Point(point.Offset) - joint.At;
-                var to = point.Target - joint.At;
+                var from = chain[tip].Point(point.Offset);
+                var to = point.Target;
+                if (point.Radius > 0)
+                {
+                    float far = Vector3.Distance(from, to);
+                    if (far <= point.Radius)
+                        return;
+                    to += (from - to) * (point.Radius / far);
+                }
+                from -= joint.At;
+                to -= joint.At;
                 if (from.LengthSquared() < 1e-8f || to.LengthSquared() < 1e-8f)
                     continue;
                 float dot = Vector3.Dot(Vector3.Normalize(from), Vector3.Normalize(to));
@@ -399,7 +461,7 @@ public static partial class BodyReach
     }
 
     // Below a pivot either a forward or a backward bend can lower the shoulder. Follow just the forward arc.
-    private static void OneShoulder(Span<Pivot> chain, in BackTarget hand)
+    private static void OneShoulder(Span<Pivot> chain, in BackTarget hand, float forward)
     {
         var shoulder = chain[2].Point(hand.Offset);
         if (Vector3.Distance(shoulder, hand.Target) <= hand.Radius)
@@ -407,9 +469,16 @@ public static partial class BodyReach
         Vector3 shares = new(.4f, .35f, .25f);
         var room = new Vector3(chain[0].Room, chain[1].Room, chain[2].Room);
         var bow = Vector3.Min(room, shares * (45 * Degree));
-        bow *= BendFraction(chain, shoulder, hand.Target, hand.Radius, Vector3.UnitX, bow);
+        bow *= forward * BendFraction(chain, shoulder, hand.Target, hand.Radius, Vector3.UnitX, bow);
         for (int i = 0; i < 3; i++)
             Rotate(chain, i, Quaternion.CreateFromAxisAngle(Vector3.UnitX, bow[i]));
+        if (forward < 1)
+        {
+            for (int i = 0; i < 3; i++)
+                chain[i].Room -= bow[i];
+            Passes(chain, hand, 0, 0, count: 3, passes: 4, share: .4f, tip: 2);
+            return;
+        }
 
         shoulder = chain[2].Point(hand.Offset);
         var to = hand.Target - shoulder;

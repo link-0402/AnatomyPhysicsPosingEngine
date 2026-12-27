@@ -1,0 +1,202 @@
+using System.Numerics;
+
+namespace Ape.Posing;
+
+/// <summary>
+/// The turns that levelled the hips on a kneel and kept the back above them, read from its moves. Keep them to put the hips
+/// somewhere while the kneel itself can't be solved. Default for hips that weren't levelled.
+/// </summary>
+public readonly record struct HipsLevel(Quaternion Hips, ReachMove Waist, ReachMove Back, ReachMove Chest)
+{
+    /// <summary>Read a successful solve's moves. Any other number of moves than legs and three back joints gives the default.</summary>
+    public static HipsLevel Of(ReadOnlySpan<ReachMove> moves) => moves.Length == BodyReach.LegMoves + 3
+        ? new(moves[0].Rotation, moves[^3], moves[^2], moves[^1]) : default;
+}
+
+public static partial class BodyReach
+{
+    /// <summary>
+    /// Give both feet pins a pole that goes over from the bend in the pose to straight ahead of the body during the first
+    /// twelve centimetres of drop at size one, however the toes point. A foot without a pin or no drop is left as it is.
+    /// </summary>
+    public static ReachFrame KneesAhead(scoped in ReachFrame frame, float drop)
+    {
+        if (!(drop > 0) || !frame.Valid)
+            return frame;
+        float share = MotionMath.SmoothStep(MathF.Min(drop / .12f, 1));
+        return frame with { Left = Ahead(frame, frame.Rig.Left, frame.Left, share), Right = Ahead(frame, frame.Rig.Right, frame.Right, share) };
+    }
+
+    private static FootTarget? Ahead(in ReachFrame frame, ReachRig.Leg leg, FootTarget? foot, float share)
+    {
+        if (foot is not { } pin)
+            return null;
+        var hip = frame.Model[leg.Thigh].Position;
+        var axis = Unit(frame.Model[leg.Ankle].Position - hip, -Vector3.UnitY);
+        var bend = frame.Model[leg.Knee].Position - hip;
+        bend -= axis * Vector3.Dot(bend, axis);
+        // A nearly straight leg has hardly a bend to read. Lean it forward.
+        var was = Unit(bend + Vector3.UnitZ * (.012f * frame.Unit), Vector3.UnitZ);
+        var pole = Vector3.Lerp(was, Vector3.UnitZ, share);
+        return pin with { Pole = Vector3.Transform(pole * frame.Root.Scale, Quaternion.Normalize(frame.Root.Rotation)) };
+    }
+
+    /// <summary>
+    /// Ease from the feet last shown to the feet pinned in the frame. Share is the part of the shown ones left, from one down
+    /// to zero. Position, turn and pole go together. As a foot turns on the way its toe stays above the world ground height,
+    /// or as low as the pinned foot has it. A default target or a foot without a pin leaves the frame's own.
+    /// </summary>
+    public static ReachFrame Follow(scoped in ReachFrame frame, in FootTarget left, in FootTarget right, float share, float groundY)
+    {
+        if (!frame.Valid || !float.IsFinite(share + groundY))
+            return frame;
+        share = Math.Clamp(share, 0, 1);
+        return frame with { Left = Follow(frame, frame.Rig.Left, frame.Left, left, share, groundY), Right = Follow(frame, frame.Rig.Right, frame.Right, right, share, groundY) };
+    }
+
+    private static FootTarget? Follow(in ReachFrame frame, ReachRig.Leg leg, FootTarget? foot, in FootTarget shown, float share, float groundY)
+    {
+        if (foot is not { } live || shown.Turn == default || !ReachMath.Valid(live.Turn))
+            return foot;
+        var at = Vector3.Lerp(live.At, shown.At, share);
+        var turn = Quaternion.Slerp(live.Turn, shown.Turn, share);
+        if (leg.Toe >= 0)
+        {
+            var ankle = frame.Model[leg.Ankle];
+            // The toe in the foot's own axes, sized as in the world.
+            var toe = Vector3.Transform((frame.Model[leg.Toe].Position - ankle.Position) * frame.Root.Scale, Quaternion.Conjugate(Quaternion.Normalize(ankle.Rotation)));
+            float down = live.At.Y + Vector3.Transform(toe, live.Turn).Y;
+            at.Y = MathF.Max(at.Y, MathF.Min(groundY, down) - Vector3.Transform(toe, turn).Y);
+        }
+        return new(at, turn, Vector3.Lerp(live.Pole, shown.Pole, share), live.Swing + (shown.Swing - live.Swing) * share);
+    }
+
+    /// <summary>
+    /// Put the hips near a world target with a share of an earlier kneel's levelling still in them, from one down to zero.
+    /// Allow three more moves than LegMoves for the back.
+    /// </summary>
+    public static ReachResult PlaceHips(in ReachFrame frame, Vector3 target, in HipsLevel level, float share,
+        Span<ReachMove> moves, in ReachState previous = default)
+    {
+        if (level.Hips == default || !(share > 0))
+            return PlaceHips(frame, target, moves, previous);
+        if (moves.Length < LegMoves + 3)
+            return default;
+        var roll = Quaternion.Slerp(Quaternion.Identity, level.Hips, MathF.Min(share, 1));
+        var result = Stand(frame, target, 0, false, moves, previous, roll);
+        if (!result.Found)
+            return result;
+        int next = result.MoveCount;
+        foreach (var turn in (ReadOnlySpan<ReachMove>)[level.Waist, level.Back, level.Chest])
+            moves[next++] = turn with { Rotation = Quaternion.Slerp(Quaternion.Identity, turn.Rotation, MathF.Min(share, 1)) };
+        return result with { MoveCount = next };
+    }
+
+    /// <summary>
+    /// A pose between two placements of the same frame, both feet on their pins. The hips go in a line and each knee's
+    /// direction from one to the other. Level is what the first one had in it, left behind on the way.
+    /// </summary>
+    public static ReachResult Between(in ReachFrame frame, in ReachResult from, in ReachResult to, float share,
+        in HipsLevel level, Span<ReachMove> moves, in ReachState previous = default)
+    {
+        if (!from.Found || !to.Found || !float.IsFinite(share))
+            return default;
+        share = Math.Clamp(share, 0, 1);
+        var root = frame.Root;
+        FootTarget? Pin(FootTarget? foot, Vector3 a, Vector3 b) => foot is { } pin
+            ? pin with { Pole = Vector3.Transform(Vector3.Lerp(a, b, share) * root.Scale, Quaternion.Normalize(root.Rotation)) } : null;
+        var pinned = frame with
+        {
+            Left = Pin(frame.Left, from.Next.LeftPole, to.Next.LeftPole),
+            Right = Pin(frame.Right, from.Next.RightPole, to.Next.RightPole)
+        };
+        return PlaceHips(pinned, Vector3.Lerp(from.Hips, to.Hips, share), level, 1 - share, moves, previous);
+    }
+
+    // The body's own left, from hip to hip.
+    private static Vector3 AcrossHips(in ReachFrame frame) =>
+        Unit(frame.Model[frame.Rig.Left.Thigh].Position - frame.Model[frame.Rig.Right.Thigh].Position, Vector3.UnitX);
+
+    /// <summary>
+    /// Pitch the back's joints about the line from hip to hip, each by its own angle in radians, forward above zero. Give
+    /// one to five from the waist up.
+    /// </summary>
+    public static int Pitch(in ReachFrame frame, ReadOnlySpan<float> angles, Span<ReachMove> moves)
+    {
+        if (angles.Length is < 1 or > BackMoves || moves.Length < angles.Length || !HasBack(frame, angles.Length))
+            return 0;
+        foreach (float angle in angles)
+            if (!float.IsFinite(angle))
+                return 0;
+        var left = AcrossHips(frame);
+        for (int i = 0; i < angles.Length; i++)
+            moves[i] = new(frame.Rig.Back[i], default, Quaternion.CreateFromAxisAngle(left, angles[i]));
+        return angles.Length;
+    }
+
+    /// <summary>
+    /// Set each joint's Bias to pitch it to an angle against its rest on the joint below, about the line from hip to hip.
+    /// Whatever the pose has it pitched is undone, its roll and yaw stay. Give five angles in radians, forward above zero,
+    /// and the share of the way there. Tipped is a forward turn of the whole body already in the pose. It counts toward the
+    /// waist's forward bend. Limits are left alone. False for a missing joint, with nothing written.
+    /// </summary>
+    public static bool ShapeBack(in ReachFrame frame, ReadOnlySpan<float> angles, float weight, Span<BackJoint> joints, float tipped = 0)
+    {
+        if (angles.Length != BackMoves || joints.Length != BackMoves || !frame.ValidFor(ReachPoint.HeadPoint) || !float.IsFinite(weight + tipped))
+            return false;
+        var left = AcrossHips(frame);
+        var rest = frame.Rig.Rest;
+        for (int i = 0; i < BackMoves; i++)
+        {
+            int bone = frame.Rig.Back[i], below = i == 0 ? frame.Rig.Body : frame.Rig.Back[i - 1];
+            var own = Quaternion.Normalize(Quaternion.Conjugate(rest[below].Rotation) * rest[bone].Rotation);
+            var off = Quaternion.Normalize(frame.Model[bone].Rotation * Quaternion.Conjugate(own) * Quaternion.Conjugate(Quaternion.Normalize(frame.Model[below].Rotation)));
+            if (off.W < 0)
+                off = -off;
+            float now = 2 * MathF.Atan2(Vector3.Dot(new(off.X, off.Y, off.Z), left), off.W);
+            float by = (angles[i] - (float.IsFinite(now) ? now : 0)) * weight;
+            if (i == 0 && by > 0)
+                by = MathF.Max(by - tipped, 0);
+            joints[i] = joints[i] with { Bias = Quaternion.CreateFromAxisAngle(left, by) };
+        }
+        return true;
+    }
+
+    /// <summary>
+    /// Turn the head back toward a model orientation it had before the body moved: by a share of the way and at most so many
+    /// radians, then as much of that as weight says. Under 0.02 radians it stays. One move.
+    /// </summary>
+    public static int RestoreHead(in ReachFrame frame, Quaternion was, float share, float most, float weight, Span<ReachMove> moves)
+    {
+        if (moves.Length < 1 || !frame.ValidFor(ReachPoint.HeadPoint) || !ReachMath.Valid(was) || !float.IsFinite(share + weight) || !(most >= 0))
+            return 0;
+        int head = frame.Rig.Back[4];
+        var back = MotionMath.Align(Quaternion.Normalize(was * Quaternion.Inverse(frame.Model[head].Rotation)), Quaternion.Identity);
+        float angle = 2 * MathF.Acos(MathF.Min(back.W, 1));
+        if (!(angle > .02f))
+            return 0;
+        moves[0] = new(head, default, Quaternion.Slerp(Quaternion.Identity, back, MathF.Min(share, most / angle) * Math.Clamp(weight, 0, 1)));
+        return 1;
+    }
+
+    /// <summary>
+    /// Turn the upper arms back to the model orientations they had before the body moved, by a share of the way, so they hang as
+    /// they did. Null leaves that arm with the body. Up to two moves.
+    /// </summary>
+    public static int RestoreArms(in ReachFrame frame, Quaternion? left, Quaternion? right, float share, Span<ReachMove> moves)
+    {
+        if (moves.Length < 2 || !frame.Valid || !(share > 0))
+            return 0;
+        int count = 0;
+        for (int side = 0; side < 2; side++)
+        {
+            int arm = side == 0 ? frame.Rig.LeftShoulder : frame.Rig.RightShoulder;
+            if ((side == 0 ? left : right) is not { } was || arm < 0 || !ReachMath.Valid(was) || !ReachMath.Valid(frame.Model[arm]))
+                continue;
+            var back = MotionMath.Align(Quaternion.Normalize(was * Quaternion.Inverse(frame.Model[arm].Rotation)), Quaternion.Identity);
+            if (back.W < .999999f)
+                moves[count++] = new(arm, default, Quaternion.Slerp(Quaternion.Identity, back, MathF.Min(share, 1)));
+        }
+        return count;
+    }
+}

@@ -34,23 +34,23 @@ public static partial class BodyReach
 
     /// <summary>Put the joint carrying the pelvis and back (n_hara) as near the world target as both legs allow.</summary>
     public static ReachResult PlaceHips(in ReachFrame frame, Vector3 target, Span<ReachMove> moves, in ReachState previous = default) =>
-        Stand(frame, target, 0, false, moves, previous);
+        Stand(frame, target, 0, false, moves, previous, Quaternion.Identity);
 
     /// <summary>
     /// Lower the hips by drop at size one, sitting back a little. Straight goes down over the feet until the shins
     /// lean forward 50 degrees, then sits back just enough to keep the soles flat.
     /// </summary>
     public static ReachResult Squat(in ReachFrame frame, float drop, bool straight, Span<ReachMove> moves, in ReachState previous = default) =>
-        Stand(frame, null, drop, straight, moves, previous);
+        Stand(frame, null, drop, straight, moves, previous, Quaternion.Identity);
 
     private static ReachResult Stand(in ReachFrame frame, Vector3? target, float drop, bool straight,
-        Span<ReachMove> moves, in ReachState previous)
+        Span<ReachMove> moves, in ReachState previous, Quaternion hinge)
     {
         if (moves.Length < LegMoves || !frame.Valid || !(drop >= 0) ||
             !float.IsFinite(previous.LeftPole.LengthSquared()) || !float.IsFinite(previous.RightPole.LengthSquared()))
             return default;
-        var left = new Leg(frame, frame.Rig.Left, frame.Left);
-        var right = new Leg(frame, frame.Rig.Right, frame.Right);
+        var left = new Leg(frame, frame.Rig.Left, frame.Left, hinge);
+        var right = new Leg(frame, frame.Rig.Right, frame.Right, hinge);
         if (!left.Valid || !right.Valid)
             return default;
 
@@ -71,7 +71,7 @@ public static partial class BodyReach
 
         var l = left.Bend(frame, shift, previous.LeftPole, false);
         var r = right.Bend(frame, shift, previous.RightPole, true);
-        return Supported(frame, moves, shift, l, r, goal, Quaternion.Identity);
+        return Supported(frame, moves, shift, l, r, goal, hinge);
     }
 
     private static ReachResult Supported(in ReachFrame frame, Span<ReachMove> moves, Vector3 shift, in Turns l,
