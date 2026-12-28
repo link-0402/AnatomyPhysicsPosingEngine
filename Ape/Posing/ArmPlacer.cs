@@ -27,7 +27,8 @@ public record struct ArmPlaceHistory
     internal Vector3 FitPivot { get; set; }
     // Only an automatic repair should stay when the arm is just touching.
     internal bool Clearing { get; set; }
-    internal int? Blocked { get; set; }
+    // A search that found no way out: the scene it was for, the collar turn it could use, how deep the arm was, and the seconds since.
+    internal (int Key, float Most, float Depth, float Since)? Blocked { get; set; }
     // The wrist and hand requested and the joints actually shown, for pacing a repair.
     internal (Vector3 Wrist, Quaternion Hand) Aim { get; set; }
     internal (Vector3 Shoulder, Vector3 Wrist, Vector3 Elbow, Quaternion Hand) Shown { get; set; }

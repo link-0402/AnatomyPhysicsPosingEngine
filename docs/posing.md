@@ -942,7 +942,8 @@ checking every five degrees and narrowing the first clear stretch. The search an
 up to 1 mm more depth than the ordinary arm on the way out. The price includes both how far the elbow
 goes round and how far it travels from last frame. If neither way pays, the optional `collar` lets the shoulder
 follow the game's fit by up to the given number of extra degrees. If no repair works or can be kept, the arm returns to the
-ordinary pose. Once there, it skips the failed search until the request, hang or capsules change.
+ordinary pose. Once there, it skips the failed search until the request, hang or capsules change. While they only drift, as with
+breathing, and the arm stays within 2 mm as deep, it searches again every 0.1 seconds.
 
 Apply `got.CollarDelta` about `pivot` after the original follow and before writing `got.Pose`. Keep `next`
 only for the pose shown. A new arm goes straight to its placement. The extra collar turn then moves at 30 degrees

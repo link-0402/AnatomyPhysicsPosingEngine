@@ -61,6 +61,8 @@ public static partial class ArmPlacer
         private readonly ReadOnlySpan<BodyLink> obstacles = links;
         private const float Step = 5, CollarPace = 30;
         private const float FullDepth = .013f, ReleaseDepth = .005f;
+        // A blocked arm looks for a way out this often, seconds, while it is about as deep, metres.
+        private const float SearchAgain = .1f, SameDepth = .002f;
         // Metres and degrees a second for an automatic repair.
         private const float WristSpeed = .18f, ElbowSpeed = .6f, HandSpeed = 180, SwingSpeed = 120;
         private readonly float elapsed = seconds > 0 ? MathF.Min(seconds, .1f) : 0;
@@ -81,7 +83,7 @@ public static partial class ArmPlacer
                 (pivot, most) = (previous.FitPivot, 0);
 
             var repair = default(PalmPlacement);
-            int? blocked = null;
+            (int, float, float, float)? blocked = null;
             if (goal.Swing == 0 && !obstacles.IsEmpty && (plain.Depth > Touch || previous.Clearing || plain.Unpaced.HasValue))
             {
                 repair = Repair(plain, pivot, most, out var tried, out blocked);
@@ -102,7 +104,7 @@ public static partial class ArmPlacer
             return shown;
         }
 
-        private PalmPlacement Repair(in PalmPlacement plain, Vector3 pivot, float most, out ArmPlaceHistory next, out int? blocked)
+        private PalmPlacement Repair(in PalmPlacement plain, Vector3 pivot, float most, out ArmPlaceHistory next, out (int, float, float, float)? blocked)
         {
             next = default;
             blocked = null;
@@ -146,7 +148,7 @@ public static partial class ArmPlacer
 
         private bool CanKeepFit(float most) => most > 0 && TurnMiss(Quaternion.Identity, previous.Fit) <= most + .001f;
 
-        private PalmPlacement Find(in PalmPlacement start, Vector3 pivot, float most, out int? blocked)
+        private PalmPlacement Find(in PalmPlacement start, Vector3 pivot, float most, out (int, float, float, float)? blocked)
         {
             blocked = null;
             if (previous.Fit != default && CanKeepFit(most))
@@ -156,6 +158,12 @@ public static partial class ArmPlacer
                 if (KeepsHand(start, kept) && Sunk(kept.Pose.Arm) <= LimbClear.Sinks)
                     return kept with { CollarDelta = previous.Fit };
             }
+            // Breathing moves every capsule a little every frame, and the whole search again finds nothing again.
+            if (previous.Blocked is { } had && had.Most == most && had.Since + elapsed < SearchAgain && MathF.Abs(start.Depth - had.Depth) < SameDepth)
+            {
+                blocked = had with { Since = had.Since + elapsed };
+                return default;
+            }
             // The caller can refill the same span in place. A change to any capsule can open a way out.
             var scene = new HashCode();
             scene.Add(HashCode.Combine(arm, hang, goal, actor, drawnHand, otherPending, held, allowance));
@@ -163,9 +171,9 @@ public static partial class ArmPlacer
             foreach (ref readonly var link in obstacles)
                 scene.Add(link);
             int key = scene.ToHashCode();
-            if (previous.Blocked == key)
+            if (previous.Blocked?.Key == key)
             {
-                blocked = key;
+                blocked = (key, most, start.Depth, 0);
                 return default;
             }
             var target = Around(hang, start, start);
@@ -173,7 +181,7 @@ public static partial class ArmPlacer
                 target = Fit(start, pivot, most);
             // While unwinding, the price of reaching either side is still changing.
             if (!target.Pose.Found && previous.Swing is null or 0)
-                blocked = key;
+                blocked = (key, most, start.Depth, 0);
             return target;
         }
 
