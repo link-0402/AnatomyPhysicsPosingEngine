@@ -192,8 +192,8 @@ public readonly partial struct ArmPose {
     }
 
     /// <param name="part">0 up to the finger's second joint, 1 from there to the tip.</param>
-    internal static Sweep FingerSweep(ArmRig rig, in ArmFrame f, int finger, int part, Vector2 bend, Vector3 wrist, Quaternion hand, bool opposed = false) {
-        var l = rig.FingerLimbs[finger * 2 + part];
+    internal static Sweep FingerSweep(ArmRig rig, in ArmFrame f, int finger, int part, Vector2 bend, Vector3 wrist, Quaternion hand, bool opposed = false, bool fullThumb = false) {
+        var l = fullThumb && finger == ArmRig.Fingers - 1 && part == 0 ? rig.ThumbBase : rig.FingerLimbs[finger * 2 + part];
         var (knuckle, middle) = (rig.Knuckles[finger], rig.Middles[finger]);
         var (first, second) = rig.Bent(finger, bend, opposed);
         if (part == 1) l = l with { A = middle + Vector3.Transform(l.A - middle, second), B = middle + Vector3.Transform(l.B - middle, second) };

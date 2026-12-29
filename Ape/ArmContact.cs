@@ -10,6 +10,7 @@ public readonly struct ArmContactStart {
     internal readonly ArmReach? Tips;
     internal readonly bool PalmOnly;
     ArmPose Source { get; init; }
+    internal float Relief { get; init; }
     internal ArmContactStart WithGrip(in Grip grip) => this with { Source = Source.With(grip) };
     readonly Vector3 offset, facing;
 
@@ -24,9 +25,9 @@ public readonly struct ArmContactStart {
     /// Project the worker's pose at the current click for display. This checks the joints and pad,
     /// without touching the worker's surface. Only ArmContact.Update can validate body clearance.
     /// </summary>
-    public bool TryShow(in ArmFrame frame, in ArmAsk ask, out ArmPose pose) => Project(frame, ask, out pose, out _);
+    public bool TryShow(in ArmFrame frame, in ArmAsk ask, out ArmPose pose) => Project(frame, ask, out pose, out _, Relief);
 
-    internal bool Project(in ArmFrame frame, in ArmAsk ask, out ArmPose pose, out float miss) {
+    internal bool Project(in ArmFrame frame, in ArmAsk ask, out ArmPose pose, out float miss, float relief = 0) {
         pose = default;
         miss = float.PositiveInfinity;
         if (Rig == null || !ArmContact.Valid(frame, ask)) return false;
@@ -37,7 +38,7 @@ public readonly struct ArmContactStart {
             // Always start at the original pad. Rebuilding the offset from a clamped wrist each
             // frame would make a grip creep along the hand as the other person sways back and forth.
             var turn = ArmPose.Shortest(facing, Vector3.Transform(normal, Quaternion.Conjugate(frame.Turn)));
-            var wrist = frame.ToBody(ask.Spot) + Vector3.Transform(offset, turn);
+            var wrist = frame.ToBody(ask.Spot + normal * relief) + Vector3.Transform(offset, turn);
             arm = ArmPose.Build(Rig, frame, wrist, Quaternion.Normalize(turn * Source.Hand), Source.Setting, true).With(Source.Grip, Source.Opposed);
         }
         if (!ArmContact.Touches(Rig, frame, ask.Spot, normal, arm, Tips.HasValue, out miss)) return false;
@@ -119,7 +120,7 @@ public sealed class ArmContact(ArmRig rig) {
             var seed = new ArmContactStart(rig, skin, click, palmOnly, fit.Pose, null, frame, ask);
             // Most torso trials fail clearance. Fit the fingers only on a viable palm.
             if (!seed.Project(frame, ask, out var arm, out float off) || !rig.Free(frame, arm, skin, own) ||
-                !Plant(frame, ref seed, ref arm, skin, own) || !Path(frame, following, arm, skin, own)) continue;
+                !Plant(frame, ask, ref seed, ref arm, ref off, skin, own) || !Path(frame, following, arm, skin, own)) continue;
             Hold(seed, frame, ask, arm, off, replacing);
             return State;
         }
@@ -165,18 +166,28 @@ public sealed class ArmContact(ArmRig rig) {
         float depth = 0;
         for (int finger = 0; finger < ArmRig.Fingers; finger++)
             for (int part = 0; part < 2; part++) {
-                var sweep = ArmPose.FingerSweep(rig, frame, finger, part, arm.Grip[finger], arm.WristAt, arm.Hand, arm.Opposed);
+                var sweep = ArmPose.FingerSweep(rig, frame, finger, part, arm.Grip[finger], arm.WristAt, arm.Hand, arm.Opposed, fullThumb: true);
                 var measured = skin.Query(sweep, own, Contact);
                 depth = MathF.Max(depth, measured.Error - measured.Gap);
             }
         return depth;
     }
 
-    bool Plant(in ArmFrame frame, ref ArmContactStart seed, ref ArmPose arm, PointSurface skin, ReadOnlySpan<Part> own) {
+    bool Plant(in ArmFrame frame, in ArmAsk ask, ref ArmContactStart seed, ref ArmPose arm, ref float miss, PointSurface skin, ReadOnlySpan<Part> own) {
         if (seed.Tips.HasValue) return FingerDepth(frame, arm, skin, own) <= ArmSolver.HandPress;
         if (!fit.FitGrip(frame, arm, skin, own, out var grip)) return false;
+        // Opening the thumb cannot clear its base at the wrist. Measure that pad
+        // separately, preserving the original click offset so relief never accumulates.
+        const int thumb = ArmRig.Fingers - 1;
+        var pad = ArmPose.FingerSweep(rig, frame, thumb, 0, grip[thumb], arm.WristAt, arm.Hand, fullThumb: true);
+        var room = skin.Query(pad, own, Contact);
+        float relief = MathF.Max(0, room.Error - room.Gap - ArmSolver.HandPress);
+        if (relief > 0) {
+            if (!(relief <= Contact) || !seed.Project(frame, ask, out arm, out miss, relief) ||
+                !rig.Free(frame, arm, skin, own) || !fit.FitGrip(frame, arm, skin, own, out grip)) return false;
+        }
         arm = arm.With(grip);
-        seed = seed.WithGrip(grip);
+        seed = seed.WithGrip(grip) with { Relief = relief };
         return true;
     }
 
@@ -187,7 +198,7 @@ public sealed class ArmContact(ArmRig rig) {
         // On a fingertip reach this retains the roll when several rolls give the same distance.
         if (!following.Reaches && Vector3.Distance(was.At, ask.Spot) > Contact) return false;
         var seed = held with { Click = click };
-        if (!held.Project(frame, ask, out var arm, out float miss) || !Plant(frame, ref seed, ref arm, skin, own) ||
+        if (!held.Project(frame, ask, out var arm, out float miss) || !Plant(frame, ask, ref seed, ref arm, ref miss, skin, own) ||
             !rig.Free(frame, arm, skin, own) || !Path(frame, following, arm, skin, own)) return false;
         Hold(seed, frame, ask, arm, miss, false);
         return true;

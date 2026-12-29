@@ -125,8 +125,14 @@ public sealed partial class ArmSolver {
             // as long as both links are within the measured compression allowance.
             if (least - fingerError >= -HandPress && second <= AtSkin) continue;
 
-            // Reach from an open finger. A fold can run out before the tip reaches
-            // it, in which case the same relaxed bend as a resting hand is enough.
+            // Keep the joint distribution as the patch moves. Opening both joints
+            // to refit a small change can swap which phalanx carries the contact.
+            if (bend != default && Bend(frame, i, ref bend, 0, arm.WristAt, arm.Hand, body, own) &&
+                Meets(frame, i, bend, arm.WristAt, arm.Hand, body, own, out var continued)) {
+                bend = continued;
+                continue;
+            }
+            // A fold can run out before the tip reaches it. Try again from open.
             bend = default;
             if (!Bend(frame, i, ref bend, 0, arm.WristAt, arm.Hand, body, own)) return false;
             if (Meets(frame, i, bend, arm.WristAt, arm.Hand, body, own, out var touching)) {
