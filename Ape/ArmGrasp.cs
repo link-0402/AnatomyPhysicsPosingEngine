@@ -151,6 +151,34 @@ public sealed class GraspTube {
 
 /// <summary>An opening in the common space: where it is on the skin, the way into the body, and how wide it is to each side.</summary>
 public readonly record struct GraspOpening(Vector3 Entry, Vector3 In, float HalfWidth) {
+    /// <summary>Turn of the end of the finger from the way in, degrees toward the palm. Null lets the two joints follow a straight stroke.</summary>
+    public float? Curl { get; init; }
+
+    /// <summary>Preferred direction of the curl across the opening, in the common space. Zero leaves the choice of turn to the arm.</summary>
+    public Vector3 CurlToward { get; init; }
+
+    /// <summary>Share of the requested depth change carried by the hand. With an explicit curl the hand also makes up the lost reach.</summary>
+    public float HandTravel => Curl.HasValue ? 1f : ArmGrasp.HandShare;
+
+    /// <summary>Joint targets for an unmeasured hand. The first link approaches from CurlToward at hook degrees to the axis.
+    /// The last two share the curl, or the second takes it all when lengths.Z is zero. Depth is the projection of the tip.</summary>
+    public (Vector3 Knuckle, Vector3 Middle, Vector3 Last, Vector3 Tip) FingerTargets(Vector3 lengths, float hook, float depth) {
+        var inward = Vector3.Normalize(In);
+        var across = CurlToward - inward * Vector3.Dot(CurlToward, inward);
+        if (!(across.LengthSquared() > 1e-8f)) return default;
+        across = Vector3.Normalize(across);
+        Vector3 Link(float length, float angle) {
+            var (sin, cos) = MathF.SinCos(angle * ArmRig.Degree);
+            return (inward * cos + across * sin) * length;
+        }
+        float curl = Curl ?? 0;
+        float end = lengths.Z > 0 ? MathF.Max(0, curl) * .25f : 0;
+        var second = Link(lengths.Y, curl - end);
+        var third = Link(lengths.Z, curl + end);
+        var middle = Entry + inward * (depth - Vector3.Dot(second + third, inward));
+        return (middle - Link(lengths.X, -hook), middle, middle + second, middle + second + third);
+    }
+
     /// <summary>The opening with the body's bones at these places, going in against the way its skin faces.</summary>
     public static GraspOpening From(BodyOpening opening, ReadOnlySpan<Matrix4x4> model, in Matrix4x4 modelToWorld) {
         var (at, facing) = opening.Spot.At(model);
@@ -319,8 +347,8 @@ public sealed partial class ArmGrasp {
         }
         var shaft = kind == Kind.Tube && tube!.Count >= 2 ? tube : null;
         bool holds = State == ArmState.Held;
-        // A stroke changes speed on purpose. In an opening only part of it goes with the hand.
-        float at = kind == Kind.Finger ? (Along - stood) * HandShare + stood : Along;
+        // A stroke changes speed on purpose. Count the part that goes with the hand.
+        float at = kind == Kind.Finger ? (Along - stood) * opening.HandTravel + stood : Along;
         float speed = holds && !changed && seconds > 1e-5f ? (at - lastAt) * (shaft?.Length ?? 1) / seconds : 0;
         float pushed = holds && !changed && seconds > 1e-5f ? MathF.Abs(speed - lastSpeed) / seconds : 0;
         var progress = Driver.Write(frame, holds ? Pose : default, model, modelToWorld, seconds, body, Left, queries, changed, pushed, tube: shaft);
@@ -375,8 +403,8 @@ public sealed partial class ArmGrasp {
     }
 
     /// <summary>
-    /// Fingers into an opening to a depth, metres past its entry. The hand lies where the fingers are hooked into the deepest place, and
-    /// the stroke is theirs: they bend, and the hand goes along with a quarter of it.
+    /// Fingers into an opening to a depth, metres past its entry. Normally they bend to follow the stroke and the hand goes a quarter
+    /// of the way. With <see cref="GraspOpening.Curl"/> set, the fingers curl by that angle and the hand supplies the depth.
     /// </summary>
     /// <param name="deepest">The deepest place of the stroke, metres past the entry: the same every frame.</param>
     /// <param name="inserted">A mask of the fingers that go in, index finger first, the thumb never; the rest of the hand stays outside.</param>
@@ -387,7 +415,7 @@ public sealed partial class ArmGrasp {
         if (kind != Kind.Finger || this.inserted != inserted) Release();
         (kind, this.opening, asked, this.deepest, this.inserted) = (Kind.Finger, opening, depth, deepest, inserted);
         float way = opening.In.Length();
-        if (!frame.IsValid || inserted == 0 || !(way > 1e-6f) || !float.IsFinite(depth + deepest + opening.Entry.LengthSquared() + opening.HalfWidth))
+        if (!frame.IsValid || inserted == 0 || !(way > 1e-6f) || !float.IsFinite(depth + deepest + opening.Entry.LengthSquared() + opening.HalfWidth + (opening.Curl ?? 0)))
             return State = ArmState.None;
         this.opening = opening with { In = opening.In / way, HalfWidth = MathF.Max(opening.HalfWidth, 0) };
         Leave(own, default);
@@ -475,12 +503,21 @@ public sealed partial class ArmGrasp {
         return Vector3.Normalize(to.LengthSquared() > 1e-10f ? to : front);
     }
 
-    // Round is counted from the same side as in TubeHand, separately at each end of a stroke.
+    // Round is counted from the shoulder. On a tube the chosen side points to the palm. In an opening
+    // it points across the fingers toward the thumb, so that the curl can go the same way on either hand.
     float? Preferred(in ArmFrame frame, float share) {
-        if (kind != Kind.Tube || radial == default) return null;
-        var (at, way, _) = tube!.At(share);
-        var across = radial - way * Vector3.Dot(radial, way);
-        if (!(across.LengthSquared() > 1e-10f * radial.LengthSquared())) return null;
+        Vector3 at, way, across;
+        if (kind == Kind.Finger) {
+            if (!opening.Curl.HasValue || opening.CurlToward == default) return null;
+            (at, way) = (opening.Entry, opening.In);
+            across = Vector3.Cross(way, opening.CurlToward) * rig.ThumbSide;
+            if (!(across.LengthSquared() > 1e-10f * opening.CurlToward.LengthSquared())) return null;
+        } else {
+            if (kind != Kind.Tube || radial == default) return null;
+            (at, way, _) = tube!.At(share);
+            across = radial - way * Vector3.Dot(radial, way);
+            if (!(across.LengthSquared() > 1e-10f * radial.LengthSquared())) return null;
+        }
         var zero = Toward(frame, at, way);
         return MathF.Atan2(Vector3.Dot(across, Vector3.Cross(way, zero)), Vector3.Dot(across, zero)) / ArmRig.Degree;
     }
@@ -633,15 +670,25 @@ public sealed partial class ArmGrasp {
             placed = new(Quaternion.Inverse(ArmRig.Basis(u, Vector3.Normalize(across))), tip, spread * size);
         }
         // Told, the tips are where the mesh there has them, not where this rig's guess of a finger does.
-        var by = Vector3.Transform(Vector3.UnitX, Quaternion.Inverse(placed.Turn)) * ((1 - HandShare) * (depth - deepest));
-        for (int f = 0; f < ArmRig.Fingers - 1; f++)
-            if ((inserted >> f & 1) != 0) grip[f] = new Hooked(rig, frame, f, s.Knuckle).Drawn(placed.Point - tip, by);
+        var axis = Vector3.Transform(Vector3.UnitX, Quaternion.Inverse(placed.Turn));
+        var by = axis * ((1 - HandShare) * (depth - deepest));
+        float advance = deepest + opening.HandTravel * (depth - deepest) + back;
+        for (int f = 0; f < ArmRig.Fingers - 1; f++) {
+            if ((inserted >> f & 1) == 0) continue;
+            var finger = new Hooked(rig, frame, f, s.Knuckle);
+            if (opening.Curl is not { } curl) grip[f] = finger.Drawn(placed.Point - tip, by);
+            else {
+                // Keep the fitted approach. The ends sweep across the channel while their centre stays at depth.
+                grip[f] = finger.Curled(curl, placed.Point - tip, out var lost);
+                advance += Vector3.Dot(lost, axis) / n;
+            }
+        }
         var turned = Quaternion.Conjugate(frame.Turn);
         var inward = Vector3.Normalize(Vector3.Transform(opening.In, turned));
         var side = Vector3.Transform(Toward(frame, opening.Entry, opening.In), turned);
         side = Vector3.Transform(side, Quaternion.CreateFromAxisAngle(inward, s.Around * ArmRig.Degree));
         hand = Quaternion.Normalize(ArmRig.Basis(inward, side) * placed.Turn);
-        wrist = frame.ToBody(opening.Entry) + inward * (deepest + HandShare * (depth - deepest) + back) - Vector3.Transform(placed.Point, hand);
+        wrist = frame.ToBody(opening.Entry) + inward * advance - Vector3.Transform(placed.Point, hand);
         return true;
     }
 
@@ -669,6 +716,14 @@ public sealed partial class ArmGrasp {
 
         public Vector3 Middle => knuckle + Vector3.Transform(first, one);
         public Vector3 Tip => Middle + Vector3.Transform(Vector3.Transform(second, two), one);
+
+        public Vector2 Curled(float degrees, Vector3 off, out Vector3 lost) {
+            float bend = Math.Clamp(hook + degrees, 0, SecondMost);
+            var delta = Quaternion.CreateFromAxisAngle(Vector3.Transform(aboutSecond, one), (bend - hook) * ArmRig.Degree);
+            var end = Tip + off - Middle;
+            lost = end - Vector3.Transform(end, delta);
+            return new(hook, bend);
+        }
 
         /// <summary>
         /// The bends with the tip moved so far, or as far on the way there as they go. Off: where the tip really is, from where this
@@ -1367,13 +1422,12 @@ public sealed partial class ArmGrasp {
             tube.Sliding && before.Reaches && before.Opposed ? before.Grip : null), seconds, 0);
 
     /// <summary>
-    /// Fingers in an opening that were told, on this body and this opening, to the depth the stroke has here: the hand by its deepest place,
-    /// the fingers that are in bent for the depth.
+    /// Rebuild the told grasp on this body using the local stroke depth and any curl requested by the opening.
     /// </summary>
     public static ArmPose Build(ArmRig rig, in ArmFrame frame, in GraspOpening opening, float depth, float deepest, in GraspTold told) {
         var grip = told.Grip;
         float way = opening.In.Length();
-        if (!frame.IsValid || !Finite(told) || told.Inserted == 0 || !(way > 1e-6f) || !float.IsFinite(depth + deepest) ||
+        if (!frame.IsValid || !Finite(told) || told.Inserted == 0 || !(way > 1e-6f) || !float.IsFinite(depth + deepest + (opening.Curl ?? 0)) ||
             !FingerHand(rig, frame, opening with { In = opening.In / way }, depth, deepest, 0, told.Inserted, told.Setting, new(told.Turn, told.Hold),
                 out var wrist, out var hand, ref grip, out _)) return default;
         var s = told.Setting;

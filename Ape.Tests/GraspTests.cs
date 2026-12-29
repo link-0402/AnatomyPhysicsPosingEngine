@@ -378,6 +378,7 @@ static partial class ArmTests
         GraspOn(check, s, "own thick shaft up the belly", new(0, .86f, .1f), new(0, .98f, .24f), true, .017f);
         GraspOn(check, s, "own thick shaft", new(0, .86f, .1f), new(0, .9f, .28f), true, .017f);
         FingerIn(check, s);
+        FingerCurl(check, s);
         FingerStrokes(check, s);
         if (!s.Rig.Left) GameHand(check);
         ShaftRegion(check, s);
@@ -1034,6 +1035,62 @@ static partial class ArmTests
             least = MathF.Min(least, c.Quality == Quality.ProvenClear ? c.Gap + press : -1);
         }
         return least;
+    }
+
+    static void FingerCurl(Action<string, bool, string> check, Scene s)
+    {
+        const float low = .026f, high = .034f, dt = 1 / 60f;
+        const int fingers = 0b11;
+        var ask = s.On(Hips, new(0, -.3f, 1));
+        var opening = new GraspOpening(ask.Spot, -ask.Outward, .007f) { Curl = -10, CurlToward = Vector3.UnitY };
+        var grasp = new ArmGrasp(s.Rig) { StrokeRange = (low, high) };
+        for (int i = 0; i < 300 && grasp.State != ArmState.Held; i++)
+            grasp.Finger(s.Frame, opening, low, high, fingers, s.Points, s.Own, dt);
+        check($"{s} two fingers ready to curl", grasp.State == ArmState.Held, grasp.State.ToString());
+        if (grasp.State != ArmState.Held) return;
+
+        var bare = new ArmRig(new BodyData(s.Body.Bones.ToArray(), [], [], [], []), s.Rig.Left);
+        var frame = bare.Read(s.Model, s.World);
+        var start = grasp.Pose;
+        var told = grasp.Tell();
+        float off = 0, aside = 0, toward = 0, wrist = 0, replay = 0, replayBend = 0, bend = 0, step = 0;
+        long bytes = 0;
+        for (int i = 0; i <= 60; i++) {
+            float t = .5f - .5f * MathF.Cos(i * MathF.Tau / 60);
+            float depth = float.Lerp(low, high, t * (2 - t));
+            var here = opening with { Curl = -10 + 32 * t * t };
+            var before = grasp.Pose;
+            long had = GC.GetAllocatedBytesForCurrentThread();
+            var state = grasp.Finger(s.Frame, here, depth, high, fingers, s.Points, s.Own, dt);
+            var made = ArmGrasp.Build(bare, frame, here, depth, high, told);
+            bytes += GC.GetAllocatedBytesForCurrentThread() - had;
+            if (state != ArmState.Held || !made.Reaches) {
+                check($"{s} held and replayed throughout a curl", false, $"frame {i}: {state}, replay {made.Reaches}");
+                return;
+            }
+            var p = grasp.Pose;
+            var tip = Vector3.Zero;
+            for (int f = 0; f < 2; f++) {
+                var end = ArmPose.FingerSweep(s.Rig, s.Frame, f, 1, p.Grip[f], p.WristAt, p.Hand);
+                tip += (end.B + Vector3.Normalize(end.B - end.A) * end.RadiusB) * .5f;
+                bend = MathF.Max(bend, MathF.Abs(p.Grip[f].Y - start.Grip[f].Y - 32 * t * t));
+                step = MathF.Max(step, Vector2.Distance(p.Grip[f], before.Grip[f]));
+                replayBend = MathF.Max(replayBend, Vector2.Distance(p.Grip[f], made.Grip[f]));
+            }
+            var delta = tip - opening.Entry;
+            var along = Vector3.Dot(delta, opening.In);
+            off = MathF.Max(off, MathF.Abs(along - depth));
+            var across = delta - opening.In * along;
+            aside = MathF.Max(aside, across.Length());
+            if (i == 30) toward = Vector3.Dot(across, opening.CurlToward);
+            wrist = MathF.Max(wrist, Vector3.Distance(p.WristAt, start.WristAt));
+            replay = MathF.Max(replay, Vector3.Distance(p.WristAt, made.WristAt));
+        }
+        check($"{s} both fingers curl in the opening, without a wrist flick",
+            bend < .01f && step < 3 && off < .0002f && toward > .006f && aside < .021f && wrist < .014f,
+            $"bend error {bend:F2}, step {step:F2}, off by {off * 1000:F2} mm, toward {toward * 1000:F2}, aside {aside * 1000:F2}, wrist {wrist * 1000:F2}");
+        check($"{s} a single told grasp replays the curl from bones alone without allocations",
+            replay < .0002f && replayBend < .01f && bytes == 0, $"off by {replay * 1000:F3} mm, {replayBend:F3} degrees, {bytes} B");
     }
 
     static void FingerIn(Action<string, bool, string> check, Scene s)

@@ -467,7 +467,13 @@ of `Tube`. Call `Show` in every state. It writes the model through `ArmDriver`. 
   steps so that none passes through it: none more than 1 mm in. The thumb is opposed there (`ArmPose.Opposed`): it leaves the
   palm, closes the other way round than the fingers, and stops on the tube or, round a thin one, on the fingers. In the palm
   hold and with fingers in an opening it lies flat, beside the palm.
-  In an opening the inserted fingers' tips are at the depth along the way in, to a hundredth of a millimetre.
+  In an opening the inserted fingers normally follow a straight path along the way in.
+- Set `GraspOpening.Curl` in degrees to turn the ends toward the palm while keeping their mean depth.
+  `CurlToward` gives the preferred direction across the opening. The arm chooses a reachable turn with clearance.
+  The selected approach stays fixed. The wrist follows the depth change and compensates for the reach lost
+  to the bend. Supply the current angle with the opening on both `Finger` and `Build`. The grasp in `Tell()`
+  stays at its reference bend throughout. `FingerTargets` gives the corresponding joint targets for a hand
+  placed by its knuckle, with two or three links. Pass zero for the third length on a two-link rig.
 - For a sliding grip use `new GraspTube { Sliding = true }` on both sides. A broad knuckle that touches first can
   support the hand. The wrap carries the end radius past each end so an outer finger cannot hook around it.
   The collision surface for the arm still ends at the last ring. At each joint keep a bend within 0.5 mm of the
