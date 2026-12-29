@@ -42,25 +42,6 @@ public sealed partial class RigidSurface : SampledClearance {
         return float.NaN;
     }
 
-    /// <summary>The signed distance to one piece alone, its regions in play as one solid. NaN when
-    /// the piece is not held, not reliable, or the sign at p is ambiguous.</summary>
-    internal float SignedAt(int actor, int piece, Vector3 p, ReadOnlySpan<Part> exclude) {
-        foreach (var obstacle in obstacles) {
-            if (!obstacle.Is(actor, piece)) continue;
-            if (obstacle.Prepare(exclude, out ulong mask) != Readiness.Ready) return float.NaN;
-            float distance = obstacle.Distance(p, mask, 0, false, out float error, out _, out _);
-            return error > .0001f ? float.NaN : distance;
-        }
-        return float.NaN;
-    }
-
-    /// <summary>How far p is from the nearest skin of one piece, on either side of it.</summary>
-    internal float SkinAt(int actor, int piece, Vector3 p) {
-        foreach (var obstacle in obstacles)
-            if (obstacle.Is(actor, piece)) return obstacle.SkinAt(p);
-        return float.PositiveInfinity;
-    }
-
     /// <summary>Test aid: the uncancelled edges of a piece's crossing chain, and its winding number
     /// counted without pruning.</summary>
     internal int OpenEdges(int actor, int piece, ReadOnlySpan<Part> exclude, bool skin) {

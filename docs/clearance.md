@@ -265,9 +265,11 @@ unknown, and so is any query that needs an invalid cut.
 **PointSurface** tests against samples of the skin, about `spacing` apart (default 1 cm), posed on
 every rebind with the skin's own weights. A sample inside a face stores the weighted sum of its
 corners per bone, so it lies exactly on the posed face. What it needs once per body is built in the
-rest pose and shared by all providers on that body. That takes 1 to 2 seconds for a
-recorded body with its clothes and 1 to 5 for a vanilla outfit at full detail, on half the processor's threads. An
-estimate of the winding number (`RestWinding`) sorts the spots, and the exact one settles the close calls. Build the first provider on a body away from the frame thread:
+rest pose and shared by all providers on that body. That takes 0.6 to 0.9 seconds of processor time for a
+recorded body with its clothes. An estimate of the winding number (`RestWinding`) sorts the spots, and a closer one
+settles the close calls. A candidate's sides are only looked at once nothing beside it makes it redundant, and a
+grid point's only where the skin is far enough: those two tests are nearly all of the cost, and nine in ten
+candidates and three in four grid points never need them. Build the first provider on a body away from the frame thread:
 
 - Candidates are the vertices plus a grid inside faces longer than the spacing. One is dropped
   when a kept one of the same layer that faces its way lies within the spacing. Borders and

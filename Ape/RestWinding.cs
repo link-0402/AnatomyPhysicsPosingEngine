@@ -5,8 +5,8 @@ namespace Ape;
 /// <summary>
 /// An estimate of how often a skin winds round a point, for many points: one piece's in the rest pose for
 /// <see cref="PointLayout"/>, a posed body's for <see cref="Posing.BodySurface"/>. A group of faces seen from
-/// far enough counts as one flat patch. Usually good to a few hundredths; the layout settles its close calls
-/// with <see cref="RigidSurface.WindingAt"/>. The same groups find the nearest face.
+/// far enough counts as one flat patch. Usually good to a few hundredths; the layout looks closer at its close
+/// calls. The same groups find the nearest face.
 /// </summary>
 sealed class RestWinding {
     /// <summary>A result this close to a threshold is a close call.</summary>
@@ -31,7 +31,7 @@ sealed class RestWinding {
     /// <summary>Each node's box, for the nearest face: the ball of a flat group reaches much nearer than its faces.</summary>
     readonly (Vector3 Low, Vector3 High)[]? boxes;
 
-    public RestWinding(BodyData body, int piece) : this(Corners(body, piece)) { }
+    public RestWinding(BodyData body, int piece) : this(Corners(body, piece), [.. Enumerable.Range(0, body.Faces(piece).Length)]) { }
 
     /// <summary>Of faces by their corners, three a face, counterclockwise from outside, and their names. The arrays are this one's from now on.</summary>
     public RestWinding(Vector3[] corners, int[]? names = null, float far = Far) {
@@ -98,10 +98,12 @@ sealed class RestWinding {
     }
 
     /// <summary>The winding number's size at p.</summary>
-    public float At(Vector3 p) => MathF.Abs(Turns(p));
+    /// <param name="closer">How much further off than usual a group has to be to count as one patch: 1 as made, more for a close call.</param>
+    public float At(Vector3 p, float closer = 1) => MathF.Abs(Turns(p, closer));
 
     /// <summary>The winding number at p: 1 inside a skin wound outward, 0 outside, a part of it where the skin is open.</summary>
-    public float Turns(Vector3 p) {
+    public float Turns(Vector3 p, float closer = 1) {
+        closer *= closer;
         var all = System.Runtime.InteropServices.CollectionsMarshal.AsSpan(nodes);
         float sum = 0;
         // The near faces' half angles, added up as the turn of (x, y) and whole turns, for one arc tangent in all.
@@ -111,7 +113,7 @@ sealed class RestWinding {
             ref readonly var n = ref all[i];
             var offset = n.Center - p;
             float squared = offset.LengthSquared();
-            if (squared > n.Reach) sum += Vector3.Dot(offset, n.Area) / (squared * MathF.Sqrt(squared));
+            if (squared > n.Reach * closer) sum += Vector3.Dot(offset, n.Area) / (squared * MathF.Sqrt(squared));
             else if (n.Last)
                 for (int k = 3 * n.Start; k < 3 * n.End; k += 3) {
                     var (cos, sin) = Half(corners[k] - p, corners[k + 1] - p, corners[k + 2] - p);
@@ -132,15 +134,23 @@ sealed class RestWinding {
 
     /// <summary>How far p is from the nearest face whose name counts; most when none is nearer.</summary>
     public float Nearest(Vector3 p, float most, Func<int, bool> counts) {
+        int face = -1;
+        return Nearest(p, most, ref face, 0, counts);
+    }
+
+    /// <summary>The same with a face to begin at, by its place in here (-1: none), which becomes the one found: for one point after another beside it.</summary>
+    /// <param name="over">By how much of itself the answer may be too far.</param>
+    public float Nearest(Vector3 p, float most, ref int face, float over, Func<int, bool>? counts = null) {
         var all = System.Runtime.InteropServices.CollectionsMarshal.AsSpan(nodes);
-        float best = most * most;
+        float best = most * most, enough = 1 / ((1 + over) * (1 + over));
+        if (face >= 0) best = MathF.Min(best, Squared(face, p));
         // The nearer half first; what waits is looked at again with the best found by then.
         Span<(int Node, float Bound)> wait = stackalloc (int, float)[128];
         int left = 0;
         if (all.Length > 0) wait[left++] = (0, Bound(0, p));
         while (left > 0) {
             var (i, bound) = wait[--left];
-            if (bound >= best) continue;
+            if (bound >= best * enough) continue;
             ref readonly var n = ref all[i];
             if (!n.Last && left + 2 <= wait.Length) {
                 var (a, b) = ((i + 1, Bound(i + 1, p)), (all[i + 1].Next, Bound(all[i + 1].Next, p)));
@@ -149,12 +159,16 @@ sealed class RestWinding {
                 continue;
             }
             for (int f = n.Start; f < n.End; f++) {
-                float squared = Vector3.DistanceSquared(p, Posing.SkinMath.Closest(p, corners[3 * f], corners[3 * f + 1], corners[3 * f + 2], out _));
-                if (squared < best && counts(names![f])) best = squared;
+                float squared = Squared(f, p);
+                if (squared < best && (counts == null || counts(names![f]))) (best, face) = (squared, f);
             }
         }
         return best < most * most ? MathF.Sqrt(best) : most;
     }
+
+    /// <summary>How far p is from one face, squared, by its place in here.</summary>
+    public float Squared(int face, Vector3 p) =>
+        Vector3.DistanceSquared(p, Posing.SkinMath.Closest(p, corners[3 * face], corners[3 * face + 1], corners[3 * face + 2], out _));
 
     /// <summary>No face of the group is nearer to p than the root of this: how far its box is, a hair less for rounding.</summary>
     float Bound(int node, Vector3 p) {

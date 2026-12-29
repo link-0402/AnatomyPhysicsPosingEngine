@@ -21,6 +21,8 @@ public sealed class BodyReader(Func<string, byte[]?> gameFile) {
     /// .25 to .9 MB.
     /// </summary>
     internal const long MostRaces = 2 << 20;
+    // Read while a game runs, and each outfit once: more threads than this hardly bring it sooner.
+    static readonly ParallelOptions Few = new() { MaxDegreeOfParallelism = Math.Clamp(Environment.ProcessorCount / 2, 1, 2) };
     /// <summary>Metres from the character's root. What lies further off at rest is a broken vertex.</summary>
     const float Far = 20;
 
@@ -110,7 +112,7 @@ public sealed class BodyReader(Func<string, byte[]?> gameFile) {
             catch (Exception e) { errors[i] = e.Message; }
         }
         // A measuring beside the game with many people in it stays on its one thread.
-        if (scratch == null) Parallel.ForEach(firstSlot.Values, OpenFile);
+        if (scratch == null) Parallel.ForEach(firstSlot.Values, Few, OpenFile);
         else foreach (int i in firstSlot.Values) OpenFile(i);
 
         RaceDeformer? races = null;
@@ -228,7 +230,7 @@ public sealed class BodyReader(Func<string, byte[]?> gameFile) {
 
                 var bound = new BoundMesh[drawn.Meshes.Length];
                 void BindMesh(int m) => bound[m] = new(drawn.Meshes[m], index, shape, scratch);
-                if (scratch == null) Parallel.For(0, bound.Length, BindMesh);
+                if (scratch == null) Parallel.For(0, bound.Length, Few, BindMesh);
                 else for (int m = 0; m < bound.Length; m++) BindMesh(m);
                 slots[i] = slots[i] with { Meshes = bound };
                 shared.Add(key, (bound, drawn.Problem, absent));
@@ -265,7 +267,7 @@ public sealed class BodyReader(Func<string, byte[]?> gameFile) {
             var body = new CharacterBody(bones, byName, [.. meshes], vertices, corners, [.. issues], buffers, measured) { Whole = whole, Race = input.Race };
             var labels = Labels(bones);
             void FillMesh(int i) => Fill(body, body.Meshes[i], plans[i], labels);
-            if (buffers == null) Parallel.For(0, plans.Count, FillMesh);
+            if (buffers == null) Parallel.For(0, plans.Count, Few, FillMesh);
             else for (int i = 0; i < plans.Count; i++) FillMesh(i);
             return body;
         }
