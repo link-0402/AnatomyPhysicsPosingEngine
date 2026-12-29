@@ -358,6 +358,7 @@ static partial class ArmTests
     static void Grasp(Action<string, bool, string> check, Scene s)
     {
         NeutralGrasps(check, s);
+        FreeGrasps(check, s);
         DirectedGrasps(check, s);
         RefusedGrasps(check, s);
         LostGrasp(check, s);
@@ -433,6 +434,64 @@ static partial class ArmTests
             check($"{s} {name} unchanged through two strokes", state == ArmState.Held && bits == expected, $"{state}, {bits:X16}");
             check($"{s} {name} held, told and rebuilt without allocating", bytes == 0, $"{bytes} B");
         }
+    }
+
+    static void FreeGrasps(Action<string, bool, string> check, Scene s)
+    {
+        const float dt = 1 / 60f;
+        var hand = new ArmGrasp(s.Rig) { Regrip = true };
+        var tube = new GraspTube { Sliding = true };
+        var a = Vector3.Transform(new Vector3(0, .95f, .36f), s.World);
+        var b = Vector3.Transform(new Vector3(0, .95f, .16f), s.World);
+        // Reverse the rings of the same cylinder. The same comfortable hand now needs the opposite thumb.
+        bool? first = null;
+        foreach (bool reverse in new[] { false, true })
+        {
+            hand.Release();
+            tube.Clear();
+            tube.Add(reverse ? b : a, .02f);
+            tube.Add(reverse ? a : b, .02f);
+            ArmState Take(float share) => hand.TubeFree(s.Frame, tube, share, s.Points, s.Own, default, dt);
+            for (int i = 0; i < 120 && Take(.5f) == ArmState.Searching; i++) { }
+            var tip = hand.ThumbToTip;
+            bool held = hand.State == ArmState.Held, same = held;
+            var axis = tube.At(.5f).Way;
+            var pose = hand.Pose;
+            Vector3 Root(int f) => ArmPose.FingerSweep(s.Rig, s.Frame, f, 0, pose.Grip[f], pose.WristAt, pose.Hand, pose.Opposed).A;
+            bool points = Vector3.Dot(Root(ArmRig.Fingers - 1) - Root(ArmRig.Fingers - 2), axis) > 0;
+            check($"{s} automatic grip, reversed {reverse}: follows the arm from either end",
+                held && points == tip && tip != first, $"{hand.State}, thumb to tip {tip}, measured {points}");
+            first = tip;
+            if (!held) continue;
+            for (int i = 0; i < 120; i++)
+            {
+                held &= Take(.5f + .12f * MathF.Sin(i * .1f)) == ArmState.Held && hand.ThumbToTip == tip;
+                var made = ArmGrasp.Build(s.Rig, s.Frame, tube, hand.Along, hand.Tell());
+                same &= made.Reaches && made.Hand == hand.Pose.Hand && made.WristAt == hand.Pose.WristAt;
+            }
+            check($"{s} automatic grip, reversed {reverse}: steady thumb and matching replay", held && same, $"held {held}, same {same}");
+            check($"{s} a fixed thumb replaces automatic grip", hand.Tube(s.Frame, tube, .5f, !tip, s.Points, s.Own, default, dt) == ArmState.Searching,
+                hand.State.ToString());
+        }
+
+        // Both wraps fit here. Put a narrow obstruction across the preferred thumb's path
+        // all the way around the tube. The other wrap still has its own clearance.
+        tube = TubeOf(s, new(0, .86f, .1f), new(0, .9f, .28f), 0);
+        bool Pick(IBodyClearance body)
+        {
+            hand.Release();
+            for (int i = 0; i < 10 && hand.TubeFree(s.Frame, tube, .45f, body, s.Own, default, dt, int.MaxValue) == ArmState.Searching; i++) { }
+            return hand.State == ArmState.Held;
+        }
+        bool clear = Pick(s.Points), preferred = hand.ThumbToTip;
+        var p = hand.Pose;
+        var thumb = ArmPose.FingerSweep(s.Rig, s.Frame, ArmRig.Fingers - 1, 0, p.Grip[ArmRig.Fingers - 1], p.WristAt, p.Hand, true);
+        var way = tube.At(.45f).Way;
+        var ridge = new Says(s.Points, (limb, room) =>
+            MathF.Abs(Vector3.Dot(limb.A - thumb.A, way)) < .001f && MathF.Abs(Vector3.Dot(limb.B - thumb.B, way)) < .001f
+                ? new(-.1f, 0, default, Quality.ProvenInside) : room);
+        check($"{s} automatic grip avoids an obstruction on the preferred thumb side", clear && Pick(ridge) && preferred != hand.ThumbToTip,
+            $"{hand.State}, thumb to tip {preferred} then {hand.ThumbToTip}");
     }
 
     static void DirectedGrasps(Action<string, bool, string> check, Scene s)

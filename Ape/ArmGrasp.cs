@@ -229,7 +229,7 @@ public sealed class ArmGrasp {
     readonly ArmRig rig;
     bool changed;
     float lastAt, lastSpeed;
-    readonly GraspSetting[] option = new GraspSetting[Arounds * Hooks * Swings * 9];
+    readonly (GraspSetting Setting, bool ToTip)[] option = new (GraspSetting, bool)[Arounds * Hooks * Swings * 9];
     readonly float[] cost = new float[Arounds * Hooks * Swings * 9];
     // Per hand of a search, which many arms share: what it costs to be in the body as it is, and its least room. NaN: not asked yet.
     readonly float[] handCost = new float[Arounds * Hooks], handRoom = new float[Arounds * Hooks];
@@ -241,7 +241,7 @@ public sealed class ArmGrasp {
     float since, refusedAt, bestCost, foundAt;
     Kind kind;
     GraspSetting setting, aim, goal; // what is held, what it goes toward, and what that goes toward: so it starts as softly as it stops
-    GraspSetting found;         // a search can be in progress while the old grasp is still held
+    int foundIndex;             // a search can be in progress while the old grasp is still held
     GraspSetting? previous;     // the last grip before a replacement, in case the new one runs out of reach
     float retry;                // seconds left before trying to replace a buried arm again
     int move;                   // the step from the goal to try next
@@ -250,6 +250,7 @@ public sealed class ArmGrasp {
     // What is held, and the place along the tube or the depth asked for, now and the frame before. Along: where the hand is made. Back: how far along the way in the
     // hand with a finger in is from where the depth has it, metres, and was a frame ago. HoldAt: how the held hand lies on what it holds.
     GraspTube? tube;
+    bool? requestedTip;
     bool toTip;
     Vector3 radial;
     (float At, float? Around) weighed; // preference used for the search list or the first end of a stroke
@@ -268,6 +269,8 @@ public sealed class ArmGrasp {
     public bool Regrip { get; init; }
     /// <summary>The held choices.</summary>
     public GraspSetting Setting => setting;
+    /// <summary>While holding a tube, whether the thumb points along it toward the tip.</summary>
+    public bool ThumbToTip => toTip;
     /// <summary>
     /// Where the held hand is: the share along the tube, or the depth. The one asked for, or as near to it as the arm's length and
     /// joints allow. A finger that draws out less than asked, bent as far as it goes, does not count: its end is inside.
@@ -327,15 +330,25 @@ public sealed class ArmGrasp {
         ReadOnlySpan<Part> tubeParts, float seconds, int queries = 60) =>
         TubeToward(frame, tube, share, thumbToTip, default, body, own, tubeParts, seconds, queries);
 
+    /// <summary>Take the easiest grip around a tube with either thumb direction. Keep that direction while held.</summary>
+    public ArmState TubeFree(in ArmFrame frame, GraspTube tube, float share, IBodyClearance body, ReadOnlySpan<Part> own,
+        ReadOnlySpan<Part> tubeParts, float seconds, int queries = 60) =>
+        AskTube(frame, tube, share, null, default, body, own, tubeParts, seconds, queries);
+
     /// <summary>
     /// As <see cref="Tube"/>, with a preferred direction from the tube's axis toward the palm, in the common space.
     /// A zero vector or one along the tube leaves the choice to the arm.
     /// </summary>
     public ArmState TubeToward(in ArmFrame frame, GraspTube tube, float share, bool thumbToTip, Vector3 preferredRadial, IBodyClearance body, ReadOnlySpan<Part> own,
-        ReadOnlySpan<Part> tubeParts, float seconds, int queries = 60) {
+        ReadOnlySpan<Part> tubeParts, float seconds, int queries = 60) =>
+        AskTube(frame, tube, share, thumbToTip, preferredRadial, body, own, tubeParts, seconds, queries);
+
+    ArmState AskTube(in ArmFrame frame, GraspTube tube, float share, bool? thumbToTip, Vector3 preferredRadial, IBodyClearance body, ReadOnlySpan<Part> own,
+        ReadOnlySpan<Part> tubeParts, float seconds, int queries) {
         Queries = 0;
-        if (kind != Kind.Tube || toTip != thumbToTip) Release();
-        (kind, this.tube, asked, toTip) = (Kind.Tube, tube, Math.Clamp(share, 0, 1), thumbToTip);
+        if (kind != Kind.Tube || requestedTip != thumbToTip) Release();
+        (kind, this.tube, asked, requestedTip) = (Kind.Tube, tube, Math.Clamp(share, 0, 1), thumbToTip);
+        if (thumbToTip is bool tip) toTip = tip;
         if (!frame.IsValid || tube.Count < 2 || !float.IsFinite(share)) return State = ArmState.None;
         radial = preferredRadial;
         if (searching || held && half) {
@@ -907,27 +920,35 @@ public sealed class ArmGrasp {
         searching = false;
         (along, back) = (asked, 0);
         Search(frame, body, 0);
-        var grips = new Dictionary<float, Grip>();
+        var grips = new Dictionary<(float, bool), Grip>();
         least = float.NegativeInfinity;
         int best = 0;
         for (int i = 0; i < options; i++) {
-            var pose = Bare(frame, option[i], out var grip);
+            var choice = SelectOption(i);
+            var pose = Bare(frame, choice, out var grip);
             // Wrapped once for all the arms of a hand.
-            if (kind == Kind.Tube && pose.Reaches && !grips.TryGetValue(option[i].Around, out grip)) {
+            var key = (choice.Around, toTip);
+            if (kind == Kind.Tube && pose.Reaches && !grips.TryGetValue(key, out grip)) {
                 Wrap(rig, frame, tube!, pose.WristAt, pose.Hand, ref grip);
-                grips[option[i].Around] = grip;
+                grips[key] = grip;
             }
             InBody(frame, pose, grip, body, float.PositiveInfinity, least, out float room);
             if (room > least) (least, best) = (room, i);
         }
         var text = $"{options} choices";
-        if (options > 0) text += $", least in the body {Why(frame, option[best], body)}";
-        for (int i = 0; i < Math.Min(show, options); i++) text += $"; {Why(frame, option[i], body)}";
+        if (options > 0) text += $", least in the body {Why(frame, SelectOption(best), body)}";
+        for (int i = 0; i < Math.Min(show, options); i++) text += $"; {Why(frame, SelectOption(i), body)}";
         Release();
         return text;
     }
 
     // ---- searching
+
+    // Sorting and the per-frame query limit separate a hand's construction from its clearance tests.
+    GraspSetting SelectOption(int index) {
+        toTip = option[index].ToTip;
+        return option[index].Setting;
+    }
 
     ArmState Search(in ArmFrame frame, IBodyClearance body, int queries) {
         if (!searching) (searching, built, pickup, tries) = (true, false, 0, 0);
@@ -940,9 +961,12 @@ public sealed class ArmGrasp {
             // Every choice the joints allow, the most comfortable first. No body query.
             options = 0;
             weighed = (along, Preferred(frame, along));
-            int bends = kind == Kind.Finger ? Hooks : 1;
+            // A regrip can move the elbow and palm, but mustn't turn a held hand over mid-stroke.
+            bool either = kind == Kind.Tube && requestedTip == null && !held;
+            int shapes = kind == Kind.Finger ? Hooks : either ? 2 : 1;
             for (int a = 0; a < Arounds; a++)
-                for (int k = 0; k < bends; k++) {
+                for (int k = 0; k < shapes; k++) {
+                    if (either) toTip = k == 0;
                     Grip grip = default;
                     var hand = new GraspSetting((a - Arounds / 2) * 360f / Arounds, kind == Kind.Finger ? hooks[k] : 0, 0, 0, 0);
                     if (!Hand(frame, hand, out var wrist, out var turn, ref grip, false)) continue;
@@ -951,7 +975,7 @@ public sealed class ArmGrasp {
                             var s = hand with { Swing = (i - Swings / 2) * 10, Raise = c.X, Forward = c.Y };
                             var pose = ArmPose.Build(rig, frame, wrist, turn, new(0, s.Swing, s.Raise, s.Forward));
                             if (!Easy(pose)) continue;
-                            option[options] = s;
+                            option[options] = (s, toTip);
                             cost[options++] = Cost(s, pose, weighed.Around);
                         }
                 }
@@ -973,9 +997,11 @@ public sealed class ArmGrasp {
         int used = Queries;
         for (int tried = 0; next < options && cost[next] < bestCost; tried++) {
             if (Queries - used + tried >= queries) return ArmState.Searching;
-            var s = option[next];
+            var s = SelectOption(next);
             float at = cost[next++];
-            int h = ((int)MathF.Round(s.Around * Arounds / 360) + Arounds / 2) * Hooks + (kind == Kind.Finger ? Array.IndexOf(hooks, s.Knuckle) : 0);
+            // Opposite wraps at the same angle have different wrists and different clearances.
+            int shape = kind == Kind.Finger ? Array.IndexOf(hooks, s.Knuckle) : toTip ? 0 : 1;
+            int h = ((int)MathF.Round(s.Around * Arounds / 360) + Arounds / 2) * Hooks + shape;
             if (handRoom[h] < floor && !float.IsNaN(handCost[h]) || at + handCost[h] >= bestCost) {
                 tried--;
                 continue;
@@ -996,12 +1022,12 @@ public sealed class ArmGrasp {
             if (held && (room < floor || !(at + price < bestCost) || !Ends(frame, body, s))) continue;
             bool clear = handCost[h] + price == 0;
             if (clear && Clear(frame, s, body)) {
-                (found, foundAt) = (s, along);
+                (foundIndex, foundAt) = (next - 1, along);
                 return Begin(frame, body);
             }
             // As good as clear, but not proven.
             at += clear ? Worth : price;
-            if (room >= floor && at < bestCost) (found, bestCost, foundAt) = (s, at, along);
+            if (room >= floor && at < bestCost) (foundIndex, bestCost, foundAt) = (next - 1, at, along);
         }
         return float.IsFinite(bestCost) ? Begin(frame, body) : Refuse();
     }
@@ -1035,6 +1061,7 @@ public sealed class ArmGrasp {
     // What was found may be some calls old, and the stroke has gone on: held where it is asked for, or short of that as a held hand is.
     // Where the joints allow neither any more, the choices are listed anew.
     ArmState Begin(in ArmFrame frame, IBodyClearance body) {
+        var found = SelectOption(foundIndex);
         var (was, to) = kind == Kind.Tube ? (foundAt, pickup >= 2 ? foundAt : asked) : (0, 0);
         if (held) {
             if (!Fits(frame, body, found, along) || !Ends(frame, body, found)) return Refuse();
