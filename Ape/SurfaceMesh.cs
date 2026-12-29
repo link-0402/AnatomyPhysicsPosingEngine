@@ -282,30 +282,36 @@ public sealed class SurfaceMesh {
         return back;
     }
 
-    // (a grid of cells as big as the weld distance: a vertex near one before it is in its cell or one next to it)
+    // (a grid of cells as big as the weld distance: a vertex near one before it is in its cell or one next to it. They're kept
+    // by blocks of 16 cells a side, as those 27 cells mostly lie in one block: one look instead of 27, for each of 190,000 vertices)
     internal static int[] WeldAll(Vector3[] rest) {
         var n = rest.Length;
         var weld = new int[n];
         var next = new int[n];
-        var cells = new Dictionary<(int, int, int), int>();
+        var last = new int[BitOperations.RoundUpToPowerOf2((uint)n + 1)];   // (each block's last vertex. Blocks may share a place: each vertex's own cell is looked at)
+        Array.Fill(last, -1);
         static int Cell(float x) => (int)MathF.Floor(Math.Clamp(x / WeldDistance, -1e9f, 1e9f));
+        int Block(int x, int y, int z) => (int)(((uint)x * 73856093u ^ (uint)y * 19349663u ^ (uint)z * 83492791u) * 2654435769u >> 7) & (last.Length - 1);
         for(var v = 0; v < n; v++) {
             weld[v] = v;
-            next[v] = -1;
             var p = rest[v];
             if(!Finite(p)) continue;
             int cx = Cell(p.X), cy = Cell(p.Y), cz = Cell(p.Z);
-            var found = -1;
-            for(var dx = -1; dx <= 1 && found < 0; dx++)
-                for(var dy = -1; dy <= 1 && found < 0; dy++)
-                    for(var dz = -1; dz <= 1 && found < 0; dz++) {
-                        if(!cells.TryGetValue((cx + dx, cy + dy, cz + dz), out var w)) continue;
-                        for(; w >= 0; w = next[w])
-                            if(Vector3.DistanceSquared(rest[w], p) <= WeldDistance * WeldDistance) { found = w; break; }
-                    }
+            // (of several near it: the one in the first cell, x before y before z, and there the last)
+            int found = -1, order = 27;
+            for(var x = (cx - 1) >> 4; x <= (cx + 1) >> 4; x++)
+                for(var y = (cy - 1) >> 4; y <= (cy + 1) >> 4; y++)
+                    for(var z = (cz - 1) >> 4; z <= (cz + 1) >> 4; z++)
+                        for(var w = last[Block(x, y, z)]; w >= 0; w = next[w]) {
+                            if(Vector3.DistanceSquared(rest[w], p) > WeldDistance * WeldDistance) continue;
+                            int dx = Cell(rest[w].X) - cx + 1, dy = Cell(rest[w].Y) - cy + 1, dz = Cell(rest[w].Z) - cz + 1;
+                            if(dx is < 0 or > 2 || dy is < 0 or > 2 || dz is < 0 or > 2) continue;
+                            var at = dx * 9 + dy * 3 + dz;
+                            if(at < order || at == order && w > found) (found, order) = (w, at);
+                        }
             if(found >= 0) { weld[v] = found; continue; }
-            next[v] = cells.TryGetValue((cx, cy, cz), out var head) ? head : -1;
-            cells[(cx, cy, cz)] = v;
+            ref var head = ref last[Block(cx >> 4, cy >> 4, cz >> 4)];
+            (next[v], head) = (head, v);
         }
         return weld;
     }

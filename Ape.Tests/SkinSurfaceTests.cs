@@ -21,8 +21,34 @@ static class SkinSurfaceTests {
 
     private static void Check(bool ok, string what) => check(what, ok, "");
 
+    // Every vertex against all before it: near one, it's welded to it - of several to the one in the first cell round it, and there the last.
+    private static void Welds() {
+        const float near = SurfaceMesh.WeldDistance;
+        var random = new Random(5);
+        float Any(float most) => (random.NextSingle() * 2 - 1) * most;
+        var rest = new Vector3[4000];
+        for(var v = 0; v < rest.Length; v++)
+            rest[v] = v < 400 ? new(Any(0.004f), Any(0.004f), Any(0.004f)) : v % 500 == 0 ? new(float.NaN, 0, 0)
+                : rest[random.Next(v)] + new Vector3(Any(near), Any(near), Any(near)) * (v % 3);
+        static (int X, int Y, int Z) Cell(Vector3 p) => ((int)MathF.Floor(p.X / near), (int)MathF.Floor(p.Y / near), (int)MathF.Floor(p.Z / near));
+        var expected = new int[rest.Length];
+        for(var v = 0; v < rest.Length; v++) {
+            int found = v, order = 27;
+            for(var w = 0; w < v; w++) {
+                if(expected[w] != w || !(Vector3.DistanceSquared(rest[w], rest[v]) <= near * near)) continue;
+                var (a, b) = (Cell(rest[w]), Cell(rest[v]));
+                var (x, y, z) = (a.X - b.X + 1, a.Y - b.Y + 1, a.Z - b.Z + 1);
+                if(x is >= 0 and <= 2 && y is >= 0 and <= 2 && z is >= 0 and <= 2 && x * 9 + y * 3 + z <= order) (found, order) = (w, x * 9 + y * 3 + z);
+            }
+            expected[v] = found;
+        }
+        var alone = expected.Where((w, v) => w == v).Count();
+        Check(alone is > 500 and < 3500 && SurfaceMesh.WeldAll(rest).SequenceEqual(expected), $"weld: each vertex goes to the one near it that comes first ({alone} of {rest.Length} stay their own)");
+    }
+
     public static void Run(Action<string, bool, string> to) {
         check = to;
+        Welds();
         Orientation();
         TwoSided();
         Hits();

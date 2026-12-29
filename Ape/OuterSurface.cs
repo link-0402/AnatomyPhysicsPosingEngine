@@ -1,4 +1,5 @@
 using System.Numerics;
+using System.Runtime.Intrinsics;
 
 namespace Ape;
 
@@ -14,7 +15,7 @@ public sealed class OuterSurface {
 
     public readonly SurfaceMesh Mesh;
     private readonly Func<int, bool> covers;
-    private readonly Dictionary<(int, int, int), List<int>> cells = new();
+    private readonly Cells cells;           // (the triangles that cover, by the cells their boxes reach into, with a ball round each: middle and radius)
     // per welded vertex: the nearest layer along its normal and against it (a triangle, -1 none), and the ways onto other pieces
     private readonly int[] over, under, bridgeStart, bridges;
 
@@ -31,45 +32,56 @@ public sealed class OuterSurface {
         Mesh = mesh;
         this.covers = covers ?? (_ => true);
         var count = mesh.Rest.Length;
+        var inCells = new Cells.Maker();
         for(var t = 0; t < mesh.TriCount; t++) {
             if(!this.covers(mesh.Tri[t * 3])) continue;
             var (a, b, c) = mesh.Corners(t);
-            var (low, high) = (CellOf(Vector3.Min(a, Vector3.Min(b, c))), CellOf(Vector3.Max(a, Vector3.Max(b, c))));
+            var (least, most) = (Vector3.Min(a, Vector3.Min(b, c)), Vector3.Max(a, Vector3.Max(b, c)));
+            var ball = new Vector4((least + most) / 2, Vector3.Distance(least, most) / 2 + 1e-4f);   // (a hair larger, for rounding)
+            var (low, high) = (CellOf(least), CellOf(most));
             for(var x = low.X; x <= high.X; x++)
                 for(var y = low.Y; y <= high.Y; y++)
-                    for(var z = low.Z; z <= high.Z; z++) {
-                        if(!cells.TryGetValue((x, y, z), out var list)) cells[(x, y, z)] = list = new();
-                        list.Add(t);
-                    }
+                    for(var z = low.Z; z <= high.Z; z++) inCells.Add(x, y, z, t, ball);
         }
+        cells = inCells.Make();
         (over, under, bridgeStart) = (new int[count], new int[count], new int[count + 1]);
         (distance, seen, seenSign) = (new float[count], new int[count], new sbyte[count]);
-        var corners = new Dictionary<(int, int, int), List<int>>();
+        inCells = new();
         for(var v = 0; v < count; v++) {
             if(mesh.Weld[v] != v || mesh.Piece[v] < 0 || !this.covers(v)) continue;
-            var cell = CellOf(mesh.Rest[v]);
-            if(!corners.TryGetValue(cell, out var list)) corners[cell] = list = new();
-            list.Add(v);
+            var (x, y, z) = CellOf(mesh.Rest[v]);
+            inCells.Add(x, y, z, v, new(mesh.Rest[v], mesh.Piece[v]));
         }
+        var corners = inCells.Make();
         var ways = new List<int>();
-        var near = new List<(float Distance, int Vertex)>();
+        Span<(float Distance, int Vertex)> near = stackalloc (float, int)[BridgesMost];   // (the nearest so far, nearest first)
         for(var v = 0; v < count; v++) {
             bridgeStart[v] = ways.Count;
             over[v] = under[v] = -1;
             if(mesh.Weld[v] != v || mesh.Piece[v] < 0 || mesh.Normal[v] == Vector3.Zero) continue;
             var (at, normal) = (mesh.Rest[v], mesh.Normal[v]);
-            over[v] = LayerAt(at, normal, v, out _);
-            under[v] = LayerAt(at, -normal, v, out _);
+            over[v] = LayerAt(at, normal, v, Layer, out _, out under[v]);
             if(!this.covers(v)) continue;
-            near.Clear();
+            var some = 0;
             var middle = CellOf(at);
+            var piece = Vector256.Create((float)mesh.Piece[v]);
             for(var n = 0; n < 27; n++) {
-                if(!corners.TryGetValue((middle.X + n / 9 - 1, middle.Y + n / 3 % 3 - 1, middle.Z + n % 3 - 1), out var list)) continue;
-                foreach(var w in list)
-                    if(mesh.Piece[w] != mesh.Piece[v] && Vector3.Distance(at, mesh.Rest[w]) is var d && d <= Layer) near.Add((d, w));
+                var (from, to) = corners.At(middle.X + n / 9 - 1, middle.Y + n / 3 % 3 - 1, middle.Z + n % 3 - 1);
+                for(var k = from; k < to; k += Cells.Wide) {
+                    var (x, y, z, its) = corners.From(k, at);
+                    var most = some < BridgesMost ? Layer : near[some - 1].Distance;
+                    var maybe = Vector256.LessThanOrEqual(x * x + y * y + z * z, Vector256.Create(most * most * 1.0001f)) & ~Vector256.Equals(its, piece);
+                    for(var lanes = Cells.Lanes(maybe, to - k); lanes != 0; lanes &= lanes - 1) {
+                        var w = corners.All[k + BitOperations.TrailingZeroCount(lanes)];
+                        var one = (Distance: Vector3.Distance(at, mesh.Rest[w]), Vertex: w);
+                        if(!(one.Distance <= Layer) || some == BridgesMost && one.CompareTo(near[some - 1]) >= 0) continue;
+                        var i = some < BridgesMost ? some++ : some - 1;
+                        for(; i > 0 && one.CompareTo(near[i - 1]) < 0; i--) near[i] = near[i - 1];
+                        near[i] = one;
+                    }
+                }
             }
-            near.Sort();
-            for(var i = 0; i < Math.Min(near.Count, BridgesMost); i++) ways.Add(near[i].Vertex);
+            for(var i = 0; i < some; i++) ways.Add(near[i].Vertex);
         }
         bridgeStart[count] = ways.Count;
         bridges = ways.ToArray();
@@ -78,22 +90,82 @@ public sealed class OuterSurface {
     private static (int X, int Y, int Z) CellOf(Vector3 p) =>
         ((int)MathF.Floor(p.X / Layer), (int)MathF.Floor(p.Y / Layer), (int)MathF.Floor(p.Z / Layer));
 
-    // (the nearest triangle within a layer's distance that way, lying about square to it. vertex: its own triangles left out)
-    private int LayerAt(Vector3 at, Vector3 way, int vertex, out float nearest) {
-        var found = -1;
+    // (the nearest triangle within a layer's distance that way, lying about square to it, and the nearest behind, no further than
+    // back. vertex: its own triangles left out)
+    private int LayerAt(Vector3 at, Vector3 way, int vertex, float back, out float nearest, out int behind) {
+        var found = behind = -1;
         nearest = Layer;
-        var end = at + way * Layer;
-        var (low, high) = (CellOf(Vector3.Min(at, end)), CellOf(Vector3.Max(at, end)));
+        var (start, end) = (at - way * back, at + way * Layer);
+        var (low, high) = (CellOf(Vector3.Min(start, end)), CellOf(Vector3.Max(start, end)));
         for(var x = low.X; x <= high.X; x++) for(var y = low.Y; y <= high.Y; y++) for(var z = low.Z; z <= high.Z; z++) {
-            if(!cells.TryGetValue((x, y, z), out var list)) continue;
-            foreach(var t in list) {
-                if(vertex >= 0 && (Mesh.Weld[Mesh.Tri[t * 3]] == vertex || Mesh.Weld[Mesh.Tri[t * 3 + 1]] == vertex || Mesh.Weld[Mesh.Tri[t * 3 + 2]] == vertex)) continue;
-                if(!Mesh.Crosses(at, way, t, out var along) || !(along > 2e-4f && along < nearest)) continue;
-                if(MathF.Abs(Vector3.Dot(Mesh.FaceNormal(t), way)) < 0.2f) continue;
-                (found, nearest) = (t, along);
+            var (from, to) = cells.At(x, y, z);
+            for(var k = from; k < to; k += Cells.Wide) {
+                // (most in a cell are nowhere near the line: only those whose ball it comes through are looked at)
+                var (offX, offY, offZ, radius) = cells.From(k, at);
+                var ahead = offX * way.X + offY * way.Y + offZ * way.Z;
+                var maybe = Vector256.LessThanOrEqual(offX * offX + offY * offY + offZ * offZ - ahead * ahead, radius * radius) &
+                            Vector256.GreaterThanOrEqual(ahead + radius, Vector256.Create(-back)) & Vector256.LessThanOrEqual(ahead - radius, Vector256.Create(nearest));
+                for(var lanes = Cells.Lanes(maybe, to - k); lanes != 0; lanes &= lanes - 1) {
+                    var t = cells.All[k + BitOperations.TrailingZeroCount(lanes)];
+                    if(!Mesh.Crosses(at, way, t, out var along) || !(MathF.Abs(along) > 2e-4f && along > -back && along < nearest)) continue;
+                    if(vertex >= 0 && (Mesh.Weld[Mesh.Tri[t * 3]] == vertex || Mesh.Weld[Mesh.Tri[t * 3 + 1]] == vertex || Mesh.Weld[Mesh.Tri[t * 3 + 2]] == vertex)) continue;
+                    if(MathF.Abs(Vector3.Dot(Mesh.FaceNormal(t), way)) < 0.2f) continue;
+                    if(along > 0) (found, nearest) = (t, along);
+                    else (behind, back) = (t, -along);
+                }
             }
         }
         return found;
+    }
+
+    /// <summary>Numbers by the cell of space they're in: a cell's are a stretch of All, in the order they came, each with a spot
+    /// and one value more. Those lie side by side, to look at eight at once.</summary>
+    private sealed class Cells {
+        public const int Wide = 8;
+        public readonly int[] All;
+        private readonly Dictionary<long, int> which;
+        private readonly int[] start;
+        private readonly float[] x, y, z, more;
+
+        private Cells(Dictionary<long, int> which, int[] start, List<(int Cell, int Number, Vector4 With)> put) {
+            (this.which, this.start, All) = (which, start, new int[put.Count]);
+            var length = put.Count + Wide - 1;   // (eight can be read from the last one on)
+            (x, y, z, more) = (new float[length], new float[length], new float[length], new float[length]);
+            var next = start.AsSpan(0, which.Count).ToArray();
+            foreach(var (c, number, with) in put) {
+                var k = next[c]++;
+                (All[k], x[k], y[k], z[k], more[k]) = (number, with.X, with.Y, with.Z, with.W);
+            }
+        }
+
+        /// <summary>Eight from the k-th on: how far their spots are from one, and their value.</summary>
+        public (Vector256<float> X, Vector256<float> Y, Vector256<float> Z, Vector256<float> More) From(int k, Vector3 at) =>
+            (Vector256.Create(x, k) - Vector256.Create(at.X), Vector256.Create(y, k) - Vector256.Create(at.Y), Vector256.Create(z, k) - Vector256.Create(at.Z), Vector256.Create(more, k));
+
+        /// <summary>A bit for each of the eight that is one, and among the first so many.</summary>
+        public static uint Lanes(Vector256<float> ones, int count) => ones.ExtractMostSignificantBits() & (count < Wide ? (1u << count) - 1 : 0xff);
+
+        private static long Key(int x, int y, int z) => (x & 0x1fffffL) << 42 | (y & 0x1fffffL) << 21 | z & 0x1fffffL;
+
+        public (int From, int To) At(int x, int y, int z) => which.TryGetValue(Key(x, y, z), out var c) ? (start[c], start[c + 1]) : default;
+
+        public sealed class Maker {
+            private readonly Dictionary<long, int> which = new();
+            private readonly List<(int Cell, int Number, Vector4 With)> put = new();
+
+            public void Add(int x, int y, int z, int number, Vector4 with) {
+                var key = Key(x, y, z);
+                if(!which.TryGetValue(key, out var c)) which[key] = c = which.Count;
+                put.Add((c, number, with));
+            }
+
+            public Cells Make() {
+                var start = new int[which.Count + 1];
+                foreach(var one in put) start[one.Cell + 1]++;
+                for(var c = 0; c < which.Count; c++) start[c + 1] += start[c];
+                return new(which, start, put);
+            }
+        }
     }
 
     private bool IsSheet(int vertex) => Mesh.Piece[vertex] is var p && p >= 0 && Mesh.Sheet[p];
@@ -109,7 +181,7 @@ public sealed class OuterSurface {
         for(var k = 0; k < 4; k++) {
             var at = Mesh.RestAt(tri, bary);
             var outward = Mesh.FaceNormal(tri) * sign;
-            var layer = LayerAt(at, outward, -1, out var along);
+            var layer = LayerAt(at, outward, -1, 0, out var along, out _);
             if(!Covers(layer, outward)) break;
             var (a, b, c) = Mesh.Corners(layer);
             (tri, bary) = (layer, SurfaceMesh.ClosestOn(at + outward * along, a, b, c));
@@ -129,7 +201,7 @@ public sealed class OuterSurface {
         vertices.Clear();
         if((uint)tri >= (uint)Mesh.TriCount || !(reach >= 0) || !covers(Mesh.Tri[tri * 3])) return false;
         var outward = Mesh.FaceNormal(tri) * sign;
-        if(Covers(LayerAt(Mesh.RestAt(tri, bary), outward, -1, out _), outward)) return false;
+        if(Covers(LayerAt(Mesh.RestAt(tri, bary), outward, -1, 0, out _, out _), outward)) return false;
         lock(walkLock) {
             if(++round == int.MaxValue) { Array.Clear(seen); round = 1; }
             queue.Clear();
