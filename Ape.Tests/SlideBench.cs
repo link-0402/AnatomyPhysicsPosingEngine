@@ -132,7 +132,7 @@ static class SlideBench
                 line.Wrist = MathF.Max(line.Wrist, Vector3.Distance(pose.WristAt, last.WristAt));
                 moves.Add(elbow * 1000);
                 last = pose;
-                foreach (var (sweep, press, _) in ArmBench.Limbs(s, pose))
+                foreach (var (sweep, press, _) in ArmBench.Limbs(s, pose, s.Frame, slide.Solver.Soft))
                     if (ArmBench.Room(s, sweep, press) < 0 && s.Truth.Gap(sweep, press) + press < 0) line.Bad++;
                 if (held.Count > 0)
                 {
@@ -224,7 +224,7 @@ static class SlideBench
             void Deep()
             {
                 // (at an open edge the mesh tells no side)
-                foreach (var (sweep, press, _) in ArmBench.Limbs(s, slide.Solver.Pose))
+                foreach (var (sweep, press, _) in ArmBench.Limbs(s, slide.Solver.Pose, s.Frame, slide.Solver.Soft))
                     if (s.Truth.Gap(sweep, press) + press is < 0 and var past && s.Truth.Gap(sweep, press, true) + press < 0) rows[i].Deep = MathF.Max(rows[i].Deep, -past);
             }
         });
@@ -308,7 +308,7 @@ static class SlideBench
                 if (slides[i].Switched) over[i]++;
                 bool deep = false;
                 if (state == ArmState.Held)
-                    foreach (var (sweep, press, _) in ArmBench.Limbs(s, slides[i].Solver.Pose, frame)) deep |= ArmBench.Room(s, sweep, press) < -.0005f;
+                    foreach (var (sweep, press, _) in ArmBench.Limbs(s, slides[i].Solver.Pose, frame, slides[i].Solver.Soft)) deep |= ArmBench.Room(s, sweep, press) < -.0005f;
                 lock (queries)
                 {
                     queries.Add(slides[i].Queries);
@@ -392,7 +392,7 @@ static class SlideBench
                 var hand = new ArmSlide(s.Rig) { Reach = .15f };
                 bool began = hand.Begin(starts[i], frame, ask, s.Points, s.Own, Tick);
                 var pose = hand.Solver.Pose;
-                bool deep = began && ArmBench.Limbs(s, pose, frame).Any(l => ArmBench.Room(s, l.Sweep, l.Press) < -.0005f);
+                bool deep = began && ArmBench.Limbs(s, pose, frame, hand.Solver.Soft).Any(l => ArmBench.Room(s, l.Sweep, l.Press) < -.0005f);
                 bool gave = Vector3.Distance(hand.Spot, stood.At) > 1e-4f;
                 lock (moved)
                 {

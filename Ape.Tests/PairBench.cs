@@ -89,7 +89,7 @@ static class PairBench
                     slides[i].Release();
                 }
                 if (state[i] != ArmState.Held) return;
-                foreach (var (sweep, press, _) in ArmBench.Limbs(s, slides[i].Solver.Pose, frame))
+                foreach (var (sweep, press, _) in ArmBench.Limbs(s, slides[i].Solver.Pose, frame, slides[i].Solver.Soft))
                     if (ArmBench.Room(s, sweep, press) < -Give) { Interlocked.Increment(ref bad); break; }
             });
         }
@@ -137,7 +137,7 @@ static class PairBench
                 var stood = new ArmAsk(slides[i].Spot, slides[i].Outward);
                 bool near = state != ArmState.Held && ArmBench.Beside(s, stood, held, fingers), gone = state != ArmState.Held && ArmBench.Find(s, stood).State != ArmState.Held;
                 if (state == ArmState.Held)
-                    foreach (var (sweep, press, _) in ArmBench.Limbs(s, slides[i].Solver.Pose, frame))
+                    foreach (var (sweep, press, _) in ArmBench.Limbs(s, slides[i].Solver.Pose, frame, slides[i].Solver.Soft))
                     {
                         deep |= ArmBench.Room(s, sweep, press) < -Give;
                         if (truth != null && i % 4 == 0) past = MathF.Min(past, truth.Gap(sweep, press, true) + press);

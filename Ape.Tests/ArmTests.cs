@@ -7,6 +7,12 @@ static partial class ArmTests
     static readonly (Vector3 At, Vector3 Size) Torso = (new(0, 1.1f, 0), new(.135f, .36f, .095f)), Hips = (new(0, .9f, 0), new(.16f, .17f, .11f)),
         Head = (new(0, 1.58f, 0), new(.08f, .12f, .1f));
 
+    public static void RunStill(Action<string, bool, string> check)
+    {
+        var body = Body();
+        foreach (bool left in new[] { false, true }) Still(check, new Scene(body, left, Matrix4x4.CreateRotationY(1) * Matrix4x4.CreateTranslation(3, 0, -2)));
+    }
+
     public static void Run(Action<string, bool, string> check)
     {
         var body = Body();
@@ -38,6 +44,7 @@ static partial class ArmTests
             TakingOver(check, s);
             SomebodyElse(check, s);
             Resting(check, s);
+            Still(check, s);
             Paying(check, s);
             Lying(check, s);
             Leaning(check, s);
@@ -659,6 +666,93 @@ static partial class ArmTests
         check($"{s} takes another surface after a release", Ask(other, upright, near2, 60) == ArmState.Held, other.Solver.State.ToString());
         Ask(other, upright, near2 with { Spot = near2.Spot + near2.Outward * .001f }, 200);
         check($"{s} is not at an edge once it is there", !other.AtEdge, $"{other.AtEdge}");
+    }
+
+    /// <summary>Hands that are left alone while the body sways as in an emote. Each stays as it lies once it has been through a few rounds. The mouse takes it along as ever.</summary>
+    static void Still(Action<string, bool, string> check, Scene s)
+    {
+        const float tick = 1 / 60f, loop = 1.8f;
+        const int still = 540, watched = 216; // two rounds of the emote
+        var live = new ClearanceFrame(new BodySnapshot(new BodyPose(1, s.Body, s.Model, Vector3.One, Matrix4x4.Identity)));
+        var skin = new PointSurface(live.Snapshot);
+        skin.Rebind(s.Own);
+        ArmFrame Sway(float a)
+        {
+            var model = Leant(s, .1f * MathF.Sin(a), .12f * MathF.Cos(a), .1f * MathF.Sin(a));
+            live.Bind([new(1, model, Vector3.One, Matrix4x4.Identity)]);
+            skin.Rebind(s.Own);
+            return s.Rig.Read(model, Matrix4x4.Identity);
+        }
+        List<(SkinAnchor On, ArmSlide Slide)> hands = [];
+        var frame = Sway(0);
+        // The least room of the palm and the fingers, with what a moving hand may press in.
+        float Room(in ArmPose pose)
+        {
+            float least = 1;
+            for (int i = -ArmRig.PalmLimbs; i < ArmRig.Fingers * 2; i++)
+            {
+                var sweep = i < 0 ? ArmPose.PalmSweep(s.Rig, frame, ~i, pose.WristAt, pose.Hand) : ArmPose.FingerSweep(s.Rig, frame, i / 2, i % 2, pose.Grip[i / 2], pose.WristAt, pose.Hand);
+                var c = skin.Query(sweep, s.Own, .03f);
+                least = MathF.Min(least, c.Gap - c.Error + (i < 0 ? ArmSolver.PalmPress : ArmSolver.HandPress));
+            }
+            return least;
+        }
+        foreach (var part in new[] { Torso, Hips })
+            for (int k = 0; k < 16; k++)
+            {
+                var ask = At(part, new(s.Rig.Out * (k % 4 - 1) * .5f, (k / 4 - 1.5f) * .5f, 1));
+                var slide = new ArmSlide(s.Rig);
+                ArmState state;
+                do state = slide.Update(frame, ask, skin, s.Own, tick); while (state == ArmState.Searching);
+                if (state == ArmState.Held && Vector3.Distance(slide.Spot, ask.Spot) < .003f) hands.Add((skin.Anchor(ask.Spot, ask.Outward), slide));
+            }
+        int lost = 0, over = 0, restless = 0;
+        float bent = 0, lifted = 0, deep = 1;
+        var from = new ArmPose[hands.Count];
+        for (int i = 1; i <= still + watched; i++)
+        {
+            frame = Sway(i * tick / loop * MathF.Tau);
+            for (int h = 0; h < hands.Count; h++)
+            {
+                var (on, slide) = hands[h];
+                var now = skin.Where(on)!.Value;
+                if (slide.Update(frame, new(now.At, now.Facing), skin, s.Own, tick) != ArmState.Held)
+                {
+                    lost++;
+                    slide.Release();
+                    continue;
+                }
+                var pose = slide.Solver.Pose;
+                if (i == still) from[h] = pose;
+                if (i <= still) continue;
+                if (slide.Switched) over++;
+                float most = 0;
+                for (int f = 0; f < ArmRig.Fingers; f++) most = MathF.Max(most, Vector2.Distance(pose.Grip[f], from[h].Grip[f]));
+                if (most > 2 || MathF.Abs(pose.Setting.Lift - from[h].Setting.Lift) > .001f) restless++;
+                (bent, lifted) = (MathF.Max(bent, most), MathF.Max(lifted, MathF.Abs(pose.Setting.Lift - from[h].Setting.Lift)));
+                deep = MathF.Min(deep, Room(pose));
+            }
+        }
+        check($"{s} hands left on a body that sways lie still", hands.Count > 10 && lost == 0 && over == 0 && restless <= hands.Count * watched * .02f && deep > -.0065f,
+            $"{hands.Count} hands, lost {lost}, over to another arm {over} times, not still in {restless} of {hands.Count * watched} frames, a finger by {bent:F1} degrees at most, the palm by {lifted * 1000:F1} mm, {-deep * 1000:F1} mm deeper than a moving one");
+        // And on again with the mouse: as firm as ever.
+        int stuck = 0;
+        float left = 1;
+        foreach (var (on, slide) in hands)
+        {
+            var now = skin.Where(on)!.Value;
+            var to = Vector3.Normalize(Vector3.Cross(now.Facing, Vector3.UnitX));
+            var was = slide.Spot;
+            for (int i = 1; i <= 30; i++)
+            {
+                var at = now.At + to * MathF.Min(i * .004f, .06f);
+                if (skin.Skin(at, now.Facing, .008f) is { } near) at = near.At;
+                slide.Update(frame, new(at, now.Facing), skin, s.Own, tick);
+            }
+            if (slide.Solver.State != ArmState.Held || Vector3.Distance(slide.Spot, was) < .02f) stuck++;
+            else left = MathF.Min(left, Room(slide.Solver.Pose));
+        }
+        check($"{s} and go with the mouse again, no deeper than one that never rested", stuck <= hands.Count / 4 && left > -.001f, $"{stuck} of {hands.Count} stayed behind, {-left * 1000:F1} mm too deep");
     }
 
     /// <summary>The body with its trunk, and all that hangs on it, turned about the waist.</summary>
@@ -1632,7 +1726,8 @@ static partial class ArmTests
                 passed++;
                 if (Vector3.Distance(hand.Spot, points.Where(at.At)!.Value.At) > 1e-4f) gave++;
                 mesh = new(live.Snapshot);
-                if (s.Limbs(hand.Solver.Pose, now).All(l => mesh.Query(l.Sweep, s.Own, l.Press) is var c && c.Quality == Quality.ProvenClear)) clean++;
+                // One that rests may press in a little more.
+                if (s.Limbs(hand.Solver.Pose, now).Select((l, i) => (l.Sweep, Press: l.Press + (i < 3 ? 0 : hand.Solver.Soft))).All(l => mesh.Query(l.Sweep, s.Own, l.Press) is var c && c.Quality == Quality.ProvenClear)) clean++;
                 furthest = MathF.Max(furthest, MathF.Max(Vector3.Distance(hand.Solver.Pose.ElbowAt, pose.ElbowAt), Vector3.Distance(hand.Solver.Pose.WristAt, pose.WristAt)));
             }
             live.Bind(Two(default));

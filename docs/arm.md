@@ -129,6 +129,11 @@ The answer of a `PointSurface` is a few millimetres too near where skin curves, 
 Close to the hole an arm left out of the body leaves, it now and then takes free space for body. A finger that closed into
 such a place goes back to where it was and stays there until the hand has moved 5 mm.
 
+All that is for a hand that goes somewhere. Fitted anew in every frame, a hand that is left on a body in an emote flaps with every crease under it: its fingers bent and
+stretched by up to 290 degrees in five seconds and its palm rose and fell by 28 mm. So a hand **at rest** (`ArmRest`) stays as it lies. The palm and the fingers may press in 6 mm more
+than usual. What is still too much opens that finger, or lifts the palm, by just that much. They come down again, slowly, only by what has been free all along for 2.5 to 5 seconds,
+longer than most emotes take to come round. The arm goes after its best place only when that is more than 8 degrees off. A solver by itself never rests: `ArmSlide` tells it to.
+
 ## Contact at a chosen point
 
 `ArmContact` is an alternative to `ArmSlide` for a specific click. Create one per hand and call `Update(frame, ask, skin, own, seconds, palmOnly)` while searching or holding. It tests wrist placements derived from the measured palm strips, then checks the joints, finger fit and clearance against both bodies. The contacting pad must be within 20 mm of the click. A reach with the fingertips is allowed only when `palmOnly` is false. A refusal has no pose to show.
@@ -183,6 +188,12 @@ smoothed over 8 mm for the place and 20 mm for the way it faces, clothes include
 - **At rest** for 0.3 s with the palm lifted, the arm in the body or the hand a little beside the asked spot, 8 mm or more together, it looks for an arm
   that gains 4 mm, and half as much again as the elbow would swing for it, on the asked spot or where it is. That is a change to another arm like any other: the swing is seen, a few
   millimetres of depth are not. In `Settle`, before the hand is shown, the swing costs nothing.
+- **Left alone.** A hand rests a second after the asked spot last moved over the skin, once it is there. At an edge it rests when it has made no step for 2.5 seconds, 6 at the
+  latest: its arm eases by and by and lets it a little further. The body carrying the spot along doesn't count as a move. From then on its palm and fingers lie still, as in [The grip](#the-grip), and
+  it stays where it is on the skin. It goes on toward the asked spot, when more than 5 mm are left, only after 8 seconds, and to another arm only for one that brings it 3 cm nearer or
+  gains 2 cm in lift and depth that were missing all along. When the body pushes it off its place it stays there, up to a minute when that goes on;
+  once it has been let be for 4 seconds it looks for the arm that brings it back. The first move of the asked spot by 3 mm
+  ends all that: the hand gets firm again at 5 cm a second, the held one half as fast behind the leading one. `Begin` hands the rest over too.
 - **Ever more rarely.** What was looked for in vain is looked for again once the body has stirred, be it by a millimetre: after a second, then after two, and so on up to 16, as long as nobody moves the
   asked spot. Two bodies that sway would else find another arm at every turn and lose it at the next. A spot the hand has lain on since it was last asked for is looked at after 4 seconds at most, and that
   even where the body hasn't moved it: something came in there that may be gone again.
@@ -528,7 +539,7 @@ toward its root needs the palm up, past that body's joints. Low on the front of 
 
 ## Tests
 
-`ArmTests` in the suite uses a made-up body, `grasptests` its grasps alone. The rest needs game data that is not in the repository:
+`ArmTests` in the suite uses a made-up body, `grasptests` its grasps alone and `stilltests` its hands at rest. The rest needs game data that is not in the repository:
 
 ```powershell
 dotnet run --project Ape.Tests -c Release -- arm <recording> [frame] [right|left|cost]
@@ -546,6 +557,7 @@ dotnet run --project Ape.Tests -c Release -- pairoutfits <recording> <folder> [n
 dotnet run --project Ape.Tests -c Release -- lean <recording> [cm] [right|left]
 dotnet run --project Ape.Tests -c Release -- toward <recording> [cm|own]
 dotnet run --project Ape.Tests -c Release -- sway <recording> [cm] [frames]
+dotnet run --project Ape.Tests -c Release -- still <recording> [right|left]
 dotnet run --project Ape.Tests -c Release -- armcost <recording>
 ```
 
@@ -583,3 +595,7 @@ spot the hand ends up, and how long the search takes.
 `sway` leaves hands on the front of a second body 45 and 65 cm ahead, once with both only breathing and once with them shifting about too, and tells how restless they
 are: how often a minute one goes over to another arm, is lost, or moves more than 12 mm in a frame, how far the elbows travel, how far off the spot the hands are, and how far over the skin. It checks
 nothing. Any change to how a hand is held is worth a look at it: what helps a dragged hand can make a resting one fidget.
+
+`still` leaves hands all over the own body while an emote rolls its hips, thighs and spine, not at all, half and in full, and tells how much each of them moves on the skin that carries
+it. On the first body, dancing, the fingers went from 22 degrees a second to 1.2 on the left hand and from 15 to 0.5 on the right by resting, and from 100 and 32 changes to another arm to 8 and 6.
+The palm lies up to 6 mm deeper for it. What the elbow still does is the body carrying the arm.

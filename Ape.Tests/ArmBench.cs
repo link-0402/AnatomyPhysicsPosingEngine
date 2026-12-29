@@ -234,19 +234,20 @@ static class ArmBench
     /// <summary>Every limb of a pose with how deep it may be: the arm's three may press in more than they do where it is clear, the hand's not.</summary>
     internal static IEnumerable<(Sweep Sweep, float Press, string Name)> Limbs(Scene s, ArmPose p) => Limbs(s, p, s.Frame);
 
-    internal static IEnumerable<(Sweep Sweep, float Press, string Name)> Limbs(Scene s, ArmPose p, ArmFrame frame)
+    /// <param name="soft">What a hand at rest may press in more.</param>
+    internal static IEnumerable<(Sweep Sweep, float Press, string Name)> Limbs(Scene s, ArmPose p, ArmFrame frame, float soft = 0)
     {
         yield return (p.UpperSweep(s.Rig, frame), ArmSolver.Buried, "upper arm");
         yield return (p.ForeSweep(s.Rig, frame), ArmSolver.Buried, "forearm");
         yield return (p.WristSweep(s.Rig, frame), ArmSolver.Buried, "wrist");
         int n = 0;
-        foreach (var sweep in HandSweeps(s, p.WristAt, p.Hand, p.Grip, frame)) yield return (sweep, n++ < ArmRig.PalmLimbs ? ArmSolver.PalmPress : ArmSolver.HandPress, "hand");
+        foreach (var sweep in HandSweeps(s, p.WristAt, p.Hand, p.Grip, frame)) yield return (sweep, (n++ < ArmRig.PalmLimbs ? ArmSolver.PalmPress : ArmSolver.HandPress) + soft, "hand");
     }
 
     /// <summary>The palm, then each finger's two parts.</summary>
     internal static IEnumerable<Sweep> HandSweeps(Scene s, Vector3 wrist, Quaternion hand, Grip grip) => HandSweeps(s, wrist, hand, grip, s.Frame);
 
-    static IEnumerable<Sweep> HandSweeps(Scene s, Vector3 wrist, Quaternion hand, Grip grip, ArmFrame frame)
+    internal static IEnumerable<Sweep> HandSweeps(Scene s, Vector3 wrist, Quaternion hand, Grip grip, ArmFrame frame)
     {
         for (int i = 0; i < ArmRig.PalmLimbs; i++) yield return ArmPose.PalmSweep(s.Rig, frame, i, wrist, hand);
         for (int i = 0; i < ArmRig.Fingers * 2; i++) yield return ArmPose.FingerSweep(s.Rig, frame, i / 2, i % 2, grip[i / 2], wrist, hand);

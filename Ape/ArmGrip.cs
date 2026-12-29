@@ -48,10 +48,7 @@ public sealed partial class ArmSolver {
     /// </summary>
     /// <returns>Whether it may lie so.</returns>
     bool Bend(in ArmFrame frame, int finger, ref Vector2 bend, float most, Vector3 wrist, Quaternion hand, IBodyClearance body, ReadOnlySpan<Part> own) {
-        var size = frame.Fingers[finger].X;
-        var tip = rig.FingerLimbs[finger * 2 + 1];
-        float past = (Vector3.Distance(tip.B, rig.Middles[finger]) + tip.RadiusB) * size;
-        float all = Vector3.Distance(rig.Middles[finger], rig.Knuckles[finger]) * size + past;
+        var (past, all) = Lengths(frame, finger);
         float open = finger == ArmRig.Fingers - 1 ? -ThumbOpen : -OpenMost;
         for (int round = 0; ; round++) {
             var (first, second) = FingerGaps(frame, finger, bend, wrist, hand, body, own);
@@ -149,10 +146,7 @@ public sealed partial class ArmSolver {
     // Whether a finger that closes all the way would meet the skin.
     bool Meets(in ArmFrame frame, int finger, Vector2 bend, Vector3 wrist, Quaternion hand, IBodyClearance body, ReadOnlySpan<Part> own, out Vector2 touching) {
         touching = bend;
-        var size = frame.Fingers[finger].X;
-        var tip = rig.FingerLimbs[finger * 2 + 1];
-        float past = (Vector3.Distance(tip.B, rig.Middles[finger]) + tip.RadiusB) * size;
-        float all = Vector3.Distance(rig.Middles[finger], rig.Knuckles[finger]) * size + past;
+        var (past, all) = Lengths(frame, finger);
         for (int i = 0; i < 12; i++) {
             var (first, second) = FingerGaps(frame, finger, bend, wrist, hand, body, own);
             if (!float.IsFinite(first + second)) return false;

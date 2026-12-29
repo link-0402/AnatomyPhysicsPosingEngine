@@ -9,7 +9,7 @@ namespace Ape;
 /// </summary>
 sealed class ArmEase(ArmRig rig) {
     internal const float Rate = 36;       // a second: a hand that is dragged stays behind by twice its way in one of these
-    const float Small = .012f;   // metres the elbow and the wrist may go in a frame over what is in the way
+    internal const float Small = .012f; // metres the elbow and the wrist may go in a frame over what is in the way
     const float Most = .035f;    // and at most, for one that has waited
     internal const float Give = .004f; // metres deeper than an arm is held that one on its way may be, rather than stop
     const int Enough = 100;      // body queries, with which it stops looking for a way over while the hand can stay
@@ -166,6 +166,7 @@ public sealed partial class ArmSolver {
             return;
         }
         fingerPace = default;
+        soft = other.soft;
         (Stand, reaching, Pose, Room, State, held) = (other.Stand, other.reaching, other.Pose, other.Room, ArmState.Held, true);
         (armRoom, palmRoom, fingerRoom) = (other.armRoom, other.palmRoom, other.fingerRoom);
     }
@@ -174,6 +175,8 @@ public sealed partial class ArmSolver {
     internal void Toward(ArmSolver lead, float seconds) {
         Queries = 0;
         (closing, shut, model) = (0, 0, lead);
+        // It comes after: so it gets firm after.
+        soft = MathF.Max(lead.soft, soft - FirmSpeed / 2 * seconds);
         float share = MathF.Exp(-FingerRate * seconds);
         for (int i = 0; i < ArmRig.Fingers; i++) {
             Vector2 off = grip[i] - lead.grip[i], by = (fingerPace[i] + off * FingerRate) * seconds;
@@ -186,7 +189,7 @@ public sealed partial class ArmSolver {
     bool Lent(in ArmFrame frame, int finger, Vector3 wrist, Quaternion hand, IBodyClearance body, ReadOnlySpan<Part> own) {
         handGrip[finger] = model!.grip[finger];
         var (first, second) = FingerGaps(frame, finger, handGrip[finger], wrist, hand, body, own);
-        bendRoom = MathF.Min(first, second) - fingerError + HandPress + Give;
+        bendRoom = MathF.Min(first, second) - fingerError + HandPress + soft + Give;
         return bendRoom >= 0;
     }
 

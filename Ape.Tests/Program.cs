@@ -149,6 +149,12 @@ if (args.Contains("grasptests")) {
     return failed;
 }
 
+if (args.Contains("stilltests")) {
+    ArmTests.RunStill(Check);
+    Console.WriteLine(failed == 0 ? "all passed" : $"{failed} failed");
+    return failed;
+}
+
 if (args.Contains("armtests")) {
     ArmTests.RunContacts(Check);
     ArmTests.Run(Check);
@@ -218,6 +224,9 @@ if (args.Length >= 2 && args[0] == "sway") {
     SwayBench.Table(args[1], args.Length > 2 ? args[2] : "", args.Length > 3 ? args[3] : "");
     return 0;
 }
+// "still <recording> [right|left]" measures how much a hand moves that is left alone on a body that dances.
+if (args.Length >= 2 && args[0] == "still")
+    return StillBench.Table(args[1], args.Length > 2 ? args[2] : "") ? 0 : 1;
 if (args.Length >= 3 && args[0] == "pairoutfits")
     return PairBench.OutfitTable(args[1], args[2], args.Length > 3 ? args[3] : "") ? 0 : 1;
 if (args.Length >= 2 && args[0] == "gripoutfits")
