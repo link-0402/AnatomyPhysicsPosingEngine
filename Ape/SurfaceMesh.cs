@@ -325,8 +325,21 @@ public sealed class SurfaceMesh {
     /// <summary>A triangle's own outward facing, at rest.</summary>
     public Vector3 FaceNormal(int tri) {
         var (a, b, c) = Corners(tri);
-        var n = Vector3.Cross(b - a, c - a);
-        return n.LengthSquared() > 1e-30f ? Vector3.Normalize(n) : Vector3.UnitY;
+        return UnitFace(Vector3.Cross(b - a, c - a), Vector3.UnitY);
+    }
+
+    // A cross product scales with the triangle's area. A few square millimetres still give a direction.
+    private static Vector3 UnitFace(Vector3 cross, Vector3 fallback) =>
+        cross.LengthSquared() > 1e-30f ? Vector3.Normalize(cross) : fallback;
+
+    /// <summary>The facing from the posed corners' blended normals and the triangle's cross product.
+    /// Zero if neither gives a direction.</summary>
+    public Vector3 PosedNormal(int tri, Vector3 blended, Vector3 cross) {
+        // At a welded vertex the first triangle can be a tiny fold facing into the body.
+        // On a sheet the side clicked depends on the winding, even at the edge of a strap.
+        if(blended.LengthSquared() >= 1e-8f && (!TriSheet[tri] || Vector3.Dot(blended, cross) >= 0))
+            return Vector3.Normalize(blended);
+        return UnitFace(cross, Vector3.Zero);
     }
 
     /// <summary>A triangle's piece (its first corner's).</summary>

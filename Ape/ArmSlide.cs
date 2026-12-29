@@ -28,6 +28,9 @@ public readonly struct ArmLaid {
     internal ArmLaid(in ArmPose arm, in ArmFrame frame, in SkinAnchor on, Vector3 spot, Vector3 outward) =>
         (this.arm, this.on, this.spot, this.outward) = (arm, on, frame.ToBody(spot), Vector3.Transform(outward, Quaternion.Conjugate(frame.Turn)));
 
+    /// <summary>Where the last landing is on the skin now, before taking the next step of a slide.</summary>
+    public Vector3? SpotOn(PointSurface skin) => skin.Where(on)?.At;
+
     /// <summary>The arm on the bodies as they are now, and where its hand is held. Of the surface it takes their poses only: it needn't be rebound.</summary>
     /// <returns>Does not reach when there is no arm.</returns>
     public ArmPose On(ArmRig rig, in ArmFrame frame, PointSurface skin, out Vector3 spot, out Vector3 outward) {

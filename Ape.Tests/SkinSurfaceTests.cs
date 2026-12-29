@@ -313,6 +313,15 @@ static class SkinSurfaceTests {
         Check(four.Sheet[skirtPiece] && four.Sign[skirtPiece] == 1 && skirtOutside > 0.9f && skirtLining > 0.9f,
             $"dressed: the lined skirt is a sheet and keeps its winding (sheet {four.Sheet[skirtPiece]}, sign {four.Sign[skirtPiece]}, {skirtOutside:0.000} / {skirtLining:0.000})");
 
+        // A 3 mm² face tilts back against the normals of its neighbours.
+        var outwards = Vector3.Normalize(new Vector3(1, 2, 3));
+        var small = -outwards * .000006f;
+        int sheet = Array.IndexOf(four.TriSheet, true);
+        Check(Vector3.Dot(one.PosedNormal(0, outwards, small), outwards) > .9999f, "a small reversed fold keeps the body's outward normal");
+        Check(sheet >= 0 && Vector3.Dot(four.PosedNormal(sheet, outwards, small), -outwards) > .9999f, "a small sheet keeps the side clicked");
+        Check(Vector3.Dot(one.PosedNormal(0, default, small), -outwards) > .9999f &&
+            one.PosedNormal(0, default, default) == default, "cancelled corners use the face unless it too collapsed");
+
         var five = Halves();
         var worstFive = WorstNormal(five, _ => true, p => OutOf(p, torsoA, torsoB));
         Check(five.PieceCount == 1 && five.Sign[0] == 1, $"two halves meeting at a seam: one piece after welding ({five.PieceCount}), wound out");

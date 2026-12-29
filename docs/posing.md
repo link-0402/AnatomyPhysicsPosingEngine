@@ -1292,7 +1292,8 @@ float curl = HandShapes.Curl(samples, model, hinges, drawn, skin,
   Start a new hold from zero. A nonfinite previous curl takes the target immediately.
   For a settled grip on the same patch, pass the previous target as `resting`. A target within 2 mm of contact
   stays put. A finger further out moves when the new target gets measurably closer. Leave `resting` unset for a
-  new grip or a new surface. The search still opens a finger that has sunk too far in.
+  new grip or a new surface. If every opening still presses into the skin, the search keeps the current
+  curl unless another relieves more than 2 mm of pressure. A clear opening still takes precedence.
 - The search steps outward from the sample nearest zero, opening when already inside. Below zero
   the second hinge takes a quarter of its share. For a finger without skin samples, `Samples` can
   estimate the last link and tip with `missing: .8f, extension: .9f, midpoints: false`.

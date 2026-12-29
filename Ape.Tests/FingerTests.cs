@@ -116,6 +116,14 @@ static class FingerTests
         check("the same grip opens when pressed and closes on a retreating surface",
             Held(.045f, atRest) < atRest && Held(.065f, atRest) > atRest);
         check("a new grip searches without its old seat", Held(.056f) > atRest);
+        // A trapped pad near the hinge barely moves as the finger turns.
+        FingerSample[] trapped = [new(0, new(.003f, 0, 0), .014f)];
+        float Pinned(float previous) => HandShapes.CurlTarget(trapped, joints, bends, Matrix4x4.Identity,
+            new Below(.025f), -.35f, 1, 12, 6, resting: previous);
+        check("a blocked finger keeps the better resting curl instead of the search's first angle",
+            Pinned(-.125f) == -.125f && Pinned(float.NaN) > -.125f);
+        check("a blocked finger ignores changes within the contact tolerance", Pinned(.65f) == .65f);
+        check("a blocked finger still opens to relieve pressure", Pinned(1) < 0 && Held(-.01f, atRest) < -.1f);
         Span<ReachMove> moves = stackalloc ReachMove[2];
         var first = Quaternion.CreateFromAxisAngle(hinge, -.2f * bends[0].Share);
         var last = Quaternion.CreateFromAxisAngle(Vector3.Normalize(Vector3.Transform(distal, first)), -.05f * bends[1].Share);

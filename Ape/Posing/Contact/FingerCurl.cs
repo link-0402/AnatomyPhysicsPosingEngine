@@ -138,7 +138,7 @@ public static partial class HandShapes
     /// the one nearest zero, opening when already inside with a quarter turn at the second hinge. Zero intervals
     /// tests the ends directly with both hinges at full share. Each refinement halves the interval.
     /// For an unchanged grip on skin, pass the previous target as resting. Keep it while it still
-    /// touches, or another clear pose brings no measurable gain. Leave it unset when changing grips.
+    /// touches, or changing the curl brings no measurable gain. Leave it unset when changing grips.
     /// Returns NaN for invalid input. No pose is written.
     /// </summary>
     public static float CurlTarget<T>(ReadOnlySpan<FingerSample> samples, ReadOnlySpan<MotionTransform> joints,
@@ -183,7 +183,11 @@ public static partial class HandShapes
             float was = resting >= low && resting <= high ? Gap(resting) : float.NaN;
             if (was >= -touch && was <= touch) return resting;
             float found = Search(low, high, intervals, refinements);
-            return was > touch && float.IsFinite(found) && Gap(found) >= was - touch ? resting : found;
+            if (found == resting || !float.IsFinite(found)) return found;
+            // If no curl clears the skin, the search can fall back to its starting angle.
+            // Require the same gain as on the clear side before moving a settled finger.
+            if (was < -touch && Gap(found) <= was + touch) return resting;
+            return was > touch && Gap(found) >= was - touch ? resting : found;
         }
 
         float Search(float low, float high, int intervals, int refinements)

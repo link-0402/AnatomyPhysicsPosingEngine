@@ -213,6 +213,9 @@ if (laid.On(rig, frame, surface, out spot, out outward) is { Reaches: true } arm
     arm.Write(rig, frame, model, modelToWorld);
 ```
 
+Use `laid.SpotOn(surface)` before replacing a landing to get the previous contact on this frame's moving skin.
+It returns null if the anchor is missing.
+
 `ArmLaid` has the arm by its choices and the skin its hand lay on. `On` puts it on the bodies as they are now, as a held hand does: the hand stays on its skin exactly, and what
 lags is only what the slide would have changed meanwhile. That takes no body query. So a frame costs what writing an arm costs, and one with a search in it no more than any other.
 
@@ -253,7 +256,9 @@ The usual speed limit is 5 m/s. When `ArmWay.Go` shortens an approach to meet a 
 with the same clock, up to twice the usual pace. A long detour can still take longer than requested.
 
 All of it is in body space. For a fixed hold on another moving body, pass the anchor's current position in world metres as
-`heldAt` to `Next`. The shown pose and the previous input move with that point. Omit it while dragging or changing holds.
+`heldAt` to `Next`. The shown pose and the previous input move with that point. Omit it when the two frames have no common contact.
+When updating a grip on the same body, give `Next` the old point on this frame's skin, then call `FollowFrom` with
+the new point on this same frame. Only the skin motion carries the arm. The wrist can move independently between the grips.
 `Anew`, `Release` and a long frame forget the old point.
 
 For a drag, set `Stroke` to the last bound `PointSurface` with that arm excluded. Keep it unchanged while `Next` uses it.

@@ -25,6 +25,8 @@ answered by `IBodyClearance` ([clearance.md](clearance.md)); the two don't share
   vertex left out is a hole, and spots on the far side of the body are picked through it.
 - Poses the vertices each frame and projects them for `HitAt`. The mesh holds rest positions only. Patches and bone
   balls are there to pose no more than a query needs.
+- For a held spot, pass the blended corner normals and the posed triangle's cross product to `PosedNormal`.
+  It keeps the smooth normal on a body and respects the winding on a sheet. Zero means both directions were lost.
 - Gives `Kind`, `Area`, `ArmSide`, `Model` and `Point` their meaning. Two of them matter here: `Decimate` keeps `Model`s
   apart and prefers vertices with a `Kind`.
 

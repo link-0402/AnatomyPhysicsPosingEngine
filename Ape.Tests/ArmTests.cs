@@ -910,6 +910,16 @@ static partial class ArmTests
             Gap(chord) < -.015f && room >= -ArmSolver.PalmPress - ArmEase.Give && stepMost < .03f &&
             Vector3.Distance(beforeStroke.WristAt, b.WristAt) < .001f && allocated == 0,
             $"chord {Gap(chord) * 1000:F1}, shown {room * 1000:F1}, step {stepMost * 1000:F1} mm, {allocated} B");
+        // The skin steps away just as the first drag sample arrives. Starting a stroke
+        // changes how the wrist clears the surface, but the arm still rides on the same spot.
+        var starting = new ArmFlow(s.Rig);
+        for (int i = 0; i < 3; i++) starting.Next(s.Frame, a, 1 / 60f, heldAt: s.Frame.ToWorld(a.WristAt));
+        var moved = ArmPose.Beside(s.Rig, s.Frame, a, Vector3.Transform(s.Rig.PalmSide, a.Hand) * -.014f, default, default, 0, 0);
+        starting.Stroke = s.Points;
+        var firstStep = starting.Next(s.Frame, moved, 1 / 60f, heldAt: s.Frame.ToWorld(moved.WristAt));
+        float firstSlip = Vector3.Distance(firstStep.WristAt, moved.WristAt);
+        check($"{s} a stroke starts on the moving grip", firstSlip < .001f, $"{firstSlip * 1000:F3} mm");
+
         var edge = ArmPose.PalmSweep(s.Rig, s.Frame, 0, a.WristAt, a.Hand);
         var close = new Says(s.Points, (sweep, c) => Vector3.Distance(sweep.A, edge.A) < .001f ? c with { Gap = -.025f } : c);
         check($"{s} switching to the fingertips checks the outer palm too", ArmFlow.Straight(s.Rig, s.Frame, a, a, close, s.Own)
@@ -943,7 +953,9 @@ static partial class ArmTests
             // The target animates at half the draw rate. The held hand must go with the skin,
             // even though its velocity alternates between moving and stopped on successive frames.
             var carried = new ArmFlow(s.Rig);
-            float slip = 0;
+            var paired = new ArmFlow(s.Rig);
+            float slip = 0, pairedSlip = 0;
+            var offset = Vector3.Zero;
             long fromBytes = GC.GetAllocatedBytesForCurrentThread();
             for (int i = 0; i < fps * 3; i++)
             {
@@ -952,9 +964,19 @@ static partial class ArmTests
                 var held = ArmPose.Beside(s.Rig, s.Frame, a, shift, default, default, 0, 0);
                 var shown = carried.Next(s.Frame, held, tick, heldAt: s.Frame.ToWorld(held.WristAt + s.Rig.PalmPoint));
                 slip = MathF.Max(slip, Vector3.Distance(shown.WristAt, held.WristAt));
+                // A 10 Hz message moves the reference point without moving the wrist relative to the skin.
+                var spot = held.WristAt + s.Rig.PalmPoint;
+                var seen = paired.Next(s.Frame, held, tick, heldAt: s.Frame.ToWorld(spot + offset));
+                if (i * 10 / fps != (i - 1) * 10 / fps)
+                {
+                    offset = offset == default ? new Vector3(.024f, .013f, -.007f) : default;
+                    paired.FollowFrom(s.Frame, s.Frame.ToWorld(spot + offset));
+                }
+                pairedSlip = MathF.Max(pairedSlip, Vector3.Distance(seen.WristAt, shown.WristAt));
             }
             long used = GC.GetAllocatedBytesForCurrentThread() - fromBytes;
             check($"{s} {fps} fps: a fixed grip stays on dancing skin", slip < .003f && used == 0, $"{slip * 1000:F2} mm, {used} B");
+            check($"{s} {fps} fps: changing a grip's reference follows the same dance without adding motion", pairedSlip < .0001f, $"{pairedSlip * 1000:F3} mm");
         }
         // Another jump while the first is still made up for, and one after a frame that took too long to say how fast it went.
         foreach (bool late in new[] { false, true })
@@ -1382,7 +1404,7 @@ static partial class ArmTests
         var slide = new ArmSlide(s.Rig);
         ArmLaid laid = default;
         float rest = 0, drag = 0, place = 0, bumps = 0, own = 0, turned = 0, sway = 0;
-        int held = 0, frames = 0, since = 0, switched = 0;
+        int held = 0, frames = 0, since = 0, switched = 0, anchors = 0;
         long bytes = 0;
         (Vector3 Elbow, Vector3 Wrist) was = default, before = default, ownWas = default, ownBefore = default;
         var spotWas = Vector3.Zero;
@@ -1406,6 +1428,7 @@ static partial class ArmTests
             if (points.Skin(spot, facing, .008f) is { } near) spot += near.Facing * Vector3.Dot(near.At - spot, near.Facing);
 
             long had = GC.GetAllocatedBytesForCurrentThread();
+            var support = laid.SpotOn(bare);
             var shown = laid.On(s.Rig, frame, bare, out var at, out _);
             var state = slide.Update(frame, new(spot, facing), points, s.Own, tick);
             laid = slide.Laid(frame);
@@ -1414,6 +1437,7 @@ static partial class ArmTests
             if (slide.Switched) (since, switched) = (0, switched + 1);
             if (state != ArmState.Held || !shown.Reaches || i < 60) continue;
             frames++;
+            if (support == at) anchors++;
             if (Vector3.Distance(slide.Spot, spot) < .02f) held++;
             if (since++ == 0) continue;
             var now = slide.Solver.Pose;
@@ -1431,6 +1455,7 @@ static partial class ArmTests
             spotWas = one.At;
             (before, was, ownBefore, ownWas) = (was, (shown.ElbowAt, shown.WristAt), ownWas, (now.ElbowAt, now.WristAt));
         }
+        check($"{s} the previous landing follows the skin through a slide", anchors == frames && frames > 300 && default(ArmLaid).SpotOn(bare) == null, $"{anchors} of {frames}");
         check($"{s} shown a frame later: where it is held now, on a body that sways", frames > 300 && held > frames * .8f && sway > .03f && rest < .002f && place < .0005f && drag < .009f && turned < 3,
             $"{frames} frames, {held} on the spot, {switched} times another arm, the skin at up to {sway * 100:F0} cm a second; elbow and wrist {rest * 1000:F2} mm off at rest, {drag * 1000:F1} on the move, the spot {place * 1000:F2}, the hand turned by {turned:F1} degrees");
         check($"{s} shown a frame later: as smooth, without allocating", bumps < own + .001f && bytes == 0, $"steps change by {bumps * 1000:F1} mm in a frame at most, by {own * 1000:F1} without, {bytes} B");

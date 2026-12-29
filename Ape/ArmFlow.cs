@@ -67,6 +67,10 @@ public sealed class ArmFlow(ArmRig rig) {
     /// <summary>What comes next sets out from the arm as it is shown, from a stand, as on an <see cref="ArmWay"/> looked for from there. The shown one may still be moving.</summary>
     public void Anew() {
         support = null;
+        FromShown();
+    }
+
+    void FromShown() {
         if (contact.Reaches) (shown, gliding, contact) = (contact, default, default);
         if (!shown.Reaches) return;
         (came, off, offPace, camePace) = (shown, default, pace, default);
@@ -122,10 +126,15 @@ public sealed class ArmFlow(ArmRig rig) {
         return true;
     }
 
+    /// <summary>After Next followed the old grip, measure the next frame's motion from the new grip on the same body, in world metres.</summary>
+    public void FollowFrom(in ArmFrame frame, Vector3 point) {
+        if (support != null) support = frame.ToBody(point);
+    }
+
     /// <summary>The arm to show for the one that comes this frame.</summary>
     /// <param name="most">How much of what lies between the two may show: down to 0 where the arm goes out, so that nothing of it is left to jump.</param>
     /// <param name="pushed">Metres a second squared the one that comes is pushed by on purpose, as on an <see cref="ArmWay"/>: no jump.</param>
-    /// <param name="heldAt">A fixed grip's spot on the moving body, in world metres. Omit while dragging or changing holds.</param>
+    /// <param name="heldAt">The previous grip's spot on the moving body now, in world metres. Omit without a common contact.</param>
     public ArmPose Next(in ArmFrame frame, in ArmPose to, float seconds, float most = 1, float pushed = 0, Vector3? heldAt = null) =>
         Next(frame, to, seconds, most, pushed, heldAt, 1);
 
@@ -137,7 +146,8 @@ public sealed class ArmFlow(ArmRig rig) {
         if (!(seconds > 1e-5f)) return contact.Reaches ? contact : shown.Reaches ? shown : to;
         // Enter and leave a stroke from the hand on screen. Taking the first step into the skin
         // as a free velocity would carry the wrist through the body when the input stops.
-        if ((Stroke != null) != contact.Reaches) Anew();
+        // A stroke can begin while the same skin still carries the arm.
+        if ((Stroke != null) != contact.Reaches) FromShown();
         Vector3? on = heldAt is { } point ? frame.ToBody(point) : null;
         if (!shown.Reaches || seconds > .1f) {
             Release();
