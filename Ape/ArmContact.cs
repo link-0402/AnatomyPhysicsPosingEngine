@@ -9,12 +9,13 @@ public readonly struct ArmContactStart {
     internal SkinAnchor Click { get; init; }
     internal readonly ArmReach? Tips;
     internal readonly bool PalmOnly;
-    readonly ArmPose source;
+    ArmPose Source { get; init; }
+    internal ArmContactStart WithGrip(in Grip grip) => this with { Source = Source.With(grip) };
     readonly Vector3 offset, facing;
 
     internal ArmContactStart(ArmRig rig, PointSurface skin, in SkinAnchor click, bool palmOnly, in ArmPose arm, ArmReach? tips,
         in ArmFrame frame, in ArmAsk ask) {
-        (Rig, On, Click, PalmOnly, Tips, source) = (rig, skin.Layouts, click, palmOnly, tips, arm);
+        (Rig, On, Click, PalmOnly, Tips, Source) = (rig, skin.Layouts, click, palmOnly, tips, arm);
         offset = arm.WristAt - frame.ToBody(ask.Spot);
         facing = Vector3.Transform(Vector3.Normalize(ask.Outward), Quaternion.Conjugate(frame.Turn));
     }
@@ -37,7 +38,7 @@ public readonly struct ArmContactStart {
             // frame would make a grip creep along the hand as the other person sways back and forth.
             var turn = ArmPose.Shortest(facing, Vector3.Transform(normal, Quaternion.Conjugate(frame.Turn)));
             var wrist = frame.ToBody(ask.Spot) + Vector3.Transform(offset, turn);
-            arm = ArmPose.Build(Rig, frame, wrist, Quaternion.Normalize(turn * source.Hand), source.Setting, true).With(source.Grip, source.Opposed);
+            arm = ArmPose.Build(Rig, frame, wrist, Quaternion.Normalize(turn * Source.Hand), Source.Setting, true).With(Source.Grip, Source.Opposed);
         }
         if (!ArmContact.Touches(Rig, frame, ask.Spot, normal, arm, Tips.HasValue, out miss)) return false;
         pose = arm;
@@ -116,8 +117,9 @@ public sealed class ArmContact(ArmRig rig) {
             fit.Stand = (trial.How, trial.Fingers, default, default, 0, default, default);
             if (!fit.Fits(frame, trial.Centre, trial.Normal, trial.How, skin, own)) continue;
             var seed = new ArmContactStart(rig, skin, click, palmOnly, fit.Pose, null, frame, ask);
+            // Most torso trials fail clearance. Fit the fingers only on a viable palm.
             if (!seed.Project(frame, ask, out var arm, out float off) || !rig.Free(frame, arm, skin, own) ||
-                !Path(frame, following, arm, skin, own)) continue;
+                !Plant(frame, ref seed, ref arm, skin, own) || !Path(frame, following, arm, skin, own)) continue;
             Hold(seed, frame, ask, arm, off, replacing);
             return State;
         }
@@ -170,16 +172,24 @@ public sealed class ArmContact(ArmRig rig) {
         return depth;
     }
 
+    bool Plant(in ArmFrame frame, ref ArmContactStart seed, ref ArmPose arm, PointSurface skin, ReadOnlySpan<Part> own) {
+        if (seed.Tips.HasValue) return FingerDepth(frame, arm, skin, own) <= ArmSolver.HandPress;
+        if (!fit.FitGrip(frame, arm, skin, own, out var grip)) return false;
+        arm = arm.With(grip);
+        seed = seed.WithGrip(grip);
+        return true;
+    }
+
     bool Carry(in ArmFrame frame, in ArmAsk ask, PointSurface skin, ReadOnlySpan<Part> own,
         in ArmContactStart held, in SkinAnchor click, in ArmPose following) {
         if (skin.Where(held.Click) is not { } was) return false;
         // A preview can be a few samples behind the click. Reproject even without a drag.
         // On a fingertip reach this retains the roll when several rolls give the same distance.
         if (!following.Reaches && Vector3.Distance(was.At, ask.Spot) > Contact) return false;
-        if (!held.Project(frame, ask, out var arm, out float miss) || !rig.Free(frame, arm, skin, own) ||
-            (held.Tips.HasValue && !(FingerDepth(frame, arm, skin, own) <= ArmSolver.HandPress)) ||
-            !Path(frame, following, arm, skin, own)) return false;
-        Hold(held with { Click = click }, frame, ask, arm, miss, false);
+        var seed = held with { Click = click };
+        if (!held.Project(frame, ask, out var arm, out float miss) || !Plant(frame, ref seed, ref arm, skin, own) ||
+            !rig.Free(frame, arm, skin, own) || !Path(frame, following, arm, skin, own)) return false;
+        Hold(seed, frame, ask, arm, miss, false);
         return true;
     }
 

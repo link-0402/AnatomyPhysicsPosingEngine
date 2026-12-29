@@ -49,6 +49,31 @@ static partial class ArmTests
         var seen = preview.Pose;
         bool clear = s.Limbs(seen).All(l => s.Mesh.Query(l.Sweep, s.Own, l.Press).Quality == Quality.ProvenClear);
         check($"{s} contact clears the actual triangles", clear, "");
+        // A planted palm alone leaves the four fingers almost two centimetres above this hip.
+        // Measure the far links independently on the triangles, including the thumb.
+        float worst = 0, thumb = 0;
+        int bent = 0;
+        for (int i = 0; i < ArmRig.Fingers; i++)
+        {
+            var tip = ArmPose.FingerSweep(s.Rig, s.Frame, i, 1, seen.Grip[i], seen.WristAt, seen.Hand, seen.Opposed);
+            float gap = s.Mesh.Query(tip, s.Own, .1f).Gap;
+            if (i == ArmRig.Fingers - 1) thumb = gap;
+            else worst = MathF.Max(worst, gap);
+            if (seen.Grip[i].X + seen.Grip[i].Y > 0) bent++;
+        }
+        check($"{s} four fingers and thumb close around a rounded hip", bent == 5 && worst <= .005f && thumb <= .005f,
+            $"{bent} bent, farthest {worst * 1000:F2} mm, thumb {thumb * 1000:F2} mm");
+
+        // Keep the wrist, but put a plane tangent to the hip under the fingers.
+        // Carrying the old angles unchanged here would push the tips through it.
+        float Gap(Vector3 at, float radius) => Vector3.Dot(at - ask.Spot, ask.Outward) - radius;
+        float ToPlane(Sweep link) => MathF.Min(Gap(link.A, link.RadiusA), Gap(link.B, link.RadiusB));
+        var plane = new Says(s.Points, (link, _) => new(ToPlane(link), 0, default, Quality.ProvenClear));
+        bool opened = new ArmSolver(s.Rig, false).FitGrip(s.Frame, seen, plane, s.Own, out var flat);
+        var flatTips = s.Limbs(seen.With(flat)).Skip(3 + ArmRig.PalmLimbs).Where((_, i) => i % 2 == 1)
+            .Select(l => ToPlane(l.Sweep)).ToArray();
+        check($"{s} a curved grip opens on flat skin", opened && flatTips.All(d => MathF.Abs(d) <= ArmSolver.HandPress),
+            $"{opened}, {string.Join(", ", flatTips.Select(d => $"{d * 1000:F2}"))} mm");
 
         var other = new Scene(s.Body, s.Rig.Left, s.World);
         var hand = new ArmContact(s.Rig);
@@ -85,17 +110,49 @@ static partial class ArmTests
         check($"{s} the grip travels with the skin", hand.State == ArmState.Held && !hand.Switched && shift < .0001f,
             $"{hand.State}, {shift * 1000:F2} mm");
 
-        int misses = 0;
-        float jump = 0;
+        int misses = 0, staleBends = 0;
+        float jump = 0, depth = 0, change = 0;
         for (int i = 1; i <= 24; i++)
         {
             var last = hand.Pose;
             var target = moved.On(Hips, here + Vector3.UnitZ * (.012f * i));
             hand.Update(moved.Frame, target, moved.Points, moved.Own, 1 / 60f, true, following: last);
             if (hand.State != ArmState.Held || hand.Miss > .02f) misses++;
+            var current = hand.Pose;
+            for (int finger = 0; finger < ArmRig.Fingers; finger++)
+            {
+                var bend = current.Grip[finger];
+                change = MathF.Max(change, Vector2.Distance(seen.Grip[finger], bend));
+                for (int part = 0; part < 2; part++)
+                {
+                    var link = ArmPose.FingerSweep(moved.Rig, moved.Frame, finger, part, bend, current.WristAt, current.Hand);
+                    var gap = moved.Points.Query(link, moved.Own, .02f);
+                    depth = MathF.Max(depth, gap.Error - gap.Gap);
+                }
+            }
+            if (hand.Start is not { } next || !next.TryShow(moved.Frame, target, out var shownNow) ||
+                !SameContact(current, shownNow)) staleBends++;
             if (last.Reaches && hand.Pose.Reaches) jump = Math.Max(jump, Vector3.Distance(last.WristAt, hand.Pose.WristAt));
         }
         check($"{s} a slow drag across the hip holds contact", misses == 0 && jump < .015f, $"{misses} misses, {jump * 1000:F1} mm step");
+
+        check($"{s} sliding refits the grip and publishes the new bends", change > 0 && depth <= ArmSolver.HandPress && staleBends == 0,
+            $"{change:F1} degrees, {depth * 1000:F2} mm, {staleBends} stale");
+
+        // The finger that began on a rounded edge must be able to open again.
+        // Confirm the tips are still down on the actual mesh when the drag stops.
+        var end = moved.On(Hips, here + Vector3.UnitZ * (.012f * 24));
+        var stopped = hand.Pose;
+        bool steady = true;
+        for (int i = 0; i < 30; i++)
+        {
+            hand.Update(moved.Frame, end, moved.Points, moved.Own, 1 / 60f, true);
+            steady &= hand.State == ArmState.Held && SameContact(stopped, hand.Pose);
+        }
+        var distances = moved.Limbs(stopped).Skip(3 + ArmRig.PalmLimbs).Where((_, i) => i % 2 == 1)
+            .Select(l => moved.Mesh.Query(l.Sweep, moved.Own, .1f).Gap).ToArray();
+        check($"{s} after a drag the fingers settle against the mesh", steady && distances.All(d => MathF.Abs(d) <= ArmSolver.HandPress),
+            $"{steady}, {string.Join(", ", distances.Select(d => $"{d * 1000:F2}"))} mm");
 
         hand.Release();
         check($"{s} release forgets the arm", hand.State == ArmState.None && hand.Start == null && !hand.Pose.Reaches, "");

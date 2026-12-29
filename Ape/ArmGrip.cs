@@ -112,8 +112,37 @@ public sealed partial class ArmSolver {
         } else if (bend.Y < limit.Y) bend.Y = MathF.Min(bend.Y + MathF.Min((second + Pressed) / past / ArmRig.Degree, most), limit.Y);
     }
 
+    // Find the finished grip for both the preview and the end of the approach.
+    // ArmWay opens it for travel. Refit only digits that have lost contact.
+    internal bool FitGrip(in ArmFrame frame, in ArmPose arm, IBodyClearance body, ReadOnlySpan<Part> own, out Grip fitted) {
+        fitted = arm.Grip;
+        handShut = reaching = 0;
+        for (int i = 0; i < ArmRig.Fingers; i++) {
+            ref var bend = ref fitted[i];
+            var (first, second) = FingerGaps(frame, i, bend, arm.WristAt, arm.Hand, body, own);
+            float least = MathF.Min(first, second);
+            // Deep is the target when closing. Once resting, keep the same two angles
+            // as long as both links are within the measured compression allowance.
+            if (least - fingerError >= -HandPress && second <= AtSkin) continue;
+
+            // Reach from an open finger. A fold can run out before the tip reaches
+            // it, in which case the same relaxed bend as a resting hand is enough.
+            bend = default;
+            if (!Bend(frame, i, ref bend, 0, arm.WristAt, arm.Hand, body, own)) return false;
+            if (Meets(frame, i, bend, arm.WristAt, arm.Hand, body, own, out var touching)) {
+                bend = touching;
+            } else {
+                sound[i] = bend;
+                if (!Bend(frame, i, ref bend, Relaxed, arm.WristAt, arm.Hand, body, own)) return false;
+                if (!(bendRoom >= 0)) bend = sound[i];
+            }
+        }
+        return true;
+    }
+
     // Whether a finger that closes all the way would meet the skin.
-    bool Meets(in ArmFrame frame, int finger, Vector2 bend, Vector3 wrist, Quaternion hand, IBodyClearance body, ReadOnlySpan<Part> own) {
+    bool Meets(in ArmFrame frame, int finger, Vector2 bend, Vector3 wrist, Quaternion hand, IBodyClearance body, ReadOnlySpan<Part> own, out Vector2 touching) {
+        touching = bend;
         var size = frame.Fingers[finger].X;
         var tip = rig.FingerLimbs[finger * 2 + 1];
         float past = (Vector3.Distance(tip.B, rig.Middles[finger]) + tip.RadiusB) * size;
@@ -121,6 +150,9 @@ public sealed partial class ArmSolver {
         for (int i = 0; i < 12; i++) {
             var (first, second) = FingerGaps(frame, finger, bend, wrist, hand, body, own);
             if (!float.IsFinite(first + second)) return false;
+            // Retain the last checked bend if a step runs into a thin fold.
+            float least = MathF.Min(first, second);
+            if (least >= -Deep && least - fingerError >= -HandPress) touching = bend;
             if (second <= AtSkin) return true;
             var before = bend;
             Close(ref bend, first, second, all, past, Most(finger), 60);
@@ -134,7 +166,7 @@ public sealed partial class ArmSolver {
         if (looked >= ArmRig.Fingers && ++beat % LookEvery != 0) return;
         var wrist = Pose.WristAt;
         int finger = looked++ % ArmRig.Fingers;
-        if (Meets(frame, finger, grip[finger], wrist, Pose.Hand, body, own)) reaching |= 1 << finger;
+        if (Meets(frame, finger, grip[finger], wrist, Pose.Hand, body, own, out _)) reaching |= 1 << finger;
         else reaching &= ~(1 << finger);
         if (finger != 0) return;
         level = Level(frame, seat, setting, body, own);
