@@ -267,6 +267,8 @@ public sealed class ArmGrasp {
     public ArmPose Pose { get; private set; }
     /// <summary>Look for a new grasp when the held arm is over 3 cm inside a body. Use <see cref="Show"/> for the changeover.</summary>
     public bool Regrip { get; init; }
+    /// <summary>Preferred elbow swing in degrees, positive outwards. Reach, joint limits and clearance still apply.</summary>
+    public float PreferredSwing { get; set; }
     /// <summary>The held choices.</summary>
     public GraspSetting Setting => setting;
     /// <summary>While holding a tube, whether the thumb points along it toward the tip.</summary>
@@ -889,13 +891,14 @@ public sealed class ArmGrasp {
     // What is comfortable, as ArmSolver has it. The fingers play no part: the hand is not wrapped for it. An arm past what may be taken
     // but within what may be kept costs more the further past it is, so that it comes back; past that it costs more than any clear or
     // comfortable one gains.
-    static float Cost(in GraspSetting s, in ArmPose pose, float? preferred) {
+    float Cost(in GraspSetting s, in ArmPose pose, float? preferred) {
         if (!pose.Reaches) return 2 * Past;
         float keep = ArmLimits.Keep(pose.Angles).Most;
         if (!(keep <= 1)) return Past + 100 * MathF.Min(keep - 1, 5);
         var take = ArmLimits.Take(pose.Angles);
-        float swing = s.Swing / 90, around = s.Around / 90;
-        float turn = .1f * around * around;
+        float swing = (s.Swing - (float.IsFinite(PreferredSwing) ? Math.Clamp(PreferredSwing, -180, 180) : 0)) / 90, around = s.Around / 90;
+        // A free wrap can use either thumb. Prefer the side toward the shoulder over reaching round the back.
+        float turn = (kind == Kind.Tube && requestedTip == null ? 1f : .1f) * around * around;
         if (preferred is float angle) {
             float off = MathF.IEEERemainder(s.Around - angle, 360) / 90;
             turn = Directed * off * off;

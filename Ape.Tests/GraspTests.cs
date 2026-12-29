@@ -470,6 +470,15 @@ static partial class ArmTests
                 same &= made.Reaches && made.Hand == hand.Pose.Hand && made.WristAt == hand.Pose.WristAt;
             }
             check($"{s} automatic grip, reversed {reverse}: steady thumb and matching replay", held && same, $"held {held}, same {same}");
+            // Change the elbow while held. The receiver gets the actual swing, once.
+            float start = hand.Setting.Swing;
+            hand.PreferredSwing = start > 0 ? -90 : 90;
+            for (int i = 0; i < 180; i++) held &= Take(.5f) == ArmState.Held;
+            var rebuilt = ArmGrasp.Build(s.Rig, s.Frame, tube, hand.Along, hand.Tell());
+            check($"{s} a held grip follows the elbow edit within reach", held && hand.ThumbToTip == tip &&
+                (hand.Setting.Swing - start) * hand.PreferredSwing > 0 && rebuilt.ElbowAt == hand.Pose.ElbowAt,
+                $"swing {start} to {hand.Setting.Swing}, toward {hand.PreferredSwing}");
+            hand.PreferredSwing = 0;
             check($"{s} a fixed thumb replaces automatic grip", hand.Tube(s.Frame, tube, .5f, !tip, s.Points, s.Own, default, dt) == ArmState.Searching,
                 hand.State.ToString());
         }

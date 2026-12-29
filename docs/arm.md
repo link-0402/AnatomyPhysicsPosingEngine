@@ -457,7 +457,9 @@ of `Tube`. Call `Show` in every state. It writes the model through `ArmDriver`. 
 - To leave both the angle and thumb to the solver, call `TubeFree` with the same arguments as `Tube` except for
   `thumbToTip`. It ranks both wraps together by comfort and clearance. Once held, `ThumbToTip` stays fixed
   through the stroke, including elbow adjustments. A fresh grasp after a loss can choose either way again.
-  The turn in `Tell()` already describes the chosen wrap.
+  The palm favours the side toward the shoulder. `PreferredSwing` biases both the initial search
+  and adjustments while held, in degrees outward. The turn and swing in `Tell()` already describe
+  the resulting pose. Apply edits to the tube centres on both sides before fitting and replay.
 - To favour one side, call `TubeToward` with `preferredRadial` just after `thumbToTip`. It points from the tube's axis
   toward the palm in the tube's common space. Its part along the tube drops out. With no direction left the grip is neutral.
   The search and both ends of a held stroke count the shorter turn to that side. Missing by 45 degrees costs as much as

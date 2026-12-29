@@ -57,7 +57,11 @@ public enum GripSide : byte { Free, Over, Under }
 /// in model metres. TiltDegrees slants the fingers toward the thumb.
 /// </summary>
 public readonly record struct GripArc(Vector3 At, Vector3 Axis, Vector3 X, Vector3 Y,
-    float Outward, float Along, float TiltDegrees);
+    float Outward, float Along, float TiltDegrees)
+{
+    /// <summary>Keep the palm on the approaching side and the same thumb through a free sliding grip.</summary>
+    public bool Sliding { get; init; }
+}
 
 /// <summary>One grip's turn and thumb transition. Pass a copy for a preview. Reset to default on a new grip.</summary>
 public record struct GripTurnHistory
@@ -343,6 +347,16 @@ public static partial class ArmPlacer
         var hand = TwoBone.Unit(across + down * .2f, down);
         float handed = side == MotionSide.Right ? 1 : -1;
         float slant = Math.Clamp(arc.TiltDegrees + 10 * MathF.Abs(axial), 0, 30) * MathF.PI / 180;
+        if (arc.Sliding && from == GripSide.Free)
+        {
+            // Following the reach with the fingers alone puts the palm a quarter turn away,
+            // sometimes across the tube. Favour the near side with the palm as well. When
+            // looking nearly down the axis, the arm's own side resolves the ambiguity.
+            var near = -across - handed * MathF.Abs(axial) * Vector3.UnitX;
+            var tangent = Vector3.Cross(arc.Axis * handed, near);
+            if (thumb == 0) thumb = history.Thumb != 0 ? history.Thumb : Vector3.Dot(tangent, way) + axial * MathF.Sin(slant) >= 0 ? 1 : -1;
+            hand = TwoBone.Unit(tangent * thumb + across, hand);
+        }
         float start = MathF.Atan2(Vector3.Dot(hand, arc.Y), Vector3.Dot(hand, arc.X));
         float want = start;
         int sign = 0;

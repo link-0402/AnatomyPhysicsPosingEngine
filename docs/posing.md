@@ -1046,6 +1046,8 @@ var placed = ArmPlacer.PlaceGrip(input, contact, history, seconds, out var next,
   the last full search so a drift of 5 mm or 2 degrees eventually asks again.
 - `GripSide.Free` follows the reach. Thumb +1 goes along the axis, −1 against it and 0 lets a
   sustained lean choose. For `Over` or `Under` with a placement, supply a fixed thumb sign.
+  For a free sliding grip, set `GripArc.Sliding` to favour the shoulder side with the palm and
+  keep the chosen thumb through each reversal. Use fresh history for a new hold.
   Omitting the placement gives the starting turn of at most 45 degrees from the side.
   The contact returned is the eased point and directions as drawn. Its `Radial` can guide
   a measured grasp. `grip.Turn` is the chosen turn before easing, in radians.

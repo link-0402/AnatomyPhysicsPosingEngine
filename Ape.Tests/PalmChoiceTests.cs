@@ -10,6 +10,7 @@ static class PalmChoiceTests
         Palm(Check);
         Search(Check);
         Around(Check);
+        Sliding(Check);
         Placement(Check);
         Bracing(check);
     }
@@ -114,6 +115,33 @@ static class PalmChoiceTests
         var sway = new GripTurnHistory { Known = true, Thumb = 1, AroundThumb = 1, Around = MathF.PI + .1f };
         ArmPlacer.Grip(arc, new(.97f, -.21f, 0), MotionSide.Left, GripSide.Over, 1, .1f, ref sway);
         check("keep going across half a turn", sway.Around > MathF.PI + .1f);
+    }
+
+    static void Sliding(Action<string, bool> check)
+    {
+        // A moving grip just in front of the chest, near either end of the same stroke.
+        foreach (var side in new[] { MotionSide.Left, MotionSide.Right })
+        {
+            float mirror = side == MotionSide.Left ? 1 : -1;
+            var shoulder = new Vector3(.174f * mirror, 1.304f, -.030f);
+            GripTurnHistory history = default;
+            int thumb = 0;
+            bool steady = true;
+            for (int i = 0; i < 180; i++)
+            {
+                float t = .5f - .5f * MathF.Cos(i * .1f);
+                var at = Vector3.Lerp(new(.108f * mirror, .947f, .142f), new(.122f * mirror, .886f, .203f), t);
+                var axis = Vector3.Normalize(Vector3.Lerp(new(-.183f * mirror, .729f, -.66f), new(-.175f * mirror, .581f, -.795f), t));
+                var (x, y) = ArmPlacer.GripFrame(new(0, -.35f, -1), Vector3.UnitY, axis);
+                var arc = new GripArc(at, axis, x, y, .045f, .02f, 12) { Sliding = true };
+                var palm = ArmPlacer.Grip(arc, shoulder, side, GripSide.Free, 0, 1 / 60f, ref history);
+                if (i == 0) thumb = history.Thumb;
+                var wrist = palm.Point - palm.Fingers * .04f;
+                steady &= history.Thumb == thumb && (palm.Point.X - at.X) * mirror > 0 &&
+                    Vector3.Distance(wrist, shoulder) < .46f && Near(palm.Point + palm.Fingers * arc.Along + palm.Facing * arc.Outward, at);
+            }
+            check($"{side} sliding grip stays on its side and in reach through the stroke", steady);
+        }
     }
 
     static void Bracing(Action<string, bool, string> check)
