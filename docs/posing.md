@@ -136,11 +136,13 @@ A solver above gives one pose. These take a body from one to the next, or back t
     `weight` blends the stance in and out over the animation. Keep one `StanceGlide` per body, `default` to start with.
   - `StanceTarget.Drop` goes by the height of the hips at rest, not by the animation's. A kneel begins as high as the squat at `Drop`,
     `Seat` sits it back to `MostSit`. Give the deepest squat in `Over` so the hips stay over one spot. To rise on the knees lower `Drop`.
-  - In a squat the feet keep their pins. Turning over for a kneel each heel lifts to keep the ball of the foot off the floor.
-    Knees that are down stay on it while the hips rise and sit back. The hips level by as much as the knees carry.
+  - In a squat the feet keep their world pins as the root moves or turns. Turning over for a kneel each heel lifts by
+    the amount its own live foot needs. Give finite, nonnegative `KneeHeight`, `AnkleHeight` and `ToeHeight` at size one.
+    Knees that are down stay on the floor while the hips rise and sit back. The hips level by as much as the knees carry.
   - To go on from another solver's stance start with `new StanceGlide(joints, kneeling)`, from the joints last shown.
+    Pass their blend weight on the first frame. With `step` zero the handoff holds that pose.
     `glide.Goal` is where the hips are going, `glide.Left` how far that still is. Drop the glide once it is up again.
-  - It needs three moves more than `LegMoves`. Put them on the pose first, then turn it by `turn` about `n_hara`.
+  - It needs three moves more than `LegMoves`. Put them on the pose first, then turn it by `turn` about the moved `n_hara`.
 - `Follow(frame, left, right, share, groundY)` eases the pins from the feet last shown to the live ones already in the
   frame. Give the live pins their `Pole`, the way from the ankle to the knee in the animation. The toe stays off the ground
   as the foot rolls. `share` is what's left of the shown feet, so run it from one down to zero.

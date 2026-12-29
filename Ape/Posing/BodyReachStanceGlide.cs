@@ -40,12 +40,24 @@ public struct StanceGlide
 public static partial class BodyReach
 {
     // Which way the foot points instead of where its ball is, so that it can turn over on the way.
-    internal readonly record struct GlideLeg(Vector3 Knee, Vector3 Ankle, Vector3 Way)
+    internal readonly record struct GlideLeg(Vector3 Knee, Vector3 Ankle, Vector3 Way, float Planted = 0)
     {
-        public static GlideLeg Of(in StanceLeg leg) => new(leg.Knee, leg.Ankle, Unit(leg.Ball - leg.Ankle, Vector3.UnitZ));
+        // Undo only the blend with the animation. Leave the planted part on the live pin across a handoff.
+        public static GlideLeg TakeOver(in GlideLeg now, in StanceLeg shown, float kneeling, float weight)
+        {
+            var way = Unit(shown.Ball - shown.Ankle, now.Way);
+            return new(now.Knee + (shown.Knee - now.Knee) / weight,
+                now.Ankle * kneeling + (shown.Ankle - now.Ankle) / weight,
+                now.Way * kneeling + (way - now.Way) / weight, 1 - kneeling);
+        }
 
+        // The planted share comes from this frame's pin, even if the root has moved since the last frame.
+        public static GlideLeg OnPin(Vector3 knee) => new(knee, default, default, 1);
+
+        // Keep the length through both blends. Normalizing here loses the inverse of a partial handoff.
         public static GlideLeg Lerp(in GlideLeg a, in GlideLeg b, float share) =>
-            new(Vector3.Lerp(a.Knee, b.Knee, share), Vector3.Lerp(a.Ankle, b.Ankle, share), Unit(Vector3.Lerp(a.Way, b.Way, share), b.Way));
+            new(Vector3.Lerp(a.Knee, b.Knee, share), Vector3.Lerp(a.Ankle, b.Ankle, share),
+                Vector3.Lerp(a.Way, b.Way, share), float.Lerp(a.Planted, b.Planted, share));
     }
 
     internal readonly record struct GlideJoints(Vector3 Hips, GlideLeg Left, GlideLeg Right)
@@ -68,8 +80,11 @@ public static partial class BodyReach
     {
         if (moves.Length < LegMoves + 3 || !frame.Valid || !ReachMath.Valid(turn) || !(step is >= 0 and <= 1 && weight is >= 0 and <= 1) ||
             !(target.Drop >= 0 && target.Over >= 0 && target.Seat is >= 0 and <= 1 && target.MostSit is > 0 and <= MathF.PI / 2) ||
+            !(target.KneeHeight >= 0 && target.AnkleHeight >= 0 && target.ToeHeight >= 0 && glide.Before is >= 0 and <= 1) ||
+            !float.IsFinite((target.KneeHeight + target.AnkleHeight + target.ToeHeight) * frame.Unit) ||
             !float.IsFinite(target.GroundY + target.KneesBelow + (target.Drop + target.Over) * frame.Unit))
             return default;
+        turn = Quaternion.Normalize(turn);
         var body = new GlideBody(frame, turn, target);
         if (!body.Valid)
             return default;
@@ -77,8 +92,11 @@ public static partial class BodyReach
         var next = glide;
         if (!next.On)
         {
-            // Left somewhere between the animation and a stance. Go out as far as shows it just there at this weight.
-            next.Shown = next.From is { } from ? GlideJoints.Lerp(body.Now, new(from.Hips, GlideLeg.Of(from.Left), GlideLeg.Of(from.Right)), 1 / MathF.Max(weight, .05f)) : body.Now;
+            var now = body.Now;
+            next.Shown = next.From is { } from && weight > 0
+                ? new(now.Hips + (from.Hips - now.Hips) / weight,
+                    GlideLeg.TakeOver(now.Left, from.Left, next.Before, weight), GlideLeg.TakeOver(now.Right, from.Right, next.Before, weight))
+                : new(now.Hips, GlideLeg.OnPin(now.Left.Knee), GlideLeg.OnPin(now.Right.Knee));
             next.On = true;
         }
         next.Goal = body.Hips(out float sit);
@@ -94,15 +112,24 @@ public static partial class BodyReach
         var shown = GlideJoints.Lerp(body.Now, next.Shown, weight);
 
         var roll = body.Level(MotionMath.SmoothStep(MathF.Min(1, 2 * MathF.Min(MathF.Max(next.Knelt, next.Before), weight))));
-        var placed = Turned(frame, turn) with
+        // Solve in the original root, with the sockets already turned. Turning a virtual root would
+        // also turn the hip translation and, under unequal scale, change the distance between pins.
+        var hinge = Quaternion.Normalize(turn * roll);
+        var placed = frame with
         {
-            Left = body.Pin(frame.Rig.Left, body.Now.Left, body.Rolled(body.Now.Left, shown.Left), shown.Hips, roll),
-            Right = body.Pin(frame.Rig.Right, body.Now.Right, body.Rolled(body.Now.Right, shown.Right), shown.Hips, roll)
+            Left = body.Pin(frame.Rig.Left, body.Now.Left, shown.Left, shown.Hips, hinge),
+            Right = body.Pin(frame.Rig.Right, body.Now.Right, shown.Right, shown.Hips, hinge)
         };
-        var result = Balance(frame, Stand(placed, frame.ToWorld(shown.Hips), 0, false, moves, previous, roll), moves, roll);
-        if (result.Found)
-            glide = next;
-        return result;
+        var result = Stand(placed, frame.ToWorld(shown.Hips), 0, false, moves, previous, hinge);
+        if (!result.Found)
+            return default;
+        // The caller turns about the moved hips last. Express the leg turns in the axes before that turn.
+        moves[0] = moves[0] with { Rotation = roll };
+        if (turn != Quaternion.Identity)
+            for (int i = 1; i < LegMoves; i++)
+                moves[i] = moves[i] with { Rotation = Quaternion.Normalize(Quaternion.Conjugate(turn) * moves[i].Rotation * turn) };
+        glide = next;
+        return Balance(frame, result, moves, roll);
     }
 
     // One body in one frame of a glide. All in the model space the caller keeps, before the turn.
@@ -118,7 +145,7 @@ public static partial class BodyReach
         private readonly Vector2 leftLeg, rightLeg;
         // At rest from the side, forward and up.
         private readonly Vector2 rest, hip, ankle;
-        private readonly float thigh, shin, aside, foot;
+        private readonly float thigh, shin, aside;
         public readonly GlideJoints Now;
 
         public GlideBody(in ReachFrame frame, Quaternion turn, in StanceTarget target)
@@ -143,10 +170,9 @@ public static partial class BodyReach
             thigh = Vector2.Distance(hip, Side(knee));
             shin = Vector2.Distance(Side(knee), ankle);
             aside = MathF.Abs(floor.Side(socket));
-            foot = bones.Toe < 0 ? 0 : Vector2.Distance(ankle, Side(frame.Rig.Rest[bones.Toe].Position * size));
         }
 
-        public bool Valid => thigh > Roundoff && shin > Roundoff && float.IsFinite(thigh + shin + aside + foot + rest.LengthSquared() + hip.LengthSquared());
+        public bool Valid => thigh > Roundoff && shin > Roundoff && float.IsFinite(thigh + shin + aside + rest.LengthSquared() + hip.LengthSquared());
 
         private Vector2 Side(Vector3 p) => new(floor.Depth(p), floor.Height(p));
         private Vector3 At(float ahead, float up) => forward * ahead + floor.Up * up;
@@ -202,12 +228,12 @@ public static partial class BodyReach
 
         private GlideLeg Bent(ReachRig.Leg bones, Vector2 lengths, in GlideLeg leg, Vector3 hips)
         {
-            var from = frame.Model[bones.Thigh].Position + hips - joint;
+            var from = hips + Vector3.Transform(frame.Model[bones.Thigh].Position - joint, turn);
             float far = Vector3.Distance(from, leg.Ankle), most = (lengths.X + lengths.Y) * .999f;
             var to = far > most ? from + (leg.Ankle - from) * (most / far) : leg.Ankle;
             var mid = from + Vector3.UnitX * lengths.X;
             TwoBone.Toward(from, mid, mid + Vector3.UnitX * lengths.Y, to, forward, out _, out var knee, out _);
-            return leg with { Knee = knee };
+            return GlideLeg.OnPin(knee);
         }
 
         /// <summary>Both knees on the floor under hips there, as far ahead as the thighs reach and a little apart sat back.</summary>
@@ -237,22 +263,24 @@ public static partial class BodyReach
             return new(At(ahead, floor.Knee) + left * apart, At(back, floor.Ankle) + left * apart, Vector3.Normalize(-.11f * forward - .03f * floor.Up));
         }
 
-        /// <summary>The heel up as far as keeps the ball of a foot that is turning over off the floor.</summary>
-        public GlideLeg Rolled(in GlideLeg now, in GlideLeg leg)
+        public FootTarget Pin(ReachRig.Leg bones, in GlideLeg now, in GlideLeg leg, Vector3 hips, Quaternion hinge)
         {
-            float least = MathF.Min(floor.Ground + target.ToeHeight * frame.Unit, floor.Height(now.Ankle + now.Way * foot));
-            float up = least - floor.Height(leg.Ankle + leg.Way * foot);
-            return up > 0 ? leg with { Ankle = leg.Ankle + floor.Up * up } : leg;
-        }
+            var at = leg.Ankle + now.Ankle * leg.Planted;
+            var way = Unit(leg.Way + now.Way * leg.Planted, now.Way);
+            // Lift only this heel, using the ball as far from the ankle as the live foot has it.
+            if (bones.Toe >= 0)
+            {
+                float foot = Vector3.Distance(frame.Model[bones.Ankle].Position, frame.Model[bones.Toe].Position);
+                float least = MathF.Min(floor.Ground + target.ToeHeight * frame.Unit, floor.Height(now.Ankle + now.Way * foot));
+                at += floor.Up * MathF.Max(0, least - floor.Height(at + way * foot));
+            }
 
-        public FootTarget Pin(ReachRig.Leg bones, in GlideLeg now, in GlideLeg leg, Vector3 hips, Quaternion roll)
-        {
             var root = Quaternion.Normalize(frame.Root.Rotation);
             var pin = bones.Thigh == frame.Rig.Left.Thigh ? frame.Left : frame.Right;
             var stands = pin?.Turn ?? root * frame.Model[bones.Ankle].Rotation;
-            var socket = hips + Vector3.Transform(Vector3.Transform(frame.Model[bones.Thigh].Position - joint, roll), turn);
-            var over = root * TwoBone.Between(now.Way, leg.Way) * Quaternion.Conjugate(root);
-            return new(frame.ToWorld(leg.Ankle), Quaternion.Normalize(over * stands), frame.ToWorld(leg.Knee) - frame.ToWorld(socket));
+            var socket = hips + Vector3.Transform(frame.Model[bones.Thigh].Position - joint, hinge);
+            var over = root * TwoBone.Between(now.Way, way) * Quaternion.Conjugate(root);
+            return new(frame.ToWorld(at), Quaternion.Normalize(over * stands), frame.ToWorld(leg.Knee) - frame.ToWorld(socket));
         }
 
         /// <summary>The turn that takes so much of the sideways tilt out of the hips. None without the back to turn against it.</summary>

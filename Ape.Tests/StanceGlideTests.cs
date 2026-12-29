@@ -17,6 +17,8 @@ static class StanceGlideTests
                 Courses(check, idle.Rig, rig, size, tilt);
         TakenOver(check, idle.Rig, rig);
         Turned(check, idle.Rig, rig);
+        Pinned(check, idle, rig);
+        Feet(check, idle.Rig, rig);
         Elsewhere(check, idle.Rig, rig);
         Refused(check, idle.Rig, rig);
     }
@@ -74,6 +76,8 @@ static class StanceGlideTests
                     pose[i] = pose[i] with { Position = pivot + by + Vector3.Transform(pose[i].Position - pivot, turn), Rotation = Quaternion.Normalize(turn * pose[i].Rotation) };
         }
 
+        StanceLeg Leg(ReachRig.Leg l) => new(At(l.Knee), At(l.Ankle), At(l.Toe));
+        public StanceJoints Shown => new(At(Rig.Body), Leg(Rig.Left), Leg(Rig.Right));
         public int[] Joints => [Rig.Body, Rig.Left.Thigh, Rig.Right.Thigh, Rig.Left.Knee, Rig.Right.Knee, Rig.Left.Ankle, Rig.Right.Ankle, Rig.Left.Toe, Rig.Right.Toe];
         public float Lowest => MathF.Min(MathF.Min(At(Rig.Left.Knee).Y, At(Rig.Right.Knee).Y), MathF.Min(MathF.Min(At(Rig.Left.Ankle).Y, At(Rig.Right.Ankle).Y), MathF.Min(At(Rig.Left.Toe).Y, At(Rig.Right.Toe).Y))) / Size;
     }
@@ -137,11 +141,20 @@ static class StanceGlideTests
                 for (int i = pose.Model.Length - 1; i >= move.Bone; i--)
                     if (i == move.Bone || PinChains.IsBelow(skeleton, i, move.Bone))
                         pose.Model[i] = pose.Model[i] with { Position = pose.At(move.Bone) + move.Translation + Vector3.Transform(pose.At(i) - pose.At(move.Bone), move.Rotation), Rotation = Quaternion.Normalize(move.Rotation * pose.Model[i].Rotation) };
-            StanceLeg Leg(ReachRig.Leg l) => new(pose.At(l.Knee), pose.At(l.Ankle), pose.At(l.Toe));
-            body.Glide = new(new(pose.At(rig.Body), Leg(rig.Left), Leg(rig.Right)), 1);
+            body.Glide = new(pose.Shown, 1);
             var found = body.Go(target, step: 0).Found;
             float off = body.Joints.Max(j => Vector3.Distance(body.At(j), pose.At(j)));
             check($"a kneel gone on with, {what}: from just where it was", kneel.Found && found && off < .002f, $"{off * 1000:F2} mm off");
+        }
+
+        foreach (float weight in new[] { .025f, .25f, .5f, .75f })
+        {
+            var pose = new Body(skeleton, rig, 1);
+            bool found = pose.Go(Sat, weight, step: 1).Found;
+            var body = new Body(skeleton, rig, 1) { Glide = new(pose.Shown, weight) };
+            found &= body.Go(Deep, weight, step: 0).Found;
+            float off = body.Joints.Max(j => Vector3.Distance(body.At(j), pose.At(j)));
+            check($"a glide taken over at weight {weight} keeps every joint at step zero", found && off < .0005f, $"{off * 1000:F3} mm off");
         }
     }
 
@@ -157,6 +170,57 @@ static class StanceGlideTests
         var hips = Vector3.Normalize(body.At(rig.Left.Thigh) - body.At(rig.Right.Thigh));
         float off = MathF.Max(Vector3.Distance(body.At(rig.Left.Ankle), left), Vector3.Distance(body.At(rig.Right.Ankle), right));
         check("a squat turned: the body faces that way, the feet stand as they did", off < 5e-4f && Vector3.Dot(faces, hips) > .999f, $"{off * 1000:F2} mm");
+    }
+
+    // Measure after replay, including the caller's turn. A shallow squat from rest has no horizontal hip travel.
+    static void Pinned(Action<string, bool, string> check, PosingTests.Figure idle, ReachRig rig)
+    {
+        foreach (string start in new[] { "rest", "idle", "unequal scale", "moving root", "handed over squat" })
+        {
+            var body = new Body(idle.Rig, rig, 1);
+            if (start == "idle")
+                idle.Pose.CopyTo(body.Stands, 0);
+            if (start == "unequal scale")
+                body.Root = new(new(2, 0, -3), Quaternion.CreateFromAxisAngle(Vector3.UnitY, .7f), new(1.3f, 1, .8f));
+            var pins = Stood.Of(body.Frame);
+            (body.Left, body.Right) = (pins.Left, pins.Right);
+            bool moving = start is "moving root" or "handed over squat";
+            var turn = Quaternion.CreateFromAxisAngle(Vector3.UnitY, moving ? 0 : .3f);
+            bool found = body.Go(Deep, turn: turn, step: 1).Found;
+            if (start == "handed over squat")
+            {
+                body.Glide = new(body.Shown);
+                found &= body.Go(Deep, step: 0).Found;
+            }
+            if (moving)
+                body.Root = body.Root with { Position = new(.05f, 0, 0) };
+            var result = body.Go(Deep, turn: turn);
+            var frame = body.Frame;
+            float error = MathF.Max(Vector3.Distance(frame.ToWorld(body.At(rig.Left.Ankle)), pins.Left.At),
+                Vector3.Distance(frame.ToWorld(body.At(rig.Right.Ankle)), pins.Right.At));
+            float hips = Vector3.Distance(frame.ToWorld(body.At(rig.Body)), result.Hips);
+            check($"a deep squat keeps world pins from {start}", found && result.Found && error < .0005f && hips < .0005f,
+                $"feet {error * 1000:F3} mm, hips {hips * 1000:F3} mm");
+        }
+    }
+
+    static void Feet(Action<string, bool, string> check, PoseRig skeleton, ReachRig rig)
+    {
+        foreach (var leg in new[] { rig.Left, rig.Right })
+        {
+            var body = new Body(skeleton, rig, 1);
+            var toe = body.Stands[leg.Toe];
+            body.Stands[leg.Toe] = toe with { Position = toe.Position + .03f * Vector3.UnitZ };
+            bool found = body.Go(Deep, step: 1).Found;
+            float lowest = float.PositiveInfinity;
+            for (int i = 0; i < 320; i++)
+            {
+                found &= body.Go(i < 160 ? Low : Up).Found;
+                lowest = MathF.Min(lowest, MathF.Min(body.At(rig.Left.Toe).Y, body.At(rig.Right.Toe).Y));
+            }
+            check($"a glide clears the floor with a longer {skeleton.Bones[leg.Toe].Name}", found && lowest >= Low.ToeHeight - .0005f,
+                $"{lowest * 1000:F3} mm at the lowest");
+        }
     }
 
     // The same anywhere in the world.
@@ -190,6 +254,12 @@ static class StanceGlideTests
         No(body.Go(Sat with { Drop = float.NaN }));
         No(body.Go(Sat with { GroundY = float.PositiveInfinity }));
         No(body.Go(Sat with { Seat = 2 }));
+        foreach (float height in new[] { -.05f, float.NaN, float.PositiveInfinity })
+        {
+            No(body.Go(Sat with { KneeHeight = height }));
+            No(body.Go(Sat with { AnkleHeight = height }));
+            No(body.Go(Sat with { ToeHeight = height }));
+        }
         No(body.Go(Sat, weight: float.NaN));
         No(body.Go(Sat, step: -.1f));
         No(body.Go(Sat, turn: default(Quaternion)));
