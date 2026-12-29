@@ -387,9 +387,15 @@ static partial class ArmTests
     static object[] GraspFrame(ArmGrasp grasp, in GraspTold told, in ArmPose made)
     {
         var pose = grasp.Pose;
+        var s = told.Setting;
         static Vector2[] Bends(Grip grip) => grip[..].ToArray();
-        return [grasp.State, grasp.Along, grasp.Room, pose, Bends(pose.Grip), told, Bends(told.Grip), made, Bends(made.Grip)];
+        // The digests were recorded before a grip could be slanted. A slant here would change the hand's turn as well.
+        var square = new SquareTold(new(s.Around, s.Knuckle, s.Swing, s.Raise, s.Forward), told.Inserted, told.Grip, told.Turn, told.Hold, told.Along);
+        return [grasp.State, grasp.Along, grasp.Room, pose, Bends(pose.Grip), square, Bends(told.Grip), made, Bends(made.Grip)];
     }
+
+    readonly record struct SquareSetting(float Around, float Knuckle, float Swing, float Raise, float Forward);
+    readonly record struct SquareTold(SquareSetting Setting, int Inserted, Grip Grip, Quaternion Turn, Vector3 Hold, float Along);
 
     static void NeutralGrasps(Action<string, bool, string> check, Scene s)
     {

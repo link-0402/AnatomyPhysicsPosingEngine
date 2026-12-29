@@ -78,6 +78,7 @@ static partial class ArmTests
                     $"step {1000 * step:F2} mm, held {kept}, replay {replay}, {bytes} B");
             }
 
+            foreach (bool plan in new[] { false, true }) SlantedGrip(check, s, plan);
             StrokeObstruction(check, s, contact, tube);
 
             // Only part of this stroke is reachable. Keep the same grip on the reachable portion.
@@ -121,6 +122,40 @@ static partial class ArmTests
                 if (i >= 10) enters &= state == ArmState.Held && MathF.Abs(depth - contact.Along) < .001f;
             }
             check($"{s} opening stroke tracks both depths", enters, $"{contact.State}");
+        }
+    }
+
+    // Right in front of the body, where a palm square on the tube is past what the wrist can do.
+    static void SlantedGrip(Action<string, bool, string> check, Scene s, bool plan)
+    {
+        var tube = new GraspTube { Sliding = true };
+        foreach (var (near, high, pitch) in new[] { (.24f, 1.05f, 45f), (.28f, 1.05f, 45f), (.32f, 1.15f, 25f) })
+        {
+            var tip = new Vector3(0, high, near);
+            var way = Vector3.Transform(Vector3.UnitZ, Quaternion.CreateFromAxisAngle(Vector3.UnitX, pitch * ArmRig.Degree));
+            Fill(tube, s, tip + .2f * way, tip, default, 0);
+            var hand = new ArmGrasp(s.Rig) { Regrip = true, StrokeRange = plan ? (.3f, .7f) : null };
+            ArmState Take(float at) => hand.TubeFree(s.Frame, tube, at, s.Points, s.Own, default, 1 / 60f);
+            int calls = 1;
+            while (Take(.5f) == ArmState.Searching && calls < 30) calls++;
+            var grip = hand.Setting;
+            bool held = hand.State == ArmState.Held, same = held;
+            float room = hand.Room, miss = 0;
+            for (int i = 1; i <= 120 && held; i++)
+            {
+                float at = .5f + .2f * MathF.Sin(MathF.Tau * i / 60);
+                held = Take(at) == ArmState.Held && hand.Setting.Slant == grip.Slant && ArmLimits.Keep(hand.Pose.Angles).Most <= 1;
+                room = MathF.Min(room, hand.Room);
+                miss = MathF.Max(miss, MathF.Abs(at - hand.Along) * tube.Length);
+                // The slant isn't sent. How the hand lies on the tube is.
+                var told = hand.Tell();
+                var made = ArmGrasp.Build(s.Rig, s.Frame, tube, hand.Along, told with { Setting = told.Setting with { Slant = 0 } });
+                same &= made.Reaches && made.WristAt == hand.Pose.WristAt && made.Hand == hand.Pose.Hand && made.ElbowAt == hand.Pose.ElbowAt;
+            }
+            check($"{s} a tube {100 * near:F0} cm in front, planned {plan}: a slanted hand holds it through the stroke",
+                held && grip.Slant != 0 && MathF.Abs(grip.Around) <= 90 && room > -.01f && miss < .02f && calls < 25,
+                $"{hand.State} after {calls} calls, {grip}, {1000 * room:F1} mm room, miss {1000 * miss:F1} mm");
+            check($"{s} a tube {100 * near:F0} cm in front, planned {plan}: rebuilt without the slant", same, "");
         }
     }
 

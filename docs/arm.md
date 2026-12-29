@@ -463,6 +463,11 @@ of `Tube`. Call `Show` in every state. It writes the model through `ArmDriver`. 
   pose and elapsed seconds to `Build` on the receiving side to keep the same rest across updates.
 - Only the arm and the rest of the hand are searched: the way round the tube or about the way in (every 15 degrees), the
   knuckles of inserted fingers (0 to 90), and the arm's swing and collarbone, the most comfortable first.
+- The hand may also lie slanted across the tube, as a fist does round a pole that points at you: 15 or 30 degrees either way
+  (`GraspSetting.Slant`). Straight across comes first. A slant is tried where that finds nothing, leaves the hand deeper in a body
+  than 8 mm, or goes round by more than 90 degrees from the side that was asked for. Once held the slant stays, through adjustments
+  and regrips. The told turn has it in it already, so a receiver needs nothing for it. A search that goes through all of them takes
+  up to 20 calls.
 - To leave both the angle and thumb to the solver, call `TubeFree` with the same arguments as `Tube` except for
   `thumbToTip`. It ranks both wraps together by comfort and clearance. Once held, `ThumbToTip` stays fixed
   through the stroke, including elbow adjustments. A fresh grasp after a loss can choose either way again.
