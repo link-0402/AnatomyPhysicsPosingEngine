@@ -47,14 +47,14 @@ public sealed partial class BodyData {
             faces.Add(new(a, surface.Tri[t * 3 + 1], surface.Tri[t * 3 + 2]));
         }
         if (faces.Count == 0) return null;
-        var weights = new Influence[surface.Rest.Length][];
-        for (int v = 0; v < weights.Length; v++) {
-            var used = new List<Influence>(4);
+        using var used = new PooledList<Influence>(surface.Rest.Length * 4);
+        var first = new int[surface.Rest.Length + 1];
+        for (int v = 0; v < surface.Rest.Length; v++) {
             for (int k = v * CharacterBody.Slots; k < (v + 1) * CharacterBody.Slots; k++)
                 if (surface.Weights[k] > 0) used.Add(new(surface.Bones[k], surface.Weights[k]));
-            weights[v] = [.. used];
+            first[v + 1] = used.Count;
         }
-        return new(body.Bones, surface.Rest, weights, [new("body")], [[.. faces]], ArmRegions(body.Bones), true) {
+        return new(body.Bones, surface.Rest, used.ToArray(), first, [new("body")], [[.. faces]], ArmRegions(body.Bones), true) {
             hands = [body.Hand(false), body.Hand(true)],
         };
     }

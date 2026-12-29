@@ -10,7 +10,7 @@ public sealed partial class BodyData {
     /// wrong way takes from the winding number around it instead of making the body unreliable.
     /// </summary>
     public BodyData Joined() {
-        List<Triangle> all = [];
+        using PooledList<Triangle> all = new(faces.Sum(f => f.Length));
         for (int p = 0; p < pieces.Length; p++) {
             if (pieces[p].Mode == PieceMode.Ignore) continue;
             foreach (var t in faces[p]) {
@@ -18,6 +18,6 @@ public sealed partial class BodyData {
                 if (Vector3.Cross(positions[t.B] - a, positions[t.C] - a).LengthSquared() > 0) all.Add(t);
             }
         }
-        return new(bones, positions, weights, [new("body")], [[.. all]], boneRegions, true) { hands = hands, apart = apart ?? this };
+        return new(this, all.ToArray());
     }
 }

@@ -55,7 +55,7 @@ public sealed class SurfaceMesh {
 
     private static bool Finite(Vector3 v) => float.IsFinite(v.X) && float.IsFinite(v.Y) && float.IsFinite(v.Z);
 
-    private static T[] Copy<T>(List<T> list, int count, T missing) {
+    private static T[] Copy<T>(PooledList<T> list, int count, T missing) where T : unmanaged {
         var array = new T[count];
         for(var i = 0; i < count; i++) array[i] = i < list.Count ? list[i] : missing;
         return array;
@@ -77,9 +77,11 @@ public sealed class SurfaceMesh {
         m.OwnSkin = Copy(source.OwnSkin, n, false);
         m.Model = Copy(source.Model, n, -1);
         m.Point = Copy(source.Point, n, -1);
-        var spot = WeldAll(m.Rest);
+        using var spots = new Rented<int>(n);
+        WeldAll(m.Rest, spots.Span);
+        ReadOnlySpan<int> spot = spots.Span;
         // the triangles: none with a corner out of range or not finite, none with two corners at one spot, none without area
-        var kept = new List<int>(source.Tri.Count);
+        using var kept = new PooledList<int>(source.Tri.Count);
         for(var t = 0; t + 2 < source.Tri.Count; t += 3) {
             int a = source.Tri[t], b = source.Tri[t + 1], c = source.Tri[t + 2];
             if((uint)a >= (uint)n || (uint)b >= (uint)n || (uint)c >= (uint)n) { m.Dropped++; continue; }
@@ -92,16 +94,18 @@ public sealed class SurfaceMesh {
         m.Weld = WeldSides(m.Rest, m.Tri, spot);
         var count = m.TriCount;
         // the edges, by the welded vertices at their ends: the ones in a row after sorting are one edge
-        var keys = new long[count * 3];
-        var ids = new int[count * 3];
+        using var allKeys = new Rented<long>(count * 3);
+        using var allIds = new Rented<int>(count * 3);
+        var keys = allKeys.Span;
+        var ids = allIds.Span;
         for(var e = 0; e < keys.Length; e++) {
             int wa = m.Weld[m.Tri[e]], wb = m.Weld[m.Tri[e - e % 3 + (e % 3 + 1) % 3]];
             keys[e] = ((long)Math.Min(wa, wb) << 32) | (uint)Math.Max(wa, wb);
             ids[e] = e;
         }
-        Array.Sort(keys, ids);
+        keys.Sort(ids);
         // the connected pieces: triangles joined over every edge they share
-        var up = new int[count];
+        using var up = new Rented<int>(count);
         for(var t = 0; t < count; t++) up[t] = t;
         int Root(int t) {
             while(up[t] != t) { up[t] = up[up[t]]; t = up[t]; }
@@ -113,9 +117,9 @@ public sealed class SurfaceMesh {
             for(var i = s + 1; i < e; i++) { int ra = Root(ids[s] / 3), rb = Root(ids[i] / 3); if(ra != rb) up[rb] = ra; }
             s = e;
         }
-        var triPiece = new int[count];
-        var pieceOf = new int[count];
-        Array.Fill(pieceOf, -1);
+        using var pieceOfTri = new Rented<int>(count);
+        var triPiece = pieceOfTri.Span;
+        using var pieceOf = new Rented<int>(count, -1);
         var pieces = 0;
         for(var t = 0; t < count; t++) {
             var root = Root(t);
@@ -140,7 +144,7 @@ public sealed class SurfaceMesh {
             volume[p] += Vector3.Dot(Vector3.Cross(b - a, c - a) * 0.5f, (a + b + c) / 3 - middle[p]) / 3.0;
         }
         // two-sided cloth's backs left out, the pieces numbered anew
-        if(FindBacks(m.Tri, spot, triPiece, volume) is { } back) {
+        if(FindBacks(m.Tri, spot, triPiece, count, volume) is { } back) {
             var number = new int[pieces];
             var some = 0;
             for(var p = 0; p < pieces; p++) {
@@ -171,11 +175,10 @@ public sealed class SurfaceMesh {
             if(m.Sign[triPiece[t]] < 0) (m.Tri[t * 3 + 1], m.Tri[t * 3 + 2]) = (m.Tri[t * 3 + 2], m.Tri[t * 3 + 1]);
         }
         // normals: each welded vertex's from the turned triangles round it, weighted by their area; a triangle at each vertex
-        var sum = new Vector3[n];
+        using var sum = new Rented<Vector3>(n);
         m.FirstTri = new int[n];
         Array.Fill(m.FirstTri, -1);
-        var weldTri = new int[n];
-        Array.Fill(weldTri, -1);
+        using var weldTri = new Rented<int>(n, -1);
         for(var t = 0; t < count; t++) {
             var (a, b, c) = m.Corners(t);
             var cross = Vector3.Cross(b - a, c - a);
@@ -195,7 +198,7 @@ public sealed class SurfaceMesh {
             m.Piece[v] = m.FirstTri[v] >= 0 ? triPiece[m.FirstTri[v]] : -1;
         }
         // the walk's links: each edge once, both ways
-        var linkCount = new int[n + 1];
+        using var linkCount = new Rented<int>(n + 1);
         for(var s = 0; s < keys.Length;) {
             var e = s + 1;
             while(e < keys.Length && keys[e] == keys[s]) e++;
@@ -206,8 +209,8 @@ public sealed class SurfaceMesh {
         m.linkStart = new int[n + 1];
         for(var v = 0; v < n; v++) m.linkStart[v + 1] = m.linkStart[v] + linkCount[v];
         m.links = new int[m.linkStart[n]];
-        var fill = new int[n];
-        Array.Copy(m.linkStart, fill, n);
+        using var fill = new Rented<int>(n);
+        m.linkStart.AsSpan(0, n).CopyTo(fill.Span);
         for(var s = 0; s < keys.Length;) {
             var e = s + 1;
             while(e < keys.Length && keys[e] == keys[s]) e++;
@@ -224,17 +227,17 @@ public sealed class SurfaceMesh {
     /// triangles as wound. Two-sided cloth is two layers at the same spots, one facing out and one in: welded over both, a
     /// vertex's normal was what the two left of each other - any way at all - and a hand sliding along such a sleeve was
     /// turned round from spot to spot (measured on a shirt: 77 degrees each 5 mm).</summary>
-    private static int[] WeldSides(Vector3[] rest, int[] tri, int[] spot) {
+    private static int[] WeldSides(Vector3[] rest, int[] tri, ReadOnlySpan<int> spot) {
         const float opposite = -0.5f;   // (past 120 degrees: the other side of the cloth, not a sharp edge's copies)
         var n = rest.Length;
-        var facing = new Vector3[n];
+        using var facing = new Rented<Vector3>(n);
         for(var t = 0; t < tri.Length; t += 3) {
             var cross = Vector3.Cross(rest[tri[t + 1]] - rest[tri[t]], rest[tri[t + 2]] - rest[tri[t]]);
             for(var k = 0; k < 3; k++) facing[tri[t + k]] += cross;
         }
         for(var v = 0; v < n; v++) if(facing[v].LengthSquared() > 1e-30f) facing[v] = Vector3.Normalize(facing[v]);
         var weld = new int[n];
-        var next = new int[n];   // (the first vertices of the sides at one spot, one after the other)
+        using var next = new Rented<int>(n);   // (the first vertices of the sides at one spot, one after the other)
         for(var v = 0; v < n; v++) {
             weld[v] = v;
             next[v] = -1;
@@ -250,32 +253,42 @@ public sealed class SurfaceMesh {
     /// <summary>Which pieces are only the back of two-sided cloth: nearly all their triangles lie on another piece's, wound
     /// the other way. That other piece alone is the cloth. Of two that are each other's back the one wound in goes (the
     /// smaller <paramref name="volume"/>). Null: none.</summary>
-    private static bool[]? FindBacks(int[] tri, int[] spot, int[] triPiece, double[] volume) {
+    private static bool[]? FindBacks(int[] tri, ReadOnlySpan<int> spot, ReadOnlySpan<int> triPiece, int count, double[] volume) {
         const float nearly = 0.8f;   // (a layer thinned out by itself doesn't meet the other everywhere: 96% on a sleeve)
-        var at = new Dictionary<(int, int, int), List<int>>(triPiece.Length);
-        var ways = new sbyte[triPiece.Length];
-        var keys = new (int, int, int)[triPiece.Length];
+        using var ways = new Rented<sbyte>(count);
+        // (the triangles at the same three spots, in a ring: each knows the next)
+        using var ring = new Rented<int>(count);
+        using var keys = new Rented<(int, int, int)>(count);
+        using var order3 = new Rented<int>(count);
         var size = new int[volume.Length];
-        for(var t = 0; t < triPiece.Length; t++) {
+        for(var t = 0; t < count; t++) {
             int a = spot[tri[t * 3]], b = spot[tri[t * 3 + 1]], c = spot[tri[t * 3 + 2]];
             var (s, x, y) = b < a && b < c ? (b, c, a) : c < a && c < b ? (c, a, b) : (a, b, c);
             ways[t] = (sbyte)(x < y ? 1 : -1);
             keys[t] = (s, Math.Min(x, y), Math.Max(x, y));
-            if(!at.TryGetValue(keys[t], out var list)) at[keys[t]] = list = new List<int>(2);
-            list.Add(t);
+            order3[t] = t;
             size[triPiece[t]]++;
+        }
+        keys.Span.Sort(order3.Span);
+        for(var s = 0; s < count;) {
+            var e = s + 1;
+            while(e < count && keys[e] == keys[s]) e++;
+            for(var i = s; i < e; i++) ring[order3[i]] = order3[i + 1 < e ? i + 1 : s];
+            s = e;
         }
         var order = new int[volume.Length];
         for(var p = 0; p < order.Length; p++) order[p] = p;
         Array.Sort((double[])volume.Clone(), order);
-        var ofPiece = new List<int>[volume.Length];
-        for(var p = 0; p < ofPiece.Length; p++) ofPiece[p] = new List<int>();
-        for(var t = 0; t < triPiece.Length; t++) if(at[keys[t]].Count > 1) ofPiece[triPiece[t]].Add(t);
+        // (each piece's triangles that aren't alone at their spots, one after the other)
+        var firstOf = new int[volume.Length];
+        Array.Fill(firstOf, -1);
+        using var nextOf = new Rented<int>(count);
+        for(var t = 0; t < count; t++) if(ring[t] != t) (nextOf[t], firstOf[triPiece[t]]) = (firstOf[triPiece[t]], t);
         bool[]? back = null;
         foreach(var p in order) {
             var covered = 0;
-            foreach(var t in ofPiece[p])
-                foreach(var other in at[keys[t]])
+            for(var t = firstOf[p]; t >= 0; t = nextOf[t])
+                for(var other = ring[t]; other != t; other = ring[other])
                     if(ways[other] != ways[t] && triPiece[other] != p && back?[triPiece[other]] != true) { covered++; break; }
             if(covered >= nearly * size[p]) (back ??= new bool[volume.Length])[p] = true;
         }
@@ -284,14 +297,15 @@ public sealed class SurfaceMesh {
 
     // (a grid of cells as big as the weld distance: a vertex near one before it is in its cell or one next to it. They're kept
     // by blocks of 16 cells a side, as those 27 cells mostly lie in one block: one look instead of 27, for each of 190,000 vertices)
-    internal static int[] WeldAll(Vector3[] rest) {
+    internal static void WeldAll(ReadOnlySpan<Vector3> rest, Span<int> weld) {
         var n = rest.Length;
-        var weld = new int[n];
-        var next = new int[n];
-        var last = new int[BitOperations.RoundUpToPowerOf2((uint)n + 1)];   // (each block's last vertex. Blocks may share a place: each vertex's own cell is looked at)
-        Array.Fill(last, -1);
+        using var nexts = new Rented<int>(n);
+        using var lasts = new Rented<int>((int)BitOperations.RoundUpToPowerOf2((uint)n + 1), -1);   // (each block's last vertex. Blocks may share a place: each vertex's own cell is looked at)
+        var places = lasts.Length - 1;
+        var next = nexts.Span;
+        var last = lasts.Span;
         static int Cell(float x) => (int)MathF.Floor(Math.Clamp(x / WeldDistance, -1e9f, 1e9f));
-        int Block(int x, int y, int z) => (int)(((uint)x * 73856093u ^ (uint)y * 19349663u ^ (uint)z * 83492791u) * 2654435769u >> 7) & (last.Length - 1);
+        int Block(int x, int y, int z) => (int)(((uint)x * 73856093u ^ (uint)y * 19349663u ^ (uint)z * 83492791u) * 2654435769u >> 7) & places;
         for(var v = 0; v < n; v++) {
             weld[v] = v;
             var p = rest[v];
@@ -313,7 +327,6 @@ public sealed class SurfaceMesh {
             ref var head = ref last[Block(cx >> 4, cy >> 4, cz >> 4)];
             (next[v], head) = (head, v);
         }
-        return weld;
     }
 
     /// <summary>A triangle's corners at rest.</summary>
@@ -385,8 +398,9 @@ public sealed class SurfaceMesh {
         var weight = new float[boneCount];
         var index = new Dictionary<(int, int, int, int), int>();
         var bones = new List<int>();
-        var tris = new List<List<int>>();
-        var loose = new List<int>();
+        using var patchOf = new Rented<int>(TriCount, -1);
+        var sizes = new List<int>();
+        using var loose = new PooledList<int>();
         for(var t = 0; t < TriCount; t++) {
             var main = -1;
             var most = 0f;
@@ -411,35 +425,36 @@ public sealed class SurfaceMesh {
             var local = Local(main, (a + bb + c) / 3);
             if(!Finite(local)) { loose.Add(t); continue; }
             var key = (main, (int)MathF.Floor(local.X / PatchSize), (int)MathF.Floor(local.Y / PatchSize), (int)MathF.Floor(local.Z / PatchSize));
-            if(!index.TryGetValue(key, out var patch)) { index[key] = patch = bones.Count; bones.Add(main); tris.Add(new List<int>()); }
-            tris[patch].Add(t);
+            if(!index.TryGetValue(key, out var patch)) { index[key] = patch = bones.Count; bones.Add(main); sizes.Add(0); }
+            patchOf[t] = patch;
+            sizes[patch]++;
         }
         // each patch's vertices (each once), middle and reach
-        var seen = new int[Rest.Length];
-        Array.Fill(seen, -1);
-        var verts = new List<int>();
+        using var seen = new Rented<int>(Rest.Length, -1);
+        using var verts = new PooledList<int>();
         Patches = new (int, Vector3, float)[bones.Count];
         PatchTris = new int[bones.Count][];
+        for(var p = 0; p < bones.Count; p++) (PatchTris[p], sizes[p]) = (new int[sizes[p]], 0);
+        for(var t = 0; t < TriCount; t++) if(patchOf[t] is >= 0 and var p) PatchTris[p][sizes[p]++] = t;
         PatchVerts = new int[bones.Count][];
         var members = new int[bones.Count];
         for(var p = 0; p < bones.Count; p++) {
             verts.Clear();
-            foreach(var t in tris[p])
+            foreach(var t in PatchTris[p])
                 for(var k = 0; k < 3; k++) { var v = Tri[t * 3 + k]; if(seen[v] != p) { seen[v] = p; verts.Add(v); } }
             var bone = bones[p];
             var middle = Vector3.Zero;
-            foreach(var v in verts) middle += Local(bone, Rest[v]);
+            foreach(var v in verts.Span) middle += Local(bone, Rest[v]);
             middle /= Math.Max(verts.Count, 1);
             var reach = 0f;
-            foreach(var v in verts) reach = MathF.Max(reach, Vector3.Distance(Local(bone, Rest[v]), middle));
+            foreach(var v in verts.Span) reach = MathF.Max(reach, Vector3.Distance(Local(bone, Rest[v]), middle));
             Patches[p] = (bone, middle, reach);
-            PatchTris[p] = tris[p].ToArray();
             PatchVerts[p] = verts.ToArray();
             members[p] = verts.Count;
         }
         LooseTris = loose.ToArray();
         verts.Clear();
-        foreach(var t in loose)
+        foreach(var t in LooseTris)
             for(var k = 0; k < 3; k++) { var v = Tri[t * 3 + k]; if(seen[v] != -2) { seen[v] = -2; verts.Add(v); } }
         LooseVerts = verts.ToArray();
         // each bone's patches, and a ball round all of them

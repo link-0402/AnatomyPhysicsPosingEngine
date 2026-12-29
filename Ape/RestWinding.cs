@@ -8,7 +8,7 @@ namespace Ape;
 /// far enough counts as one flat patch. Usually good to a few hundredths; the layout looks closer at its close
 /// calls. The same groups find the nearest face.
 /// </summary>
-sealed class RestWinding {
+sealed class RestWinding : IDisposable {
     /// <summary>A result this close to a threshold is a close call.</summary>
     public const float Slack = .1f;
     /// <summary>A group counts as one patch from this many of its radii away. From 2 it is off by a tenth at most, in two thirds of the time.</summary>
@@ -23,23 +23,30 @@ sealed class RestWinding {
         public bool Last;
     }
 
-    readonly Vector3[] corners;
+    // Their own array, or borrowed for as long as the body is being laid out.
+    readonly Vector3[]? own;
+    readonly Rented<Vector3> lent;
+    ReadOnlySpan<Vector3> Corners => own ?? (ReadOnlySpan<Vector3>)lent.Span;
     /// <summary>What the maker calls each face, in the tree's order; null when nobody asks for the nearest.</summary>
     readonly int[]? names;
     readonly float far;
-    readonly List<Node> nodes = [];
+    readonly PooledList<Node> nodes;
     /// <summary>Each node's box, for the nearest face: the ball of a flat group reaches much nearer than its faces.</summary>
-    readonly (Vector3 Low, Vector3 High)[]? boxes;
+    readonly Rented<(Vector3 Low, Vector3 High)> boxes;
 
-    public RestWinding(BodyData body, int piece) : this(Corners(body, piece), [.. Enumerable.Range(0, body.Faces(piece).Length)]) { }
+    public RestWinding(BodyData body, int piece) : this(CornersOf(body, piece), null, Far, body.Faces(piece).Length, true) { }
 
     /// <summary>Of faces by their corners, three a face, counterclockwise from outside, and their names. The arrays are this one's from now on.</summary>
-    public RestWinding(Vector3[] corners, int[]? names = null, float far = Far) {
-        (this.corners, this.names, this.far) = (corners, names, far);
-        if (corners.Length > 0) Build(0, corners.Length / 3);
-        if (names == null) return;
+    public RestWinding(Vector3[] corners, int[]? names = null, float far = Far) : this(default, names, far, corners.Length / 3, names != null, corners) { }
+
+    RestWinding(Rented<Vector3> lent, int[]? names, float far, int faces, bool nearest, Vector3[]? own = null) {
+        (this.lent, this.own, this.names, this.far) = (lent, own, names, far);
+        var corners = own ?? lent.Span;
+        nodes = new(faces / 2 + 1);
+        if (faces > 0) Build(corners, 0, faces);
+        if (!nearest) return;
         // Children come after their parent.
-        boxes = new (Vector3, Vector3)[nodes.Count];
+        boxes = new(nodes.Count);
         for (int n = nodes.Count - 1; n >= 0; n--) {
             var (low, high) = (new Vector3(float.PositiveInfinity), new Vector3(float.NegativeInfinity));
             if (nodes[n].Last)
@@ -50,16 +57,22 @@ sealed class RestWinding {
         }
     }
 
-    static Vector3[] Corners(BodyData body, int piece) {
-        var faces = body.Faces(piece).ToArray();
-        var corners = new Vector3[faces.Length * 3];
+    public void Dispose() {
+        nodes.Dispose();
+        lent.Dispose();
+        boxes.Dispose();
+    }
+
+    static Rented<Vector3> CornersOf(BodyData body, int piece) {
+        var faces = body.Faces(piece);
+        var corners = new Rented<Vector3>(faces.Length * 3);
         for (int i = 0; i < faces.Length; i++)
             (corners[3 * i], corners[3 * i + 1], corners[3 * i + 2]) =
                 (body.Positions[faces[i].A], body.Positions[faces[i].B], body.Positions[faces[i].C]);
         return corners;
     }
 
-    void Build(int start, int end) {
+    void Build(Span<Vector3> corners, int start, int end) {
         Node node = new() { Start = start, End = end, Last = end - start <= Leaf };
         Vector3 low = new(float.PositiveInfinity), high = -low, middle = default;
         float total = 0;
@@ -90,8 +103,8 @@ sealed class RestWinding {
                 mid++;
             }
             if (mid == start || mid == end) mid = (start + end) / 2;
-            Build(start, mid);
-            Build(mid, end);
+            Build(corners, start, mid);
+            Build(corners, mid, end);
         }
         node.Next = nodes.Count;
         nodes[id] = node;
@@ -104,7 +117,8 @@ sealed class RestWinding {
     /// <summary>The winding number at p: 1 inside a skin wound outward, 0 outside, a part of it where the skin is open.</summary>
     public float Turns(Vector3 p, float closer = 1) {
         closer *= closer;
-        var all = System.Runtime.InteropServices.CollectionsMarshal.AsSpan(nodes);
+        var all = nodes.Span;
+        var corners = Corners;
         float sum = 0;
         // The near faces' half angles, added up as the turn of (x, y) and whole turns, for one arc tangent in all.
         float x = 1, y = 0;
@@ -141,7 +155,7 @@ sealed class RestWinding {
     /// <summary>The same with a face to begin at, by its place in here (-1: none), which becomes the one found: for one point after another beside it.</summary>
     /// <param name="over">By how much of itself the answer may be too far.</param>
     public float Nearest(Vector3 p, float most, ref int face, float over, Func<int, bool>? counts = null) {
-        var all = System.Runtime.InteropServices.CollectionsMarshal.AsSpan(nodes);
+        var all = nodes.Span;
         float best = most * most, enough = 1 / ((1 + over) * (1 + over));
         if (face >= 0) best = MathF.Min(best, Squared(face, p));
         // The nearer half first; what waits is looked at again with the best found by then.
@@ -167,12 +181,14 @@ sealed class RestWinding {
     }
 
     /// <summary>How far p is from one face, squared, by its place in here.</summary>
-    public float Squared(int face, Vector3 p) =>
-        Vector3.DistanceSquared(p, Posing.SkinMath.Closest(p, corners[3 * face], corners[3 * face + 1], corners[3 * face + 2], out _));
+    public float Squared(int face, Vector3 p) {
+        var its = Corners.Slice(3 * face, 3);
+        return Vector3.DistanceSquared(p, Posing.SkinMath.Closest(p, its[0], its[1], its[2], out _));
+    }
 
     /// <summary>No face of the group is nearer to p than the root of this: how far its box is, a hair less for rounding.</summary>
     float Bound(int node, Vector3 p) {
-        var (low, high) = boxes![node];
+        var (low, high) = boxes[node];
         return Vector3.Max(Vector3.Zero, Vector3.Max(low - p, p - high)).LengthSquared() * .99999f;
     }
 

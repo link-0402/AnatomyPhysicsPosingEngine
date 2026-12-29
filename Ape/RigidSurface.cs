@@ -368,14 +368,14 @@ public sealed partial class RigidSurface : SampledClearance {
         }
 
         static (int[], RimEdge[], Rim[]) Boundary(BodyData body, RegionMesh[] regions) {
-            var count = BodyData.Edges(regions.SelectMany(r => r.Faces).ToArray());
+            using var count = BodyData.Edges(regions.SelectMany(r => r.Faces).ToArray());
             Dictionary<(int, int), int> first = [];
             HashSet<(int, int)> cut = [];
             for (int r = 0; r < regions.Length; r++)
                 foreach (var t in regions[r].Faces)
                     foreach (var (a, b) in (ReadOnlySpan<(int, int)>)[(t.A, t.B), (t.B, t.C), (t.C, t.A)]) {
                         var key = a < b ? (a, b) : (b, a);
-                        if (count[key].Count == 2 && !first.TryAdd(key, r) && first[key] != r) cut.Add(key);
+                        if (count.Get(key, default).Count == 2 && !first.TryAdd(key, r) && first[key] != r) cut.Add(key);
                     }
             Dictionary<int, int> canon = [];
             Dictionary<Vector3, List<int>> at = [];

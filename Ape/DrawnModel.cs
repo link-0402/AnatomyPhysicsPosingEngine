@@ -6,7 +6,14 @@ namespace Ape;
 /// One mesh of a model file. Vertex v has Slots bones from v * Slots on, indices into the model's bones or -1,
 /// with weights out of 255. Slots is 0 for a mesh no bone moves. Triangles are the drawn ones only.
 /// </summary>
-sealed record DrawnMesh(DecodedMesh Source, MeshView View, ArraySegment<int> Bones) {
+sealed record DrawnMesh(DecodedMesh Source, MeshView View, ArraySegment<int> Bones, int Names) {
+    /// <summary>One of Bones, also where they aren't laid out: an outfit's model with 190,000 vertices would need 6 MB for them, only until it is bound.</summary>
+    public int Bone(int entry) {
+        var palette = Source.Palette.Span;
+        int name = Source.Indices.Span[entry];
+        return Source.WeightData[entry] != 0 && name < palette.Length && palette[name] < Names ? palette[name] : -1;
+    }
+
     public string Material => Source.Material;
     public ArraySegment<Vector3> Positions => Source.Places;
     public ArraySegment<Vector3> Normals => Source.Facing;
@@ -42,14 +49,11 @@ sealed class DrawnModel {
             if (!mesh.DeclaredEmpty) Problem ??= view.Problem;
             if (!outfit && (mesh.DeclaredEmpty || view.Triangles.IsEmpty)) continue;
 
-            var palette = mesh.Palette.Span;
-            var indices = mesh.Indices.Span;
-            var bones = scratch?.Piece<int>(indices.Length) ?? new int[indices.Length];
-            for (int i = 0; i < indices.Length; i++) {
-                int entry = indices[i];
-                bones[i] = mesh.WeightData[i] != 0 && entry < palette.Length && palette[entry] < Bones.Length ? palette[entry] : -1;
-            }
-            drawn.Add(new(mesh, view, bones));
+            int slots = outfit ? 0 : mesh.Indices.Length;
+            var bones = scratch?.Piece<int>(slots) ?? new int[slots];
+            var made = new DrawnMesh(mesh, view, bones, Bones.Length);
+            for (int i = 0; i < slots; i++) bones[i] = made.Bone(i);
+            drawn.Add(made);
         }
         if (drawn.Count == 0 && Problem != null) throw new InvalidDataException(Problem);
         Meshes = [.. drawn];

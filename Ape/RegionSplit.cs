@@ -20,14 +20,15 @@ internal static class RegionSplit {
         if (source.Length == 0 || !body.BoneRegions.ContainsAnyExcept(first))
             return new([new(first, source)], []);
 
-        SortedDictionary<int, List<Triangle>> groups = [];
+        SortedDictionary<int, PooledList<Triangle>> groups = [];
         foreach (var face in source) {
             int a = Dominant(face.A), b = Dominant(face.B), c = Dominant(face.C);
             int region = body.BoneRegions[b == c ? b : a];
-            if (!groups.TryGetValue(region, out var group)) groups.Add(region, group = []);
+            if (!groups.TryGetValue(region, out var group)) groups.Add(region, group = new());
             group.Add(face);
         }
         var regions = groups.Select(g => new RegionMesh(g.Key, g.Value.ToArray())).ToArray();
+        foreach (var group in groups.Values) group.Dispose();
         if (!reliable || regions.Length == 1 || mode == PieceMode.Barrier) return new(regions, []);
 
         // A cut edge is an edge of exactly two faces in two regions; an edge of one face is a hole in
@@ -35,8 +36,8 @@ internal static class RegionSplit {
         // Each directed edge of a two-face edge has one owner, since the piece is consistently oriented.
         // A vertex where three regions meet, or where one region touches itself (a bowtie), has a cut
         // degree other than two. Only the pairs whose loops pass through it are spoiled.
-        var edges = BodyData.Edges(source);
-        Dictionary<(int From, int To), int> owner = [];
+        using var edges = BodyData.Edges(source);
+        using PooledMap<(int From, int To), int> owner = new(source.Length * 3);
         Dictionary<(int, int), List<int>> shared = [];
         HashSet<(int, int)> spoiled = [];
         for (int r = 0; r < regions.Length; r++)
@@ -51,8 +52,10 @@ internal static class RegionSplit {
                     if (a < b) spoiled.Add((a, b));
         Dictionary<int, int> degree = [];
         Dictionary<(int, int), Dictionary<int, int>> rims = [];
-        foreach (var ((from, to), r) in owner) {
-            if (!owner.TryGetValue((to, from), out int other) || other <= r) continue;
+        foreach (var edge in owner.Entries) {
+            var ((from, to), r) = (edge.Key, edge.Value);
+            int other = owner.Get((to, from), -1);
+            if (other <= r) continue;
             degree[from] = degree.GetValueOrDefault(from) + 1;
             degree[to] = degree.GetValueOrDefault(to) + 1;
             // The owner's rim runs against its exposed edges.
@@ -70,11 +73,12 @@ internal static class RegionSplit {
 
         void Own(int a, int b, int r) {
             var key = a < b ? (a, b) : (b, a);
-            if (edges[key].Count == 2) {
-                owner[(a, b)] = r;
+            int count = edges.Get(key, default).Count;
+            if (count == 2) {
+                owner.At((a, b), out _) = r;
                 return;
             }
-            if (edges[key].Count < 3) return;
+            if (count < 3) return;
             if (!shared.TryGetValue(key, out var list)) shared.Add(key, list = []);
             if (!list.Contains(r)) list.Add(r);
         }

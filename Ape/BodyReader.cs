@@ -224,8 +224,8 @@ public sealed class BodyReader(Func<string, byte[]?> gameFile) {
                 HashSet<string>? absent = null;
                 foreach (var mesh in drawn.Meshes)
                     if (!mesh.View.Triangles.IsEmpty)
-                        foreach (int b in mesh.Bones)
-                            if (b >= 0 && index[b] < 0) (absent ??= []).Add(model.Bones[b]);
+                        for (int k = 0; k < mesh.Weights.Count; k++)
+                            if (mesh.Bone(k) is >= 0 and var b && index[b] < 0) (absent ??= []).Add(model.Bones[b]);
                 if (!low && absent != null) missing.UnionWith(absent);
 
                 var bound = new BoundMesh[drawn.Meshes.Length];
@@ -484,10 +484,19 @@ public sealed class BodyReader(Func<string, byte[]?> gameFile) {
     IKept? Decode(string file, FileKey key, Scratch? scratch, Entry entry) {
         bool disk = Path.IsPathRooted(file);
         try {
-            int size = 0;
-            var bytes = !disk ? gameFile(file) : scratch != null ? Whole(file, scratch, out size) : File.ReadAllBytes(file);
-            if (bytes == null) throw new FileNotFoundException("the game has no such file.");
-            IKept made = key.Race ? new RaceDeformer(bytes) : DecodedModel.Read(bytes.AsSpan(0, disk && scratch != null ? size : bytes.Length));
+            IKept made;
+            if (key.Race || !disk) {
+                // A race file keeps its bytes.
+                var bytes = (disk ? File.ReadAllBytes(file) : gameFile(file)) ?? throw new FileNotFoundException("the game has no such file.");
+                made = key.Race ? new RaceDeformer(bytes) : DecodedModel.Read(bytes);
+            } else {
+                using var handle = File.OpenHandle(file);
+                int size = checked((int)RandomAccess.GetLength(handle));
+                using var lent = scratch == null ? new Rented<byte>(size) : default;
+                var bytes = scratch != null ? scratch.File(size).AsSpan(0, size) : lent.Span;
+                Whole(handle, bytes);
+                made = DecodedModel.Read(bytes);
+            }
             return disk && Key(file, key.Race) != key ? null : made;
         } catch {
             // Even a decode error may belong to a file that has already been replaced.
@@ -521,15 +530,11 @@ public sealed class BodyReader(Func<string, byte[]?> gameFile) {
         }
     }
 
-    static byte[] Whole(string file, Scratch scratch, out int size) {
-        using var handle = File.OpenHandle(file);
-        size = checked((int)RandomAccess.GetLength(handle));
-        var bytes = scratch.File(size);
-        for (int at = 0; at < size;) {
-            int read = RandomAccess.Read(handle, bytes.AsSpan(at, size - at), at);
+    static void Whole(Microsoft.Win32.SafeHandles.SafeFileHandle handle, Span<byte> bytes) {
+        for (int at = 0; at < bytes.Length;) {
+            int read = RandomAccess.Read(handle, bytes[at..], at);
             if (read == 0) throw new EndOfStreamException("the file ends too early.");
             at += read;
         }
-        return bytes;
     }
 }

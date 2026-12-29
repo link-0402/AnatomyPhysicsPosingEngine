@@ -43,7 +43,9 @@ static class SkinSurfaceTests {
             expected[v] = found;
         }
         var alone = expected.Where((w, v) => w == v).Count();
-        Check(alone is > 500 and < 3500 && SurfaceMesh.WeldAll(rest).SequenceEqual(expected), $"weld: each vertex goes to the one near it that comes first ({alone} of {rest.Length} stay their own)");
+        var weld = new int[rest.Length];
+        SurfaceMesh.WeldAll(rest, weld);
+        Check(alone is > 500 and < 3500 && weld.SequenceEqual(expected), $"weld: each vertex goes to the one near it that comes first ({alone} of {rest.Length} stay their own)");
     }
 
     public static void Run(Action<string, bool, string> to) {
@@ -1197,7 +1199,7 @@ static class SkinSurfaceTests {
         for(var t = 0; t + 2 < source.Tri.Count; t += 3)
             if(!InBand(source.Tri[t]) && !InBand(source.Tri[t + 1]) && !InBand(source.Tri[t + 2])) kept.AddRange(new[] { source.Tri[t], source.Tri[t + 1], source.Tri[t + 2] });
         source.Tri.Clear();
-        source.Tri.AddRange(kept);
+        source.Tri.AddRange(kept.ToArray());
         return source;
     }
 

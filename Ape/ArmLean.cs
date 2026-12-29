@@ -159,9 +159,10 @@ public sealed class ArmLean {
         var trunk = new List<int>();
         var regions = new HashSet<int>();
         // Only what the body is made of: the corners of its hair are still there.
-        var used = new SortedSet<int>();
-        for (int p = 0; p < body.Pieces.Length; p++) foreach (var t in body.Faces(p)) used.UnionWith([t.A, t.B, t.C]);
-        foreach (int v in used) {
+        using var used = new Rented<bool>(body.Positions.Length);
+        for (int p = 0; p < body.Pieces.Length; p++) foreach (var t in body.Faces(p)) used[t.A] = used[t.B] = used[t.C] = true;
+        for (int v = 0; v < used.Length; v++) {
+            if (!used[v]) continue;
             var most = new Influence(0, 0);
             foreach (var w in body.Weights(v)) if (w.Weight > most.Weight) most = w;
             regions.Add(body.BoneRegions[most.Bone]);

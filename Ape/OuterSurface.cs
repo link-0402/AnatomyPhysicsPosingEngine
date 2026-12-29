@@ -53,7 +53,7 @@ public sealed class OuterSurface {
             inCells.Add(x, y, z, v, new(mesh.Rest[v], mesh.Piece[v]));
         }
         var corners = inCells.Make();
-        var ways = new List<int>();
+        using var ways = new PooledList<int>();
         Span<(float Distance, int Vertex)> near = stackalloc (float, int)[BridgesMost];   // (the nearest so far, nearest first)
         for(var v = 0; v < count; v++) {
             bridgeStart[v] = ways.Count;
@@ -127,9 +127,9 @@ public sealed class OuterSurface {
         private readonly int[] start;
         private readonly float[] x, y, z, more;
 
-        private Cells(Dictionary<long, int> which, int[] start, List<(int Cell, int Number, Vector4 With)> put) {
-            (this.which, this.start, All) = (which, start, new int[put.Count]);
-            var length = put.Count + Wide - 1;   // (eight can be read from the last one on)
+        private Cells(Dictionary<long, int> which, int[] start, ReadOnlySpan<(int Cell, int Number, Vector4 With)> put) {
+            (this.which, this.start, All) = (which, start, new int[put.Length]);
+            var length = put.Length + Wide - 1;   // (eight can be read from the last one on)
             (x, y, z, more) = (new float[length], new float[length], new float[length], new float[length]);
             var next = start.AsSpan(0, which.Count).ToArray();
             foreach(var (c, number, with) in put) {
@@ -151,7 +151,7 @@ public sealed class OuterSurface {
 
         public sealed class Maker {
             private readonly Dictionary<long, int> which = new();
-            private readonly List<(int Cell, int Number, Vector4 With)> put = new();
+            private readonly PooledList<(int Cell, int Number, Vector4 With)> put = new();
 
             public void Add(int x, int y, int z, int number, Vector4 with) {
                 var key = Key(x, y, z);
@@ -161,9 +161,11 @@ public sealed class OuterSurface {
 
             public Cells Make() {
                 var start = new int[which.Count + 1];
-                foreach(var one in put) start[one.Cell + 1]++;
+                foreach(var one in put.Span) start[one.Cell + 1]++;
                 for(var c = 0; c < which.Count; c++) start[c + 1] += start[c];
-                return new(which, start, put);
+                var made = new Cells(which, start, put.Span);
+                put.Dispose();
+                return made;
             }
         }
     }

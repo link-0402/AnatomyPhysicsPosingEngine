@@ -29,7 +29,7 @@ static class RealBody
         for (int p = 0; p < skin.Pieces; p++)
         {
             if (data.Pieces[p].Mode != PieceMode.Closed || !data.Reliable(p)) continue;
-            bool holes = BodyData.Edges(data.Faces(p).ToArray()).Values.Any(e => e.Balance != 0 || e.Count != 2);
+            bool holes = BodyData.Edges(data.Faces(p)).Entries.ToArray().Any(e => e.Value.Balance != 0 || e.Value.Count != 2);
             if (holes) open++; else closed++;
             var split = data.Split(p);
             if (split.Pairs.Length > 0)
@@ -72,7 +72,7 @@ static class RealBody
     static Loop[] Rims(BodyData data, int piece)
     {
         var rest = data.Positions.ToArray();
-        var edges = BodyData.Edges(data.Faces(piece).ToArray()).Where(e => e.Value.Count == 1 || e.Value.Balance != 0).Select(e => e.Key).ToList();
+        var edges = BodyData.Edges(data.Faces(piece)).Entries.ToArray().Where(e => e.Value.Count == 1 || e.Value.Balance != 0).Select(e => e.Key).ToList();
         var adjacent = new Dictionary<int, List<int>>();
         foreach (var (a, b) in edges)
         {
