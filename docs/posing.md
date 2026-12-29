@@ -11,7 +11,7 @@ of it, use `ArmSolver` ([arm.md](arm.md)), which may refuse.
 | --- | --- | --- |
 | `PoseRig`, `RigBone` | The skeleton: bone names, parents, rest pose. | both |
 | `ReachRig`, `ReachFrame`, `ReachPoint` | A live body's joints, pose and world transform for reaching. | new |
-| `BodyReach`, `FootTarget`, `KneelTarget` | Position the hips, squat, rise on tiptoe or kneel on both knees. | new |
+| `BodyReach`, `FootTarget`, `KneelTarget`, `StanceTarget`, `StanceGlide` | Position the hips, squat, rise on tiptoe or kneel on both knees. | new |
 | `ReachGoal`, `BackJoint`, `ReachMiss` | Bend the back toward a point on the head or bring targets within reach of the hands. | new |
 | `ReachBounds`, `ReachPosture`, `ReachState` | Choose and keep a stance for a live reach. | new |
 | `SupportHistory`, `BodyReach` | Correct drawn height, move a foot and turn the trunk. | new |
@@ -129,6 +129,18 @@ A solver above gives one pose. These take a body from one to the next, or back t
   go back where they were. For a kneeling body the knees do too, by the share `knees`. The hips give way as little as the legs
   allow, and stop short of locking a leg straight unless it was straight already.
   The first move is the way the hips had to give. To take it off the pelvis alone, put that move on `j_kosi`.
+- `GlideStance(frame, turn, target, step, weight, moves, ref glide, previous)` has the hips, the knees and the feet all glide to a
+  squat or a kneel at once, for a stance the user scrolls up and down. `Kneel` with its `Transfer` puts one weight after the
+  other instead: first the squat, then the knees, then the feet.
+  - The caller sets the pace. `step` is the share of the rest of the way to go this frame, for instance `1 - exp(-3 * seconds)`.
+    `weight` blends the stance in and out over the animation. Keep one `StanceGlide` per body, `default` to start with.
+  - `StanceTarget.Drop` goes by the height of the hips at rest, not by the animation's. A kneel begins as high as the squat at `Drop`,
+    `Seat` sits it back to `MostSit`. Give the deepest squat in `Over` so the hips stay over one spot. To rise on the knees lower `Drop`.
+  - In a squat the feet keep their pins. Turning over for a kneel each heel lifts to keep the ball of the foot off the floor.
+    Knees that are down stay on it while the hips rise and sit back. The hips level by as much as the knees carry.
+  - To go on from another solver's stance start with `new StanceGlide(joints, kneeling)`, from the joints last shown.
+    `glide.Goal` is where the hips are going, `glide.Left` how far that still is. Drop the glide once it is up again.
+  - It needs three moves more than `LegMoves`. Put them on the pose first, then turn it by `turn` about `n_hara`.
 - `Follow(frame, left, right, share, groundY)` eases the pins from the feet last shown to the live ones already in the
   frame. Give the live pins their `Pole`, the way from the ankle to the knee in the animation. The toe stays off the ground
   as the foot rolls. `share` is what's left of the shown feet, so run it from one down to zero.
