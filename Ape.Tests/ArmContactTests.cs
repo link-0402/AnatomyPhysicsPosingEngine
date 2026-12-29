@@ -11,6 +11,7 @@ static partial class ArmTests
             var s = new Scene(body, left, Matrix4x4.Identity);
             ContactOnSkin(check, s);
             ContactAcross(check, s);
+            ContactBeside(check, s);
             ContactWithLean(check, s);
         }
     }
@@ -219,6 +220,79 @@ static partial class ArmTests
         var rear = FindContact(hand, s, behind, Both(-.35f), true);
         check($"{s} can hold a clear patch behind the shoulder", rear == ArmState.Held && hand.Miss <= .02f,
             $"{rear}, {hand.Miss * 1000:F1} mm");
+    }
+
+    // Somebody right in front. Low down and round their far side no hand touches the point that is asked for.
+    static void ContactBeside(Action<string, bool, string> check, Scene s)
+    {
+        var there = Matrix4x4.CreateRotationY(MathF.PI) * Matrix4x4.CreateTranslation(0, 0, .5f);
+        ArmAsk On(Vector3 unit) => new(Vector3.Transform(Torso.At + Torso.Size * unit, there),
+            Vector3.Normalize(Vector3.TransformNormal(unit / Torso.Size, there)));
+        PointSurface Both()
+        {
+            var bound = new PointSurface(new BodySnapshot(new BodyPose(1, s.Body, s.Model, Vector3.One, s.World),
+                new BodyPose(2, s.Body, s.Model, Vector3.One, there)));
+            bound.Rebind(s.Own);
+            return bound;
+        }
+        var skin = Both();
+        int refused = 0, held = 0, unlike = 0, buried = 0, far = 0, stays = 0;
+        Vector3 from = default;
+        float least = float.PositiveInfinity;
+        for (int i = 0; i < 24; i++)
+        {
+            float round = (i % 6 - 2.5f) * .5f, high = (i / 6 - 2f) * .4f;
+            var unit = Vector3.Normalize(new Vector3(MathF.Sin(round), high, MathF.Cos(round)));
+            var ask = On(unit);
+            var alone = new ArmContact(s.Rig);
+            if (FindContact(alone, s, ask, skin, true) != ArmState.Refused) continue;
+            refused++;
+            var hand = new ArmContact(s.Rig) { Beside = .25f };
+            if (FindContact(hand, s, ask, skin, true) != ArmState.Held) continue;
+            held++;
+            if (!(hand.Miss <= .26f) || hand.Tips != null) far++;
+            if (!s.Limbs(hand.Pose).All(l => skin.Query(l.Sweep, s.Own, l.Press).Quality == Quality.ProvenClear)) buried++;
+            // What the preview shows is what the click takes. From there it may ease a little nearer, without being let look beside the point again.
+            var click = new ArmContact(s.Rig);
+            bool shows = hand.Start!.Value.TryShow(s.Frame, ask, out var shown) && Travel(shown, hand.Pose) < .0001f;
+            if (!shows || click.Update(s.Frame, ask, Both(), s.Own, 1 / 60f, true, hand.Start) != ArmState.Held ||
+                Travel(click.Pose, hand.Pose) > .002f || click.Switched) unlike++;
+            bool still = true;
+            for (int j = 0; j < 60; j++)
+            {
+                var was = click.Pose;
+                still &= click.Update(s.Frame, ask, skin, s.Own, 1 / 60f, true) == ArmState.Held && !click.Switched && Travel(was, click.Pose) < .005f;
+            }
+            if (still && click.Miss < hand.Miss + .001f) stays++;
+            if (hand.Miss < least) (least, from) = (hand.Miss, unit);
+        }
+        check($"{s} lies beside a point no hand can touch", refused >= 5 && held >= refused / 2 && far == 0 && buried == 0,
+            $"{refused} refused alone, {held} held beside, {far} too far, {buried} buried");
+        check($"{s} beside a point the hold is the preview and stays", held > 0 && unlike == 0 && stays == held, $"{unlike} unlike it, {stays} of {held} stay");
+        if (held == 0) return;
+
+        // From there on it is dragged like any other: to a point that can be touched it comes all the way.
+        var drag = new ArmContact(s.Rig) { Beside = .25f };
+        FindContact(drag, s, On(from), skin, true);
+        var to = Vector3.Normalize(new Vector3(-s.Rig.Out * .2f, .2f, 1));
+        float jump = 0;
+        int lost = 0;
+        bool over = false;
+        for (int i = 1; i <= 240; i++)
+        {
+            var last = drag.Pose;
+            var state = drag.Update(s.Frame, On(Vector3.Normalize(Vector3.Lerp(from, to, MathF.Min(1, i / 120f)))), skin, s.Own, 1 / 60f, true, following: last);
+            if (state != ArmState.Held) lost++;
+            else if (drag.Switched) over = true;
+            else if (last.Reaches) jump = MathF.Max(jump, Vector3.Distance(last.WristAt, drag.Pose.WristAt));
+        }
+        check($"{s} dragged from beside a point it comes to one it can touch", lost == 0 && jump < .03f && drag.Miss < .01f,
+            $"{lost} lost, {jump * 1000:F1} mm step, went over {over}, {drag.Miss * 1000:F1} mm off");
+
+        // A point nothing is near stays refused, also once it was held elsewhere.
+        drag.Release();
+        var none = FindContact(drag, s, On(-Vector3.UnitZ) with { Spot = Vector3.Transform(new(0, 1.2f, 1.6f), s.World) }, skin, true);
+        check($"{s} nothing within reach beside it: refused", none == ArmState.Refused && drag.Start == null && !drag.Pose.Reaches, $"{none}");
     }
 
     static void ContactWithLean(Action<string, bool, string> check, Scene s)
