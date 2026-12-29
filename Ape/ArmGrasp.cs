@@ -967,8 +967,15 @@ public sealed partial class ArmGrasp {
     // A held hand keeps its slant: another arm for it is no reason to turn the palm.
     int FirstSlant => held ? Math.Max(Array.IndexOf(slants, setting.Slant), 0) : 0;
     // Once both ways of a slant are done, another is only for a hand in the body or one that goes round to the far side of what was asked.
-    bool MoreSlants => kind == Kind.Tube && !held && slant < slants.Length - 1 && !(slant % 2 == 0 && float.IsFinite(bestCost) &&
-        foundRoom >= StrokeFloor && !(MathF.Abs(MathF.IEEERemainder((found.Setting.Around - weighed.Around) ?? 0, 360)) > 90));
+    bool MoreSlants(in ArmFrame frame) => kind == Kind.Tube && !held && slant < slants.Length - 1 && Within(frame) &&
+        !(slant % 2 == 0 && float.IsFinite(bestCost) && foundRoom >= StrokeFloor &&
+          !(MathF.Abs(MathF.IEEERemainder((found.Setting.Around - weighed.Around) ?? 0, 360)) > 90));
+
+    // A tube further off than the arm is long: no slant brings it nearer, so it's refused as soon as without them.
+    bool Within(in ArmFrame frame) {
+        var (at, _, radius) = tube!.At(along);
+        return frame.ToBody(at).Length() <= frame.Shoulder.Length() + frame.Upper + frame.Fore + TubeContact(rig, frame).Length() + radius;
+    }
 
     ArmState Search(in ArmFrame frame, IBodyClearance body, int queries) {
         while (true) {
@@ -1014,7 +1021,7 @@ public sealed partial class ArmGrasp {
             // Some arms can hold here but cannot take hold here with the reserve for moving.
             // On a sliding grip, also try either side of the ask, one list per frame.
             any |= options > 0;
-            if (options == 0 && MoreSlants) {
+            if (options == 0 && MoreSlants(frame)) {
                 slant++;
                 return ArmState.Searching;
             }
@@ -1068,7 +1075,7 @@ public sealed partial class ArmGrasp {
             at += clear ? Worth : price;
             if (room >= floor && at < bestCost) (found, bestCost, foundAt, foundRoom) = (option[next - 1], at, along, MathF.Min(room, handRoom[h]));
         }
-        if (MoreSlants) {
+        if (MoreSlants(frame)) {
             (built, slant) = (false, slant + 1);
             return ArmState.Searching;
         }
