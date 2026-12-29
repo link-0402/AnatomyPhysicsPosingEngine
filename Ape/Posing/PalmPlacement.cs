@@ -31,6 +31,30 @@ public readonly record struct PalmPlacement(PlacedArm Pose, ArmStrain Take, Vect
 
 public static partial class ArmPlacer
 {
+    /// <summary>A palm resting down a leg in front. Let the elbow bend out so the wrist can keep its roll as the shoulders come down.</summary>
+    public static PalmGoal Brace(ArmBones arm, in ArmHang hang, in PalmGoal goal, Vector3 facing)
+    {
+        var wrist = Wrist(goal);
+        if (goal.Swing != 0 || !Usable(hang, wrist, goal.Elbow, goal.Hand) ||
+            !(facing.Z > 0) || !float.IsFinite(facing.LengthSquared()))
+            return goal;
+        var normal = Vector3.Normalize(facing);
+        var along = Vector3.Transform(goal.InHand, goal.Hand);
+        if (along.Y >= 0 || Across(along, normal) is not { } fingers)
+            return goal;
+
+        // A straight arm with fingers down can need a half turn. Start on the side of
+        // the roll stop that will still reach when the arm folds, with room for sway.
+        var (way, far) = Line(hang, wrist);
+        var across = Toward(arm, hang, way, far, Vector3.UnitX * arm.Out);
+        var pole = Vector3.Transform(across, Quaternion.CreateFromAxisAngle(way, arm.Out * (EaseMargin + TurnMargin) * ArmRig.Degree));
+        var bent = Bent(hang, way, far, pole, goal.Hand);
+        // Share the turn across the leg with the wrist. The palm still faces the skin.
+        var fore = bent.Wrist - bent.Elbow;
+        var turn = Quaternion.CreateFromAxisAngle(normal, .5f * Round(fingers, fore, normal));
+        return goal with { Elbow = pole, Hand = Quaternion.Normalize(turn * goal.Hand) };
+    }
+
     /// <summary>The wrist to aim for when choosing the elbow's way.</summary>
     public static Vector3 Wrist(in PalmGoal goal) => goal.Point - Vector3.Transform(goal.InHand, goal.Hand);
 

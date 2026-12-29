@@ -11,6 +11,7 @@ static class PalmChoiceTests
         Search(Check);
         Around(Check);
         Placement(Check);
+        Bracing(check);
     }
 
     static bool Near(Vector3 a, Vector3 b) => Vector3.Distance(a, b) < 1e-5f;
@@ -113,6 +114,46 @@ static class PalmChoiceTests
         var sway = new GripTurnHistory { Known = true, Thumb = 1, AroundThumb = 1, Around = MathF.PI + .1f };
         ArmPlacer.Grip(arc, new(.97f, -.21f, 0), MotionSide.Left, GripSide.Over, 1, .1f, ref sway);
         check("keep going across half a turn", sway.Around > MathF.PI + .1f);
+    }
+
+    static void Bracing(Action<string, bool, string> check)
+    {
+        var body = PosingTests.Read.Value.Idle;
+        foreach (var (suffix, side, sign) in new[] { ("_l", MotionSide.Left, 1), ("_r", MotionSide.Right, -1) })
+        {
+            var bones = ArmBones.For(body.Rig, "j_te" + suffix)!;
+            var arm = ArmTurns.Of(bones, body.Pose);
+            var palm = PalmRest.From(side, arm.Wrist, body.Place("j_naka_a" + suffix),
+                body.Place("j_hito_a" + suffix), body.Place("j_ko_a" + suffix));
+            var hang = new ArmHang(arm.Chest, body.Pose[bones.Collar].Rotation, arm.Shoulder,
+                Vector3.Distance(arm.Shoulder, arm.Elbow), Vector3.Distance(arm.Elbow, arm.Wrist));
+            var goal = ArmPlacer.Palm(arm, palm.Centre, palm.Normal, palm.Along,
+                new(sign * .09f, .62f, .366f), Vector3.UnitZ, -Vector3.UnitY, 0);
+            var user = goal with { Swing = 20 };
+            check($"braced {side} leaves a user turn alone", ArmPlacer.Brace(bones, hang, user, Vector3.UnitZ) == user, "");
+
+            ArmPlaceHistory history = default;
+            float off = 0, tilt = 0, shoulder = 0, wrist = 0, step = 0;
+            bool valid = true;
+            for (int i = 0; i <= 120; i++)
+            {
+                float down = .5f - .5f * MathF.Cos(i * MathF.Tau / 120);
+                var from = hang with { Shoulder = new Vector3(sign * .11f, .92f - down * .24f, .06f + down * .12f) };
+                var on = ArmPlacer.Brace(bones, from, goal, Vector3.UnitZ);
+                var placed = ArmPlacer.Place(bones, from, on, history, 1f / 60, out var next, [], 1, arm.Hand);
+                var turn = placed.Pose.Arm.Hand;
+                valid &= placed.Pose.Found;
+                if (i > 0) step = MathF.Max(step, 2 * MathF.Acos(Math.Min(1, MathF.Abs(Quaternion.Dot(history.Shown.Hand, turn)))));
+                history = next;
+                off = MathF.Max(off, placed.Miss);
+                tilt = MathF.Max(tilt, Vector3.Distance(Vector3.UnitZ, Vector3.Transform(palm.Normal, turn * Quaternion.Inverse(arm.Hand))));
+                shoulder = MathF.Max(shoulder, placed.Pose.Strain.Shoulder);
+                wrist = MathF.Max(wrist, placed.Pose.Strain.Wrist);
+            }
+            check($"braced {side} keeps the palm flat through a deep crouch", valid && off < .001f && tilt < .01f &&
+                shoulder <= 1.01f && wrist <= 1.01f && step < .1f,
+                $"off {off * 1000:F2} mm, tilt {tilt:F3}, shoulder {shoulder:F2}, wrist {wrist:F2}, step {step * 180 / MathF.PI:F2} degrees");
+        }
     }
 
     static void Placement(Action<string, bool> check)

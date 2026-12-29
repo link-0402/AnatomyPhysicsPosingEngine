@@ -20,6 +20,10 @@ public readonly record struct ReachGoal(ReachPoint Point, Vector3 Target, Vector
     /// from the waist and the waist swings the point there, both within the room they have left.</summary>
     public float Meet { get; init; }
 
+    /// <summary>A moving contact on the head. Reach Target minus Travel, then follow this world displacement
+    /// without nodding. Zero fits a stationary contact. Null keeps the ordinary reach.</summary>
+    public Vector3? Travel { get; init; }
+
     /// <summary>How much of the forward bow to take as the target comes close to the waist, and of the chin's lift out of a deep one,
     /// from 0 to 1. Null for all of it. At zero the joints only ever turn straight at the target and the face straight to its look.
     /// For one hand by itself, how much of the forward arc its shoulder takes. Less than one turns the back straight at the target for
@@ -73,8 +77,9 @@ public static partial class BodyReach
         Span<ReachMiss> misses, scoped ReadOnlySpan<BackJoint> joints = default) =>
         BendBack(frame, goals, moves, misses, joints, 0, Quaternion.Identity, Quaternion.Identity);
 
-    private static int BendBack(in ReachFrame frame, ReadOnlySpan<ReachGoal> goals, Span<ReachMove> moves,
-        Span<ReachMiss> misses, scoped ReadOnlySpan<BackJoint> joints, float kneeling, Quaternion hinge, Quaternion roll)
+    internal static int BendBack(in ReachFrame frame, ReadOnlySpan<ReachGoal> goals, Span<ReachMove> moves,
+        Span<ReachMiss> misses, scoped ReadOnlySpan<BackJoint> joints, float kneeling, Quaternion hinge, Quaternion roll,
+        scoped ReadOnlySpan<Quaternion> shown = default, float maxTurn = 0)
     {
         if (goals.Length is < 1 or > 3 || misses.Length < goals.Length)
             return 0;
@@ -84,6 +89,7 @@ public static partial class BodyReach
             ref readonly var goal = ref goals[i];
             if (!frame.ValidFor(goal.Point) || !float.IsFinite(frame.ToModel(goal.Target).LengthSquared()) ||
                 !float.IsFinite(goal.Offset.LengthSquared()) || !float.IsFinite(goal.Facing.LengthSquared()) ||
+                goal.Travel is { } by && (goal.Point != ReachPoint.HeadPoint || !float.IsFinite(frame.ToModel(goal.Target - by).LengthSquared())) ||
                 !ValidTurn(goal.Turn) || !(goal.Radius is >= 0 and < float.PositiveInfinity) ||
                 !((goal.Weight ?? 0) is >= 0 and <= 1 && goal.Meet is >= 0 and <= 1 && (goal.Bow ?? 0) is >= 0 and <= 1) || !float.IsFinite(goal.Tilt.LengthSquared()))
                 return 0;
@@ -141,7 +147,7 @@ public static partial class BodyReach
 
         Span<ReachMiss> results = stackalloc ReachMiss[3];
         if (head >= 0)
-            results[head] = HeadPoint(frame, goals[head], chain, joints);
+            results[head] = HeadPoint(frame, goals[head], chain, joints, shown, maxTurn);
 
         if (left >= 0 || right >= 0)
         {
@@ -270,12 +276,17 @@ public static partial class BodyReach
         return (offset, forward);
     }
 
-    private static ReachMiss HeadPoint(in ReachFrame frame, in ReachGoal goal, Span<Pivot> chain, ReadOnlySpan<BackJoint> joints)
+    private static ReachMiss HeadPoint(in ReachFrame frame, in ReachGoal goal, Span<Pivot> chain, ReadOnlySpan<BackJoint> joints,
+        ReadOnlySpan<Quaternion> shown, float maxTurn)
     {
         var (offset, forward) = HeadAxes(frame, goal);
         float weight = goal.Weight ?? 1;
-        var aim = frame.ToModel(goal.Target);
+        var aim = frame.ToModel(goal.Target - goal.Travel.GetValueOrDefault());
         var point = new BackTarget(offset, weight < 1 ? Vector3.Lerp(chain[4].Point(offset), aim, weight) : aim, 0);
+        Span<Quaternion> rest = stackalloc Quaternion[BackMoves];
+        if (goal.Travel.HasValue)
+            for (int i = 0; i < chain.Length; i++)
+                rest[i] = i == 0 ? chain[i].Turn : Quaternion.Conjugate(chain[i - 1].Turn) * chain[i].Turn;
         var waist = frame.Model[frame.Rig.Body].Position;
         float length = Vector3.Distance(frame.Model[frame.Rig.Back[4]].Position, waist);
         float fold = ForwardFold(point.Target - waist, length, .9f) * (goal.Bow ?? 1);
@@ -329,7 +340,12 @@ public static partial class BodyReach
         // Either sign of the identity must leave a free head alone, including the number of reach passes.
         if (goal.Turn is not { X: 0, Y: 0, Z: 0 })
             adjustment = Quaternion.Normalize(inverse * goal.Turn * root * adjustment);
-        if (adjustment is not { X: 0, Y: 0, Z: 0 })
+        if (goal.Travel is { } travel)
+        {
+            var by = Vector3.Transform(travel, inverse) / frame.Root.Scale * weight;
+            FitContact(chain, joints, rest, point, adjustment, by, frame.Unit, shown, maxTurn);
+        }
+        else if (adjustment is not { X: 0, Y: 0, Z: 0 })
         {
             Rotate(chain, 4, adjustment);
             if (reachAgain)

@@ -442,6 +442,11 @@ of `Tube`. Call `Show` in every state. It writes the model through `ArmDriver`. 
   palm, closes the other way round than the fingers, and stops on the tube or, round a thin one, on the fingers. In the palm
   hold and with fingers in an opening it lies flat, beside the palm.
   In an opening the inserted fingers' tips are at the depth along the way in, to a hundredth of a millimetre.
+- For a sliding grip use `new GraspTube { Sliding = true }` on both sides. A broad knuckle that touches first can
+  support the hand. The wrap carries the end radius past each end so an outer finger cannot hook around it.
+  The collision surface for the arm still ends at the last ring. At each joint keep a bend within 0.5 mm of the
+  intended pressure or at its stop. A changing radius can still open and close the fingers. Pass the previous
+  pose and elapsed seconds to `Build` on the receiving side to keep the same rest across updates.
 - Only the arm and the rest of the hand are searched: the way round the tube or about the way in (every 15 degrees), the
   knuckles of inserted fingers (0 to 90), and the arm's swing and collarbone, the most comfortable first.
 - To favour one side, call `TubeToward` with `preferredRadial` just after `thumbToTip`. It points from the tube's axis
@@ -469,6 +474,11 @@ A held grasp keeps to these, in this order:
 The choices go toward a goal: each frame one neighbour of it, the smallest steps first, is weighed against it, at either end of the
 stroke made in the last 15 to 30 seconds in turn, so that they need not change within a stroke, not even within one of 6 seconds. It has to
 be better by a margin. An ordinary held frame asks about 35 questions round a tube.
+
+For a sliding tube, a failed pickup at the requested section and the middle also tries a nearby section on
+either side, up to 5 cm or a quarter of the tube away. All the usual clearance checks apply. The elbow keeps
+a reachable middle when comparing the ends. A one-second pause within 0.5 mm clears the old stroke range so a
+resting hand can settle at the requested section.
 
 With `Regrip` enabled, when `Room` falls below −30 mm the hand searches again while still held. The search
 gets the usual query budget in addition to following the stroke. It checks the winner again before changing

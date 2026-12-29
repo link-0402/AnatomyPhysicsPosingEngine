@@ -47,6 +47,11 @@ public struct MeetingSearch
 
 public static partial class BodyReach
 {
+    /// <summary>Without help from the legs, share the distance at the lower point's height.
+    /// The taller body can bow down, the shorter has little room to reach up.</summary>
+    public static Vector3 MeetLow(Vector3 first, Vector3 second) =>
+        Vector3.Lerp(first, second, .5f) with { Y = MathF.Min(first.Y, second.Y) };
+
     /// <summary>How far round the body turns to face a spot, in radians, to its left above zero. Zero for one right above or below.</summary>
     public static float YawTo(in ReachFrame frame, Vector3 target, float most)
     {

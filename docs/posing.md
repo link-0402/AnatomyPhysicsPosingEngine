@@ -219,7 +219,7 @@ or too little space. Both buffers then stay untouched.
   room for the second reach below it. With both neck and head held, the base reaches first and the upper
   back helps with what remains. The caller supplies any motion over time.
 
-Four settings of a `ReachGoal` are for a reach that comes and goes. Without them the reach is as above.
+These settings of a `ReachGoal` are for a reach that comes and goes. Without them the reach is as above.
 
 - `Weight` is how much of a head goal to show. The target starts where `Bias` has put the point and the head takes that
   share of its turn to `Facing`. Scale each joint's `Limit` and `Extra` by the same weight.
@@ -230,6 +230,20 @@ Four settings of a `ReachGoal` are for a reach that comes and goes. Without them
 - `Bow` is how much of the forward bow to take near the waist, along with the chin's lift. At zero each joint turns straight at
   the target. For one hand by itself zero takes the back straight at it and twists it to a target at the side, where the usual
   arc stays in front. A target passing under a pivot can then fold the back the other way, so keep it for targets ahead.
+- `Travel` opts a head point into contact fitting. Zero fits the point and the turn together. For a stroke, pass
+  the target for this frame and the world displacement from a fixed reference on the stroke. The back first reaches
+  for `Target - Travel`, then carries that facing to the target within the joint limits. Check `Remaining` when the
+  point is beyond reach. This fit uses the neck and head's `Limit` for the final pose. `Extra` on the head guides
+  the look and the three back joints can use their `Extra` for contact.
+
+For continuous contact keep one `ContactMotion` per body, starting from `default`. Call
+`motion.Follow(frame, goal, moves, misses, joints, seconds)` instead of `BendBack` and reset on a break.
+It starts from the last bend and shares the movement over the joints. The step allowance is one turn per
+second in model space. A joint whose limits shrink on release always comes back inside them.
+`ContactLine` aims from a pivot towards a point on the face with the waist held. `KneelingLine` allows a
+downward slope from a high pivot. If another contact has brought the body down, use `FitsKneeling` on
+approach to decide whether to pass `alreadyLow`. That allows for the height on the knees even up close,
+provided the pitch stays within 60°. `MeetLow` finds a meeting at the lower of two heights for planted bodies.
 
 `ShapeBack(frame, angles, weight, joints, tipped)` fills in `Bias` to pitch each joint to an angle against its rest,
 whatever the animation has it at. Pass the forward turn already in the hips as `tipped`. Hold the neck and head with a
@@ -266,6 +280,8 @@ the first goal. Failure leaves both output spans alone.
   For spread knees, a larger `KneeAhead` lets them advance to fit the prescribed back shape, still respecting
   an explicit stop. `PreferredSit` centres the sitting cost around an angle and `FromBelow` penalizes reaching
   down from above a head target. `SitForHeight` converts a hip joint height to an angle for a given spread.
+  A head target can also take advantage of a larger `KneeAhead` with the usual knee width, up to the stop.
+  A contact with a prescribed spread can try the natural hip width too when it needs the extra height.
 - The cost includes the bend needed from the hips, the amount of leg movement and the predicted shortfall.
   For one hand or a head point with the usual back and no knee spread, compare stances in side view
   on the resting skeleton. This keeps the idle's sway and a shoulder's sideways reach out of the price.
@@ -327,6 +343,9 @@ distance in a single frame. If you prescribe `joints`, give them to both calls.
   Keep calling with the latest request. `Glide` returns along the old path all the way to zero before
   starting the latest one. Changing the number or order of reaching points or the joint count does the
   same. This gives up contact during the change. Switching to `SolvePosture` partway can snap the back.
+- **Continuing a descent.** For a hips-only glide into a kneel, call `shown.LowerTo(destination)` on a copy
+  before `Glide` and keep it on success. This can start from the current squat or change a kneel's destination
+  before touchdown on the same supports. Other changes still come back through the animation.
 - **Lost goals.** Keep passing empty goals until `shown.Progress` reaches zero. The glide keeps the last
   goals and joint settings by value. While `shown.Releasing` is true, including the frame at zero,
   `shown.Posture` and `misses[..shown.GoalCount]` still describe that reach in its original goal order.
@@ -634,6 +653,8 @@ var got = ArmPlacer.Solve(arm, hang, new(wrist, hand, elbowWay, swing), state, s
 - `got.Found` is false for a bone without length or a place that is none, as a body has while it is redrawn. The state stays as it was.
 - `got.Swing` is the swing it really has, `got.Room` how far it could go: hold a drag's own value to `got.Room.Within(...)`, or it runs on past the limit.
 - `ArmPlacer.Bend` only bends the arm to a spot and leaves the hand on the forearm as it is.
+- For a palm resting down a leg in front, `ArmPlacer.Brace(arm, hang, goal, facing)` offers a lateral elbow and
+  turns the fingers in the plane of the surface as the shoulders lower. It leaves an explicit swing alone.
 - For an arm the game's animation has, `ElbowSolver.Follow` keeps a swing on it from frame to frame and `ElbowSolver.Swung` gives the turns, in model space.
 
 ### Choosing an arm from examples

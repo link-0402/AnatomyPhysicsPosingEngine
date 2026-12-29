@@ -2,7 +2,7 @@ using Ape.Posing;
 using System.Numerics;
 using System.Runtime.InteropServices;
 
-static class BodyReachTests
+static partial class BodyReachTests
 {
     public static void Run(Action<string, bool, string> check)
     {
@@ -654,6 +654,7 @@ static class BodyReachTests
         // The point aimed with is four millimetres ahead of the marker in the recorded poses.
         Vector3 marker = new(0, -.034f, .09f);
         var offset = marker + .004f * Vector3.UnitZ;
+        Contacts(check, skeleton, rig, offset);
         foreach (var (target, chestAt, headAt, end) in new (Vector3, Vector3, Vector3, Vector3)[] {
             (new(.04f, 1.25f, .323f), new(.017f, 1.206f, .070f), new(.046f, 1.326f, .283f), new(.040f, 1.244f, .333f)),
             (new(-.03f, .55f, .453f), new(-.013f, 1.096f, .185f), new(-.028f, .920f, .371f), new(-.026f, .824f, .379f)),
@@ -1176,6 +1177,7 @@ static class BodyReachTests
             One(z, y, Vector3.UnitZ, shaped: true);
         if (height == .95f)
         {
+            CloserKnees(check, new ReachFrame(rig, model, MotionTransform.Identity), offset);
             Retention(check, skeleton, rig, model);
             FromStanding(check, skeleton, rig, model);
             Redirect(check, skeleton, rig, model);

@@ -15,11 +15,11 @@ static partial class ArmTests
         }
 
         /// <summary>A straight tube where this arm holds it with ease: before the hips, up and out of them.</summary>
-        public GraspTube Tube(float rootRadius, float tipRadius)
+        public GraspTube Tube(float rootRadius, float tipRadius, bool sliding = false, float across = 0)
         {
             float arm = Frame.Upper + Frame.Fore;
-            var root = Frame.Pivot with { X = 0 } + new Vector3(0, -.95f, .25f) * arm;
-            var tube = new GraspTube();
+            var root = Frame.Pivot with { X = across } + new Vector3(0, -.95f, .25f) * arm;
+            var tube = new GraspTube { Sliding = sliding };
             for (int i = 0; i <= 8; i++) tube.Add(root + new Vector3(0, .04f, .18f) * (i / 8f), float.Lerp(rootRadius, tipRadius, i / 8f));
             return tube;
         }
@@ -114,7 +114,142 @@ static partial class ArmTests
             var bits = CrowdBench.Digest(hands.ToArray());
             check($"{b.Name} grasps unchanged on the recorded rig", bits == (left ? 0x9051219679F31F65UL : 0x0CD61D3B48A7931AUL), $"{bits:X16}");
             check($"{b.Name} hand round a thin shaft: no finger jumps along strokes", held == ArmState.Held && step < 5 && closes <= 4.01f && deep < 1.6f, $"{held}, an end {step:F1} mm a frame at most, a joint closes {closes:F1} degrees, {deep:F1} mm in the tube");
+            foreach (bool toTip in new[] { true, false }) SlidingHand(b, toTip, check);
+            if (!left) AcrossBody(b, [.. idle.Pose.Select(Placed)], check);
+            BroadKnuckle(b, check);
         }
+    }
+
+    // The wrist has enough room to hold in the middle, but the arm needs more room to
+    // take hold. Once taken, don't trade the entire middle for reaching one extreme.
+    static void AcrossBody(Bare b, Matrix4x4[] idle, Action<string, bool, string> check)
+    {
+        const float dt = 1 / 60f;
+        var model = new Matrix4x4[idle.Length];
+        var grasp = new ArmGrasp(b.Rig) { Regrip = true };
+        var first = b.Tube(.021f, .013f, true, .08f);
+        ArmState state = ArmState.Searching;
+        ArmState Ask(GraspTube tube, float at) =>
+            grasp.TubeToward(b.Frame, tube, at, false, Vector3.UnitY, Nobody.There, default, default, dt);
+        for (int i = 0; i < 10 && state == ArmState.Searching; i++) state = Ask(first, .5f);
+        float start = grasp.Along;
+        for (int i = 0; i < 120 && state == ArmState.Held; i++) state = Ask(first, .5f);
+        check($"{b.Name} hand: slide into a tight grasp", state == ArmState.Held && MathF.Abs(grasp.Along - .5f) < .001f,
+            $"{state}, from {start:F3} to {grasp.Along:F3}");
+
+        grasp.Release();
+        float low = 1, high = 0, off = 0, changed = 0;
+        bool held = true;
+        Grip rest = default;
+        for (int i = 0; i < 480; i++)
+        {
+            float t = i * dt, at = t < 4 ? .5f + .33f * MathF.Sin(t % 1 * MathF.Tau) : .5f;
+            float noise = .0001f * MathF.Sin(i * 2.3f);
+            state = Ask(b.Tube(.021f + noise, .013f - noise, true, .08f), at);
+            idle.CopyTo(model, 0);
+            grasp.Show(b.Frame, model, Matrix4x4.Identity, dt, Nobody.There);
+            if (t < 2) continue;
+            var shown = grasp.Driver.Shown;
+            held &= state == ArmState.Held && shown.Reaches && shown.Opposed && ArmLimits.Keep(grasp.Pose.Angles).Most <= 1;
+            if (t < 4) (low, high) = (MathF.Min(low, grasp.Along), MathF.Max(high, grasp.Along));
+            if (i == 360) rest = shown.Grip;
+            if (i < 360) continue;
+            off = MathF.Max(off, MathF.Abs(grasp.Along - at));
+            for (int f = 0; f < ArmRig.Fingers; f++) changed = MathF.Max(changed, Vector2.Distance(shown.Grip[f], rest[f]));
+        }
+        check($"{b.Name} hand: stroke through the middle and come to rest there",
+            held && low < .45f && high > .55f && off < .001f && changed == 0,
+            $"held {held}, stroke {low:F3} to {high:F3}, off {off:F3} at rest, fingers {changed:F3} degrees");
+    }
+
+    static void BroadKnuckle(Bare b, Action<string, bool, string> check)
+    {
+        // A thick little finger can touch before the middle of the palm, even wide open.
+        var tube = b.Tube(.018f, .018f, true);
+        const int little = 3;
+        var limb = b.Rig.FingerLimbs[2 * little];
+        b.Rig.FingerLimbs[2 * little] = limb with { RadiusA = .03f };
+        var state = Take(b, tube, true, out var grasp);
+        var p = grasp.Pose;
+        var told = grasp.Tell();
+        var pair = ArmGrasp.Build(b.Rig, b.Frame, tube, grasp.Along, told);
+        var away = Vector3.Distance(told.Hold, ArmGrasp.TubeContact(b.Rig, b.Frame));
+        var gap = tube.Gap(ArmPose.FingerSweep(b.Rig, b.Frame, little, 0, p.Grip[little], p.WristAt, p.Hand, true));
+        var miss = Vector3.Distance(pair.WristAt, p.WristAt);
+        b.Rig.FingerLimbs[2 * little] = limb;
+        check($"{b.Name}: a broad knuckle supports both the local and the paired grip",
+            state == ArmState.Held && pair.Reaches && away > .001f && gap is >= -.0016f and <= .001f && miss < .0001f,
+            $"hand backed off {away * 1000:F2} mm, gap {gap * 1000:F2} mm, pair off {miss * 1000:F2} mm");
+    }
+
+    static void SlidingHand(Bare b, bool toTip, Action<string, bool, string> check)
+    {
+        string name = $"{b.Name} hand, thumb to the {(toTip ? "tip" : "root")}";
+        const float radius = .018f;
+        var tube = b.Tube(radius, radius, true);
+        bool held = Take(b, tube, toTip, out var grasp) == ArmState.Held;
+        var told = grasp.Tell();
+        var pair = ArmGrasp.Build(b.Rig, b.Frame, tube, .5f, told);
+        var first = grasp.Pose.Grip;
+        static float Change(Grip a, Grip b)
+        {
+            float worst = 0;
+            for (int f = 0; f < ArmRig.Fingers; f++) worst = MathF.Max(worst, Vector2.Distance(a[f], b[f]));
+            return worst;
+        }
+        float local = 0, remote = 0, inTube = 0;
+        // The hand slides over the last ring and back. The measured width varies by a fraction of a millimetre.
+        for (int i = 1; i <= 120; i++)
+        {
+            float r = radius + .00015f * MathF.Sin(2.3f * i);
+            tube = b.Tube(r, r, true);
+            float share = .5f + .38f * MathF.Sin(i * MathF.Tau / 30);
+            held &= grasp.Tube(b.Frame, tube, share, toTip, Nobody.There, default, default, 1 / 60f) == ArmState.Held;
+            // The arm can change its choice of elbow at the far end. Leave the curl message at mid-stroke.
+            pair = ArmGrasp.Build(b.Rig, b.Frame, tube, grasp.Along, told with { Setting = grasp.Setting }, pair, 1 / 60f);
+            held &= pair.Reaches;
+            local = MathF.Max(local, Change(first, grasp.Pose.Grip));
+            remote = MathF.Max(remote, Change(first, pair.Grip));
+            var p = grasp.Pose;
+            for (int f = 0; f < ArmRig.Fingers; f++)
+                for (int k = 0; k < 2; k++)
+                    inTube = MathF.Max(inTube, -tube.Gap(ArmPose.FingerSweep(b.Rig, b.Frame, f, k, p.Grip[f], p.WristAt, p.Hand, true)));
+        }
+        check($"{name}: the fingers keep still through a stroke here and on a pair", held && local == 0 && remote == 0 && inTube < .0016f,
+            $"local {local:F3}, pair {remote:F3} degrees away, {inTube * 1000:F2} mm in");
+
+        tube = b.Tube(.027f, .027f, true);
+        for (int i = 0; i < 45; i++)
+            held &= grasp.Tube(b.Frame, tube, .5f, toTip, Nobody.There, default, default, 1 / 60f) == ArmState.Held;
+        float moved = Change(first, grasp.Pose.Grip);
+        var (wrong, said, _) = Thumb(b, tube, grasp);
+        check($"{name}: a real change in girth opens the hand onto it", held && moved > 5 && wrong == "", $"{wrong} {said}, changed {moved:F1} degrees");
+
+        tube = b.Tube(.021f, .013f, true);
+        held = Take(b, tube, toTip, out grasp) == ArmState.Held;
+        told = grasp.Tell();
+        pair = default;
+        local = remote = inTube = 0;
+        Grip other = default;
+        for (int i = 0; i <= 120; i++)
+        {
+            float noise = .00010f * MathF.Sin(2.3f * i);
+            float share = .74f + .002f * MathF.Cos(1.7f * i);
+            tube = b.Tube(.021f + noise, .013f - noise, true);
+            held &= grasp.Tube(b.Frame, tube, share, toTip, Nobody.There, default, default, 1 / 60f) == ArmState.Held;
+            pair = ArmGrasp.Build(b.Rig, b.Frame, tube, grasp.Along, told with { Setting = grasp.Setting }, pair, 1 / 60f);
+            held &= pair.Reaches;
+            if (i == 45) (first, other) = (grasp.Pose.Grip, pair.Grip);
+            if (i < 45) continue;
+            local = MathF.Max(local, Change(first, grasp.Pose.Grip));
+            remote = MathF.Max(remote, Change(other, pair.Grip));
+            for (int f = 0; f < ArmRig.Fingers; f++)
+                for (int k = 0; k < 2; k++)
+                    inTube = MathF.Max(inTube, -tube.Gap(ArmPose.FingerSweep(b.Rig, b.Frame, f, k, pair.Grip[f], pair.WristAt, pair.Hand, true)));
+        }
+        check($"{name}: the hand settles when a stroke stops on a noisy taper",
+            held && local == 0 && remote == 0 && inTube < .0016f,
+            $"local {local:F3}, pair {remote:F3} degrees away, {inTube * 1000:F2} mm in");
     }
 
     public static bool HandsTable(string folder, string only)
@@ -130,11 +265,13 @@ static partial class ArmTests
                 foreach (var (root, tip) in new[] { (.014f, .014f), (.018f, .018f), (.024f, .024f), (.02f, .015f), (.014f, .009f) })
                     foreach (bool toTip in new[] { true, false })
                     {
-                        var tube = b.Tube(root, tip);
+                        var tube = b.Tube(root, tip, true);
                         var state = Take(b, tube, toTip, out var grasp);
                         var (wrong, said, _) = state == ArmState.Held ? Thumb(b, tube, grasp) : ("not held", $"{state}", 0);
                         var (step, closes, deep) = state == ArmState.Held ? Fingertips(b, tube, toTip, grasp) : default;
                         if (closes > 4.01f) wrong += " a finger snaps shut";
+                        if (root == tip && step > 0) wrong += " a finger moves on a straight tube";
+                        if (deep > 2) wrong += " a knuckle sinks into the tube";
                         good &= wrong == "";
                         Console.WriteLine($"{(wrong == "" ? "ok  " : "FAIL")} {b.Name,-20} {root * 1000:F0}>{tip * 1000:F0} thumb to the {(toTip ? "tip " : "root")} {said}; an end {step:F1} mm a frame, closing {closes:F1} degrees, {deep:F1} mm in{(wrong == "" ? "" : ": " + wrong)}");
                     }

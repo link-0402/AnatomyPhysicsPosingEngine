@@ -15,6 +15,9 @@ public record struct SettleFoot(Vector3 At, float Lift = 0, bool Gives = false);
 
 public static partial class BodyReach
 {
+    private static bool FitsSpread(float spread, float allowed, ReadOnlySpan<ReachGoal> goals) =>
+        spread == allowed || spread > 0 && spread < allowed && goals.Length == 1 && goals[0].Travel.HasValue;
+
     /// <summary>
     /// As <c>Solve</c>, but stay in the posture kept in previous unless another is clearly better: while it leaves no goal further than
     /// Room, or while the new one is the same kind of stance at nearly the same height and gains less than Better. The way from one
@@ -29,7 +32,7 @@ public static partial class BodyReach
         Span<ReachMove> stayMoves = stackalloc ReachMove[MaxMoves];
         Span<ReachMiss> stayMisses = stackalloc ReachMiss[3];
         // The knees must still have room. Pointing straight ahead they may be three centimetres too far.
-        if (previous.Posture is { } was && goals.Length <= 3 && misses.Length >= goals.Length && (was.Sit == null || was.Spread == bounds.Spread &&
+        if (previous.Posture is { } was && goals.Length <= 3 && misses.Length >= goals.Length && (was.Sit == null || FitsSpread(was.Spread, bounds.Spread, goals) &&
             (was.Spread > 0 || was.KneeAhead <= MathF.Max(0, Ahead(frame, goals) - .02f) + .03f)))
         {
             // With the knees apart that limit follows the goal. Six centimetres of sway move none that are down already.
