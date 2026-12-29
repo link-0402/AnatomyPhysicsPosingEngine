@@ -56,6 +56,7 @@ public sealed class PointSurface : IBodyClearance {
     bool eligible, reliable;
 
     public BodySnapshot Snapshot { get; }
+    internal ReadOnlySpan<Part> Excluded => masked.AsSpan(0, maskedCount);
 
     /// <summary>What an anchor's samples count in, body by body. Two surfaces with the same ones, in the same order, share their anchors.</summary>
     internal PointLayout[] Layouts { get; }

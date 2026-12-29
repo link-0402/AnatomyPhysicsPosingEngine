@@ -96,6 +96,8 @@ public sealed partial class ArmSolver {
     bool sinking;
     int lieIn;
 
+    // When looking ahead for a sliding hand, rate the arm by how far it will have to move as well as comfort.
+    internal ArmPose From { private get; set; }
     public ArmState State { get; private set; }
     /// <summary>The last pose, in the body space of the frame it was made for.</summary>
     public ArmPose Pose { get; private set; }
@@ -120,6 +122,7 @@ public sealed partial class ArmSolver {
 
     /// <summary>Forget the spot. The next call searches anew.</summary>
     public void Release() {
+        From = default;
         held = searching = refused = again = twice = false;
         Turned = -1;
         State = ArmState.None;
@@ -285,7 +288,7 @@ public sealed partial class ArmSolver {
                 Block(pose, lies.Room);
                 continue;
             }
-            o.Total = Total(pose, lies);
+            o.Total = Total(pose, lies) + Travel(frame, pose);
             // One in the body only when it is the cheapest: there may be a clear one yet.
             if (!o.Tested && o.Total > least + (lies.Price > 0 ? 0 : Worse)) {
                 Block(pose, lies.Room);
@@ -335,7 +338,7 @@ public sealed partial class ArmSolver {
             var s = way with { Swing = swing };
             var pose = ArmPose.Build(rig, frame, wrist, hand, s);
             if (!pose.Reaches) break;
-            if (ArmLimits.Enter(pose.Angles).Most <= 1) least = MathF.Min(least, Cost(s, ArmLimits.Take(pose.Angles)));
+            if (ArmLimits.Enter(pose.Angles).Most <= 1) least = MathF.Min(least, Cost(s, ArmLimits.Take(pose.Angles)) + Travel(frame, pose));
         }
         return least;
     }
@@ -352,7 +355,7 @@ public sealed partial class ArmSolver {
                 float past = ArmLimits.Enter(pose.Angles).Most - 1;
                 if (!(past <= MostPast - 1)) continue;
                 // One just past a joint's limit is only to start a walk from.
-                float total = Cost(s, ArmLimits.Take(pose.Angles));
+                float total = Cost(s, ArmLimits.Take(pose.Angles)) + Travel(frame, pose);
                 miss[options] = JointMiss + past * .1f;
                 if (past <= 0) open.Enqueue(options, total);
                 option[options++] = (s, total, false);
@@ -454,6 +457,15 @@ public sealed partial class ArmSolver {
         shut = Vector3.Distance(pose.WristAt, shutAt) > Elsewhere ? 0 : handShut;
         Pose = pose.With(grip);
         (armRoom, palmRoom, fingerRoom, Room) = (lies.Room, handRoom, handFingers, MathF.Min(lies.Bare, handRoom));
+    }
+
+    // Moving a joint by half a forearm or turning the hand a right angle costs about as much as a right
+    // angle of elbow swing. Compare actual turns, since the surface normal changes between the two seats.
+    float Travel(in ArmFrame frame, in ArmPose pose) {
+        if (!From.Reaches) return 0;
+        float turn = Quaternion.Dot(From.Hand, pose.Hand);
+        float moved = Vector3.DistanceSquared(From.ElbowAt, pose.ElbowAt) + Vector3.DistanceSquared(From.WristAt, pose.WristAt);
+        return 4 * moved / (frame.Fore * frame.Fore) + 2 * (1 - turn * turn);
     }
 
     // What is comfortable: the elbow where clips have it, a straight wrist, the hand and collarbone as meant.

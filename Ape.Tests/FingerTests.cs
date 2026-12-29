@@ -109,6 +109,13 @@ static class FingerTests
                 check($"drawn curl at {y} m and {fps} fps", n == 4 && MathF.Abs(actual - expected) < 1e-5f);
             }
         }
+        float Held(float height, float previous = float.NaN) => HandShapes.CurlTarget(samples.AsSpan(0, n), joints, bends, drawn,
+            new Below(height), -.35f, 1, 12, 6, resting: previous);
+        var atRest = Held(.055f);
+        check("a finger stays put as contact measurements fluctuate", Held(.056f, atRest) == atRest && Held(.054f, atRest) == atRest);
+        check("the same grip opens when pressed and closes on a retreating surface",
+            Held(.045f, atRest) < atRest && Held(.065f, atRest) > atRest);
+        check("a new grip searches without its old seat", Held(.056f) > atRest);
         Span<ReachMove> moves = stackalloc ReachMove[2];
         var first = Quaternion.CreateFromAxisAngle(hinge, -.2f * bends[0].Share);
         var last = Quaternion.CreateFromAxisAngle(Vector3.Normalize(Vector3.Transform(distal, first)), -.05f * bends[1].Share);

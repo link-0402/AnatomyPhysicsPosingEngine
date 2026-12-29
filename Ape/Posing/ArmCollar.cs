@@ -12,6 +12,13 @@ public readonly record struct CollarRule(Vector3 Up, float Share, float DropShar
 
 public static partial class ArmPlacer
 {
+    /// <summary>Let the shoulder retract a little further for a strike behind the body. A disabled collar stays disabled.</summary>
+    public static CollarRule ForStrike(ArmBones arm, in ArmHang hang, Vector3 goal, in CollarRule rule)
+    {
+        float back = arm.Behind(hang, goal);
+        return rule with { Share = MathF.Min(1, rule.Share * (1 + back)), TurnMost = rule.TurnMost * (1 + back) };
+    }
+
     /// <summary>The arm after a given turn of the collar about its pivot. The turn is a unit quaternion in model space.</summary>
     public static ArmHang Turn(in ArmHang hang, Vector3 pivot, Quaternion delta)
     {

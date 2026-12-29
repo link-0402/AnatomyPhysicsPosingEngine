@@ -51,7 +51,7 @@ public sealed class ArmSlide {
     const float StepMost = .005f;    // metres a step
     const float StepsMost = 120;     // a second, two in a frame at least
     const float AheadMost = .04f;    // metres it goes ahead of the held hand
-    const float SpeedMost = .8f;     // metres a second
+    internal const float SpeedMost = .8f;     // metres a second
     const float There = .0005f;      // metres: arrived
     const float Gain = .0003f;       // metres nearer a step has to bring it
     const float Elsewhere = .003f;   // metres the asked spot has to move for a stopped hand to try again at once
@@ -148,6 +148,9 @@ public sealed class ArmSlide {
     /// search goes on where it ended.
     /// </summary>
     public float Reach { get; set => field = Math.Clamp(value, .05f, .6f); } = .05f;
+    /// <summary>The arm being shown during a continuous stroke. A replacement must be able to slide from here.
+    /// Leave empty for a new placement, or when the caller can take the hand off the skin.</summary>
+    public ArmPose Following { get; set; }
     /// <summary>The arm as it is shown. It goes after the one that leads it, eased.</summary>
     public ArmSolver Solver { get; }
     /// <summary>The arm it goes after, and whether it is there.</summary>
@@ -207,6 +210,7 @@ public sealed class ArmSlide {
 
     /// <summary>Forget the spot. The next call searches anew.</summary>
     public void Release() {
+        Following = default;
         lead.Release();
         Solver.Release();
         ease.Release();
@@ -374,6 +378,7 @@ public sealed class ArmSlide {
             }
             if (!looks) continue;
             if (skin.Where(places.At) is not { } now) break;
+            if (by == scout) by.From = Gliding ? Following : default;
             var found = by.Update(frame, ask with { Spot = now.At, Outward = now.Facing }, skin, own, seconds, Math.Max(most - used, 1));
             used += by.Queries;
             spent += by.Queries;
@@ -398,15 +403,27 @@ public sealed class ArmSlide {
         return ArmState.Held;
     }
 
+    /// <summary>Whether a different arm, including a fingertip reach, can take over without breaking the stroke.
+    /// A jump to a new target or an arm still being settled can take another way.</summary>
+    public bool CanFollow(in ArmFrame frame, in ArmPose to, PointSurface skin, ReadOnlySpan<Part> own) {
+        if (!Gliding) return true;
+        bool clear = ArmFlow.Slides(rig, frame, Following, to, skin, own, out int queries);
+        Queries += queries;
+        return clear;
+    }
+
+    bool Gliding => Following.Reaches && !settling && !float.IsPositiveInfinity(off);
+
     // Looks for an arm at the asked spot while the hand is held elsewhere, or for one nearer to it. True when it was taken over to it.
     bool Scout(in ArmFrame frame, in ArmAsk ask, PointSurface skin, ReadOnlySpan<Part> own, float seconds, Vector3 goal, bool jumped) {
         float away = Vector3.Distance(ask.Spot, spot);
         had |= away < Off;
         asked.For += seconds;
-        bool goes = off < float.PositiveInfinity && !settling && !(asked.For > RestFor && Since(skin, asked, ask, goal) <= Elsewhere);
         if (jumped) off = float.PositiveInfinity;
         else if (away < Off) off = 0;
         else if (seeking || went < Closing * seconds) off += seconds;
+        // Pausing a stroke leaves the hand where it is unless the gain is worth moving the arm.
+        bool goes = off < float.PositiveInfinity && !settling && (Following.Reaches || !(asked.For > RestFor && Since(skin, asked, ask, goal) <= Elsewhere));
         rest += seconds;
         if (off >= OffFor && (!Settled(skin, ref declined, ask, goal, seconds, true, had) || dear && !goes)) {
             if (!seeking) {
@@ -454,6 +471,7 @@ public sealed class ArmSlide {
             return false;
         }
         scouting = true;
+        scout.From = Gliding ? Following : default;
         var state = scout.Update(frame, ask with { Spot = there.At, Outward = there.Outward }, skin, own, seconds, PerFrame(ScoutQueries, seconds));
         Queries += scout.Queries;
         if (state == ArmState.Searching) return false;
@@ -526,7 +544,8 @@ public sealed class ArmSlide {
         }
         float way = MathF.Min(MathF.Min((calm ? CalmSpeed : SpeedMost) * seconds, left), AheadMost - ease.Behind);
         if (left < There || way < There * .1f) return false;
-        enough = (int)(FrameQueries * MathF.Max(1, seconds * 60));
+        // Looking for another arm must not take away the step that would keep this one moving.
+        enough = (Gliding ? Queries : 0) + (int)(FrameQueries * MathF.Max(1, seconds * 60));
         int steps = Math.Clamp((int)MathF.Ceiling(way / StepMost), 1, Math.Max(2, (int)MathF.Round(StepsMost * seconds)));
         float length = MathF.Min(way / steps, StepMost);
         bool moved = false;

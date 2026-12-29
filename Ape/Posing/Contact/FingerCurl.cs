@@ -137,11 +137,13 @@ public static partial class HandShapes
     /// rides one hinge. Apply <paramref name="drawn"/> once after both turns. Search the given intervals from
     /// the one nearest zero, opening when already inside with a quarter turn at the second hinge. Zero intervals
     /// tests the ends directly with both hinges at full share. Each refinement halves the interval.
+    /// For an unchanged grip on skin, pass the previous target as resting. Keep it while it still
+    /// touches, or another clear pose brings no measurable gain. Leave it unset when changing grips.
     /// Returns NaN for invalid input. No pose is written.
     /// </summary>
     public static float CurlTarget<T>(ReadOnlySpan<FingerSample> samples, ReadOnlySpan<MotionTransform> joints,
         ReadOnlySpan<FingerConstraint> constraints, in Matrix4x4 drawn, in T contact, float low, float high,
-        int samplesAcross, int refinements) where T : struct, IPointGap, allows ref struct
+        int samplesAcross, int refinements, float resting = float.NaN) where T : struct, IPointGap, allows ref struct
     {
         if (samples.IsEmpty || !ValidHinges(constraints) ||
             constraints[0].Joint >= joints.Length || constraints[1].Joint >= joints.Length || !float.IsFinite(high - low) ||
@@ -163,7 +165,7 @@ public static partial class HandShapes
         foreach (var sample in samples)
             if (Vector3.Distance(ReachMath.Transform(joints[sample.Joint], sample.Local), a.Position) >= near) keepNear--;
         var search = new CurlSearch<T>(samples, a, b, constraints[0], constraints[1], drawn, contact, near, keepNear, samplesAcross == 0);
-        return search.Find(low, high, samplesAcross, refinements);
+        return search.Find(low, high, samplesAcross, refinements, resting);
     }
 
     private readonly ref struct CurlSearch<T>(ReadOnlySpan<FingerSample> samples, MotionTransform a, MotionTransform b,
@@ -173,7 +175,18 @@ public static partial class HandShapes
         private readonly ReadOnlySpan<FingerSample> points = samples;
         private readonly T surface = contact;
 
-        public float Find(float low, float high, int intervals, int refinements)
+        public float Find(float low, float high, int intervals, int refinements, float resting)
+        {
+            // The nearest samples can change between readings even on a rigidly moving patch.
+            // Test the old goal in the new pose, in metres. A flat spot can have many valid curls.
+            const float touch = .002f;
+            float was = resting >= low && resting <= high ? Gap(resting) : float.NaN;
+            if (was >= -touch && was <= touch) return resting;
+            float found = Search(low, high, intervals, refinements);
+            return was > touch && float.IsFinite(found) && Gap(found) >= was - touch ? resting : found;
+        }
+
+        float Search(float low, float high, int intervals, int refinements)
         {
             if (endpoints)
             {

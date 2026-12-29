@@ -102,6 +102,14 @@ public sealed class ArmBones
         return Vector3.Transform(way with { X = way.X * Out }, body);
     }
 
+    // Relative to the chest as posed, even if a single swing can also turn the body.
+    internal float Behind(in ArmHang hang, Vector3 goal)
+    {
+        var front = Vector3.Transform(Vector3.UnitZ, Quaternion.Normalize(hang.Chest * Quaternion.Inverse(chestRest)));
+        float back = Vector3.Dot(hang.Shoulder - goal, front);
+        return MotionMath.SmoothStep(Math.Clamp(back / (.5f * (hang.Upper + hang.Fore)), 0, 1));
+    }
+
     /// <summary>The turn from this collar to the one fitted to the wrist in the game's clips, in model space.</summary>
     internal Quaternion FittedCollar(in ArmHang hang, Vector3 pivot, Vector3 wrist)
     {

@@ -26,6 +26,7 @@ static class ElbowTests
         PlacedAsBefore();
         PlacedScaled();
         PlacedCollar();
+        RearStrikes();
         PlacedLikeTheGame();
         PlacedWhereAsked();
         PlacedSwingStops();
@@ -506,6 +507,46 @@ static class ElbowTests
             }
             bytes = GC.GetAllocatedBytesForCurrentThread() - bytes;
             Check($"following and fitting the collar allocate nothing {side}", bytes == 0, $"{bytes} B");
+        }
+    }
+
+    static void RearStrikes()
+    {
+        var idle = PosingTests.Read.Value.Idle;
+        var rest = idle.Rig.RestModel();
+        foreach (var side in new[] { "_l", "_r" })
+        {
+            var arm = Arm(idle, side);
+            // Turn the whole rig so that behind the chest is in front in model space.
+            var turn = Quaternion.CreateFromYawPitchRoll(2.6f, .1f, 0);
+            Vector3 Body(Vector3 v) => Vector3.Transform(v, turn);
+            var pivot = Body(rest[arm.Collar].Position);
+            var hang = new ArmHang(turn * rest[arm.Chest].Rotation, turn * rest[arm.Collar].Rotation,
+                Body(rest[arm.Upper].Position), .3f, .3f);
+            var rule = new CollarRule(Body(Vector3.UnitY), .12f, .2f, 10, 60, 40);
+            var behind = hang.Shoulder + Body(new(-.05f * arm.Out, -.46f, -.47f));
+            var rear = ArmPlacer.ForStrike(arm, hang, behind, rule);
+            var delta = ArmPlacer.Follow(hang, pivot, behind, rear, Quaternion.Identity, 1);
+            var moved = ArmPlacer.Turn(hang, pivot, delta);
+            var off = ArmPlacer.ForStrike(arm, hang, behind, rule with { Share = 0 });
+            Check($"a rear strike draws the shoulder back a limited way {side}", rear.Share > rule.Share &&
+                Degrees(delta, Quaternion.Identity) <= 20.1f && Vector3.Distance(moved.Shoulder, behind) < Vector3.Distance(hang.Shoulder, behind) &&
+                ArmPlacer.Follow(hang, pivot, behind, off, delta, 1) == Quaternion.Identity);
+
+            var goal = new PalmGoal(behind, Quaternion.Identity, default, default, 0);
+            var away = -arm.Natural(moved.Chest, behind - moved.Shoulder, moved.Upper + moved.Fore);
+            var pole = ArmPlacer.StrikePole(arm, moved, goal, away);
+            var was = ArmPlacer.Bend(arm, moved, behind, away, arm.Zero.HandRest);
+            var now = ArmPlacer.Bend(arm, moved, behind, pole, arm.Zero.HandRest);
+            float Roll(PlacedArm posed) => MathF.Abs(arm.UpperRoll(moved.Collar, posed.Arm.Upper)) / Degree;
+            Check($"the extended arm has room to untwist at impact {side}",
+                Roll(now) < 90 && Roll(now) < Roll(was) && Vector3.Distance(was.Arm.Wrist, now.Arm.Wrist) < 1e-5f,
+                $"roll {Roll(was):F1} to {Roll(now):F1} degrees");
+            var front = hang.Shoulder + Body(Vector3.UnitZ * .4f);
+            Check($"a forward strike and an authored elbow keep their pole {side}",
+                ArmPlacer.ForStrike(arm, hang, front, rule) == rule &&
+                ArmPlacer.StrikePole(arm, hang, goal with { Point = front }, away) == away &&
+                ArmPlacer.StrikePole(arm, hang, goal with { Swing = 20 }, away) == away);
         }
     }
 

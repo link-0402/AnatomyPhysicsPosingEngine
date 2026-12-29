@@ -212,6 +212,17 @@ public static partial class ArmPlacer
         return (way, Math.Clamp(far, MathF.Min(MathF.Max(folded, MathF.Abs(a - b) * 1.001f), most), most));
     }
 
+    /// <summary>The elbow for a strike. A reach behind keeps the arm's natural bend as it straightens.</summary>
+    public static Vector3 StrikePole(ArmBones arm, in ArmHang hang, in PalmGoal goal, Vector3 elbow)
+    {
+        float back = arm.Behind(hang, goal.Point);
+        if (!(back > 0) || goal.Swing != 0) return elbow;
+        var (way, far) = Line(hang, Wrist(goal));
+        var asked = Toward(arm, hang, way, far, elbow);
+        var natural = Toward(arm, hang, way, far, default);
+        return Vector3.Transform(asked, Quaternion.CreateFromAxisAngle(way, Round(asked, natural, way) * back));
+    }
+
     /// <summary>The elbow's way off the arm's line, square to it: as asked, and by itself the less there is of that across the line.</summary>
     private static Vector3 Toward(ArmBones arm, in ArmHang hang, Vector3 way, float far, Vector3 asked)
     {

@@ -8,10 +8,10 @@ namespace Ape;
 /// hand waits, or goes over what is in the way when that is no more than a small step.
 /// </summary>
 sealed class ArmEase(ArmRig rig) {
-    const float Rate = 36;       // a second: a hand that is dragged stays behind by twice its way in one of these
+    internal const float Rate = 36;       // a second: a hand that is dragged stays behind by twice its way in one of these
     const float Small = .012f;   // metres the elbow and the wrist may go in a frame over what is in the way
     const float Most = .035f;    // and at most, for one that has waited
-    const float Give = .004f;    // metres deeper than an arm is held that one on its way may be, rather than stop
+    internal const float Give = .004f; // metres deeper than an arm is held that one on its way may be, rather than stop
     const int Enough = 100;      // body queries, with which it stops looking for a way over while the hand can stay
     const float Span = .01f;     // metres behind from which it lies on the skin as it is there
     const float WaitMost = .2f;  // seconds

@@ -40,7 +40,7 @@ public sealed class ArmWay {
     float tubeDepth, tubeExcess, crossing;
     int detour, checkedThrough;
     float detourDepth;
-    bool grasp;
+    bool grasp, sliding, close;
     int Limbs => grasp ? deep.Length : 8;
     const int Steps = 64;
     const int Even = 3;         // steps
@@ -76,6 +76,7 @@ public sealed class ArmWay {
     const float Pushed = 3 * Push;
     /// <inheritdoc cref="Pushed"/>
     public float Pushing { get; private set; } = Pushed;
+    float playback = 1;
 
     /// <summary>A way is there. <see cref="Write"/> goes along it.</summary>
     public bool Found { get; private set; }
@@ -104,10 +105,11 @@ public sealed class ArmWay {
 
     /// <summary>Forget the way. The next one is looked for from where the arm is then.</summary>
     public void Release() {
-        Found = seeking = timed = grasp = false;
+        Found = seeking = timed = grasp = sliding = close = false;
         pendingTube = null;
         turn = leaves = around = told = float.NaN;
         (pace, Pushing) = (0, Pushed);
+        playback = 1;
         aside = default;
         Array.Clear(bestMoved);
         bestOther = false;
@@ -121,11 +123,14 @@ public sealed class ArmWay {
     /// <param name="model">The animated pose the frame was read from.</param>
     /// <param name="to">The arm to go to, made for this frame.</param>
     /// <param name="queries">About how many body queries this call may make.</param>
+    /// <param name="sliding">A transfer during a stroke. Check all fingers and follow the curve at the display's speed.</param>
     /// <returns><see cref="Found"/></returns>
-    public bool Find(in ArmFrame frame, ReadOnlySpan<Matrix4x4> model, in Matrix4x4 modelToWorld, in ArmPose to, IBodyClearance body, ReadOnlySpan<Part> own, int queries = 120) {
+    public bool Find(in ArmFrame frame, ReadOnlySpan<Matrix4x4> model, in Matrix4x4 modelToWorld, in ArmPose to, IBodyClearance body, ReadOnlySpan<Part> own, int queries = 120, bool sliding = false) {
         Queries = 0;
         if (Found || !frame.IsValid || !to.Reaches) return Found;
+        grasp = this.sliding = sliding;
         var from = ArmPose.Of(rig, frame, model, modelToWorld);
+        if (!seeking) close = sliding && ArmFlow.Straight(rig, frame, from, to);
         return Search(frame, from, to, body, own, queries, null);
     }
 
@@ -346,9 +351,14 @@ public sealed class ArmWay {
         Span<Vector3> at = stackalloc Vector3[points * (Steps + 1)];
         Span<float> bendSpeed = stackalloc float[Steps + 1];
         Grip previous = default;
+        ArmPose lastArm = default;
         for (int i = 0; i <= Steps; i++) {
             float t = (float)i / Steps;
             var pose = Along(frame, from, to, Moved(moved, t), t, other);
+            if (sliding && !travel.IsEmpty) {
+                if (i > 0) travel[i] = ArmFlow.Step(lastArm, pose);
+                lastArm = pose;
+            }
             int b = points * i;
             (at[b], at[b + 1], at[b + 2]) = (pose.ElbowAt, pose.WristAt, pose.WristAt + Vector3.Transform(Vector3.UnitX, pose.Hand) * Lever);
             if (points == 3) continue;
@@ -366,7 +376,7 @@ public sealed class ArmWay {
                 int b = points * i + p;
                 float step = Vector3.Distance(at[b + points], at[b - points]) / 2;
                 // Point two stands for the hand's turn. For the speed limit we have the actual tips.
-                if (!travel.IsEmpty && p != 2) farthest = MathF.Max(farthest, step);
+                if (!sliding && !travel.IsEmpty && p != 2) farthest = MathF.Max(farthest, step);
                 if (!grasp && p >= 3) continue;
                 bend = MathF.Max(bend, (at[b + points] - 2 * at[b] + at[b - points]).Length());
                 wide = MathF.Max(wide, step);
@@ -379,7 +389,7 @@ public sealed class ArmWay {
                 float limit = MathF.Min(1.9f / (wide + hangs), 800 / MathF.Max(bendSpeed[i], bendSpeed[i + 1]));
                 most[i] = MathF.Min(most[i], limit * limit);
             }
-            if (!travel.IsEmpty) travel[i] = farthest;
+            if (!sliding && !travel.IsEmpty) travel[i] = farthest;
         }
         (most[0], most[Steps], push[0], push[Steps]) = (most[1], most[Steps - 1], push[1], push[Steps - 1]);
         // From and to a stand.
@@ -437,17 +447,22 @@ public sealed class ArmWay {
         if (way == 0) return share;
         var from = ArmPose.Of(rig, frame, model, modelToWorld);
         Lay(frame, from, to);
-        Span<float> travel = bound ? stackalloc float[Steps + 1] : default;
+        Span<float> travel = bound || sliding ? stackalloc float[Steps + 1] : default;
         Seconds = Time(frame, from, to, bestMoved, bestOther, travel);
         timed = true;
         Span<float> fast = stackalloc float[Steps + 1];
         most.CopyTo(fast);
-        // A way that is to take less time than it asks for is gone in another time, which runs faster. Slowing down goes by none.
-        float runs = Seconds / Math.Clamp(Seconds / MathF.Sqrt(hurry), shortest, longest), end = way > 0 ? Steps : 0, goes = pace * way / runs;
-        if (bound) {
-            // A click can hurry the hand even on a straight stretch. Leave room below 2.4 m/s for the fingers coming over.
+        // A short deadline compresses the whole approach. Give the display the same clock, up to
+        // twice the usual pace. A long detour must still take time.
+        float normal = MathF.Sqrt(hurry), runs = Seconds / Math.Clamp(Seconds / normal, shortest, longest);
+        if (toward > 0) runs = MathF.Min(runs, 2 * normal);
+        playback = toward > 0 ? MathF.Max(1, runs / normal) : 1;
+        float end = way > 0 ? Steps : 0, goes = pace * way / runs;
+        if (bound || sliding) {
+            // A faster clock than the displayed arm would cut the corner of the route we just checked.
+            // Ordinary bounded clicks leave room below 2.4 m/s for the fingers coming over.
             for (int i = 1; i < Steps; i++) {
-                float limit = 2.2f / (travel[i] * runs);
+                float limit = sliding ? ArmFlow.Sliding / (MathF.Max(travel[i], travel[i + 1]) * runs) : 2.2f / (travel[i] * runs);
                 fast[i] = MathF.Min(fast[i], limit * limit);
             }
             (fast[0], fast[Steps]) = (fast[1], fast[Steps - 1]);
@@ -635,6 +650,9 @@ public sealed class ArmWay {
     // Round the middle of the trunk, which stands below the pivot. Off the skin first and onto it last: the round itself starts and ends at rest.
     Vector3 Raw(in ArmPose from, in ArmPose to, float t) {
         float round = Smooth(t);
+        // A near change of pose already follows the same patch. Let clearance decide
+        // how far the wrist must lift off it without taking the way around the torso.
+        if (close) return Vector3.Lerp(from.WristAt, to.WristAt, round);
         var (a, b) = (Round(from.WristAt) with { Z = leaves }, Round(to.WristAt) with { Z = around });
         var at = Vector3.Lerp(a, b, round);
         float goes = MathF.Min(1, Vector3.Distance(from.WristAt, to.WristAt) / OffOver);
@@ -694,7 +712,7 @@ public sealed class ArmWay {
             return default;
         }
         if (share >= 1) {
-            var there = flow?.Next(frame, to, seconds, most, Pushing) ?? to;
+            var there = flow?.Next(frame, to, seconds, most, Pushing, null, playback) ?? to;
             there.Write(rig, frame, model, modelToWorld);
             return there;
         }
@@ -702,7 +720,7 @@ public sealed class ArmWay {
         var from = ArmPose.Of(rig, frame, model, modelToWorld);
         Keep(model);
         var arm = On(share, frame, from, to);
-        if (flow != null) arm = flow.Next(frame, arm, seconds, most, Pushing);
+        if (flow != null) arm = flow.Next(frame, arm, seconds, most, Pushing, null, playback);
         arm.Write(rig, frame, model, modelToWorld);
         Hang(Hanging(share), model);
         return arm;

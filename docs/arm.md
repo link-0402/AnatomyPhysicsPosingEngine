@@ -166,8 +166,10 @@ smoothed over 8 mm for the place and 20 mm for the way it faces, clothes include
 - **To another arm.** When it is 2 cm off for a twentieth of a second and gets no nearer, or the asked spot jumps by 12 cm, a second solver looks for an arm at
   the asked spot, and round it for one that brings the hand at least 1 cm and 10 % nearer than it is. As long as the asked spot goes on over the skin the arm must also be worth
   its way: nearer by 0.3 of what elbow or wrist, whichever goes further, go for it. Without that a dragged hand went over so often that its elbow went as far by it as by all its steps.
-  Once the spot has rested 0.3 s, or after a jump, any will do. Once there is one the hand has it, with nothing left of the easing: `Switched` is true for that call, and `Left` is the arm it had. The caller goes
-  from one to the other just like that where `ArmFlow.Straight` says so (see The last step), else with an `ArmWay` whose animated pose is the old arm, written.
+  When the caller supplies the displayed arm in `Following`, the search also weighs wrist and elbow travel and the hand's turn.
+  The travel test then applies through a pause. A jump is still a new destination. A replacement sets `Switched` for one call
+  and leaves the old arm in `Left`. The caller goes straight over where `ArmFlow.Straight` allows it, otherwise by an `ArmWay`
+  from the old arm. Check a change to a fingertip reach with `CanFollow`. It checks both palm edges and all five fingertips.
 - **At rest** for 0.3 s with the palm lifted, the arm in the body or the hand a little beside the asked spot, 8 mm or more together, it looks for an arm
   that gains 4 mm, and half as much again as the elbow would swing for it, on the asked spot or where it is. That is a change to another arm like any other: the swing is seen, a few
   millimetres of depth are not. In `Settle`, before the hand is shown, the swing costs nothing.
@@ -246,10 +248,22 @@ shown.Write(rig, frame, model, modelToWorld);
 
 An arm that goes over to another one jumps, stops dead or sets off all at once. `ArmFlow` passes every arm on as it comes until its elbow, wrist or fingertips
 change their speed by more than 20 cm a second from one frame to the next. Then the shown arm goes on with the speed it has, and what is between the two fades
-out on a critically damped spring, in 0.2 to 0.6 seconds. It costs no body query. At a joint's limit the offset gives way, on a spring too: cut off there, it made jumps of its own of up to 12 cm.
-So for a few frames of a hand-over a joint can be past its limit, up to 4 times as far as it may be held on the worst `ArmWay`. Whatever comes, the shown elbow, wrist and fingertips go at most 5 m a second.
+out on a critically damped spring, in 0.2 to 0.6 seconds. At a joint's limit the offset gives way on a spring too.
+The usual speed limit is 5 m/s. When `ArmWay.Go` shortens an approach to meet a deadline, `Write` scales the start and speed limits
+with the same clock, up to twice the usual pace. A long detour can still take longer than requested.
 
-All of it is in body space, so an arm that goes along with a trunk that turns or leans is no jump.
+All of it is in body space. For a fixed hold on another moving body, pass the anchor's current position in world metres as
+`heldAt` to `Next`. The shown pose and the previous input move with that point. Omit it while dragging or changing holds.
+`Anew`, `Release` and a long frame forget the old point.
+
+For a drag, set `Stroke` to the last bound `PointSurface` with that arm excluded. Keep it unchanged while `Next` uses it.
+This checks the palm edges and fingertips on the eased path between clear endpoints. Clear `Stroke` when done.
+Without a surface the flow needs no body queries.
+
+If the drag needs another arm, call `ArmWay.Find` with `sliding: true` from the last displayed arm. It checks all ten
+finger segments. A nearby change can take a short wrist path if the joints allow it. `Go` times the route at the display's
+sliding speed, measuring elbow travel, wrist travel and hand rotation at the tips. Otherwise the arm on screen can lag
+behind a bend and cut across it.
 
 An arm that is all but straight is a case of its own. The elbow's distance from the line goes with the root of what is missing to straight, so a wrist that comes to its end at
 an even speed throws the elbow the harder the straighter the arm is: up to 60 m/s². `ArmPose` measures the last 2 mm of the stretch by another scale, in which an arm goes flat evenly, and the way and

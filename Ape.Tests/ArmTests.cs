@@ -546,6 +546,35 @@ static partial class ArmTests
         check($"{s} goes over to a spot that jumped", switches == 1 && gone == 0 && there < .004f, $"{switches} times, after {calls} calls, lost {gone}, off by {there * 1000:F1} mm");
         check($"{s} slides without allocating", bytes == 0, $"{bytes} B");
 
+        // A stroke on the same body, with a pause past the limit and a return. A deliberate jump
+        // is still a new placement, even with a shown arm supplied for the whole drag.
+        slide.Release();
+        start = Take(slide, Round(.3f));
+        lost = switches = 0;
+        float gain = 0;
+        for (int i = 0; i <= 420; i++)
+        {
+            var ask = Round(.3f + Math.Clamp(Math.Min(i, 360 - i), 0, 130) * .019f);
+            var held = slide.Following = slide.Solver.Pose;
+            var lastSpot = slide.Spot;
+            if (Take(slide, ask) != ArmState.Held) lost++;
+            if (i == 130) gain = Vector3.Distance(Round(.3f).Spot, lastSpot);
+            if (i > 160 && i < 230 && slide.Switched && Vector3.Distance(slide.Solver.Pose.ElbowAt, held.ElbowAt) > .1f) switches++;
+        }
+        off = Vector3.Distance(slide.Spot, Round(.3f).Spot);
+        check($"{s} pausing a stroke at the edge keeps the arm there until the mouse comes back",
+            start == ArmState.Held && gain > .1f && lost == 0 && switches == 0 && off < .01f,
+            $"went {gain * 100:F1} cm, lost {lost}, changed {switches}, back within {off * 1000:F1} mm");
+        for (int i = 0; i < 120; i++)
+        {
+            slide.Following = slide.Solver.Pose;
+            Take(slide, hip);
+        }
+        there = Vector3.Distance(slide.Spot, hip.Spot);
+        slide.Release();
+        check($"{s} a deliberate jump still reaches the hip and release forgets the stroke",
+            there < .004f && !slide.Following.Reaches, $"off by {there * 1000:F1} mm");
+
         // A spot on the skin goes with it.
         var turned = Matrix4x4.CreateRotationZ(.4f) * Matrix4x4.CreateTranslation(.2f, .1f, 0);
         var live = new ClearanceFrame(new BodySnapshot(new BodyPose(1, s.Body, s.Model, Vector3.One, Matrix4x4.Identity)));
@@ -854,6 +883,41 @@ static partial class ArmTests
             check($"{s} two arms to go over between", false, "");
             return;
         }
+        // Feed the last step a chord that goes inside the torso before coming out again. The checked
+        // arm must improve the actual shown palm, keep moving and settle at the far end without a jump.
+        var chord = ArmPose.Beside(s.Rig, s.Frame, a, Vector3.Transform(s.Rig.PalmSide, a.Hand) * .028f, default, default, 0, 0);
+        float Gap(ArmPose pose) {
+            float gap = 1;
+            for (int p = 0; p < ArmRig.PalmLimbs; p++) {
+                var sweep = ArmPose.PalmSweep(s.Rig, s.Frame, p, pose.WristAt, pose.Hand);
+                gap = MathF.Min(gap, s.Points.Query(sweep, s.Own, .1f).Gap);
+            }
+            return gap;
+        }
+        var stroke = new ArmFlow(s.Rig);
+        var beforeStroke = stroke.Next(s.Frame, a, 1 / 60f);
+        stroke.Stroke = s.Points;
+        float room = 1, stepMost = 0;
+        long allocated = GC.GetAllocatedBytesForCurrentThread();
+        for (int i = 0; i < 180; i++) {
+            var shown = stroke.Next(s.Frame, i < 30 ? chord : b, 1 / 60f);
+            room = MathF.Min(room, Gap(shown));
+            stepMost = MathF.Max(stepMost, Vector3.Distance(beforeStroke.WristAt, shown.WristAt));
+            beforeStroke = shown;
+        }
+        allocated = GC.GetAllocatedBytesForCurrentThread() - allocated;
+        check($"{s} a smoothed stroke rides over the torso and comes down on the next spot",
+            Gap(chord) < -.015f && room >= -ArmSolver.PalmPress - ArmEase.Give && stepMost < .03f &&
+            Vector3.Distance(beforeStroke.WristAt, b.WristAt) < .001f && allocated == 0,
+            $"chord {Gap(chord) * 1000:F1}, shown {room * 1000:F1}, step {stepMost * 1000:F1} mm, {allocated} B");
+        var edge = ArmPose.PalmSweep(s.Rig, s.Frame, 0, a.WristAt, a.Hand);
+        var close = new Says(s.Points, (sweep, c) => Vector3.Distance(sweep.A, edge.A) < .001f ? c with { Gap = -.025f } : c);
+        check($"{s} switching to the fingertips checks the outer palm too", ArmFlow.Straight(s.Rig, s.Frame, a, a, close, s.Own)
+            && !ArmFlow.Slides(s.Rig, s.Frame, a, a, close, s.Own, out _), "");
+        var tip = ArmPose.FingerSweep(s.Rig, s.Frame, 3, 1, a.Grip[3], a.WristAt, a.Hand);
+        var caught = new Says(s.Points, (sweep, c) => Vector3.Distance(sweep.B, tip.B) < .001f ? c with { Gap = -.04f } : c);
+        check($"{s} a free palm cannot take a shortcut when the little finger catches",
+            ArmFlow.Straight(s.Rig, s.Frame, a, a, caught, s.Own) && !ArmFlow.Slides(s.Rig, s.Frame, a, a, caught, s.Own, out _), "");
         foreach (int fps in new[] { 30, 60, 144 })
         {
             var flow = new ArmFlow(s.Rig);
@@ -876,6 +940,21 @@ static partial class ArmTests
             check($"{s} {fps} fps: the shown arm goes over to another without a jerk and gets there", still == 0 && idle && left < 1e-4f && !flow.Eases && change < 20 * tick * 1.5f + .05f && fastest < 12 * far && bytes == 0,
                 $"{far * 100:F1} cm, speed changes by {change:F2} m/s a frame at most, {fastest:F1} m/s, {left * 1000:F2} mm left, {bytes} B");
             check($"{s} {fps} fps: and hardly past the joints' limits on its way", past <= 1.3f, $"{past:F3}");
+            // The target animates at half the draw rate. The held hand must go with the skin,
+            // even though its velocity alternates between moving and stopped on successive frames.
+            var carried = new ArmFlow(s.Rig);
+            float slip = 0;
+            long fromBytes = GC.GetAllocatedBytesForCurrentThread();
+            for (int i = 0; i < fps * 3; i++)
+            {
+                float t = (i - i % 2) * tick * MathF.Tau;
+                var shift = new Vector3(.012f * MathF.Sin(t), .02f * MathF.Sin(2 * t), 0);
+                var held = ArmPose.Beside(s.Rig, s.Frame, a, shift, default, default, 0, 0);
+                var shown = carried.Next(s.Frame, held, tick, heldAt: s.Frame.ToWorld(held.WristAt + s.Rig.PalmPoint));
+                slip = MathF.Max(slip, Vector3.Distance(shown.WristAt, held.WristAt));
+            }
+            long used = GC.GetAllocatedBytesForCurrentThread() - fromBytes;
+            check($"{s} {fps} fps: a fixed grip stays on dancing skin", slip < .003f && used == 0, $"{slip * 1000:F2} mm, {used} B");
         }
         // Another jump while the first is still made up for, and one after a frame that took too long to say how fast it went.
         foreach (bool late in new[] { false, true })
@@ -897,6 +976,30 @@ static partial class ArmTests
         var arms = new Vector3[] { new(.5f, -.6f, .8f), new(-.6f, .1f, .8f), new(.2f, .8f, .8f), new(-.3f, -.8f, .7f), new(.8f, .3f, .4f), new(.1f, .1f, 1) }
             .Select(u => s.Find(s.On(Torso, u with { X = u.X * s.Rig.Out }))).Where(f => f.State == ArmState.Held).Select(f => f.Solver.Pose).ToArray();
         (a, b) = arms.SelectMany(x => arms.Select(y => (x, y))).Where(p => ArmFlow.Straight(s.Rig, s.Frame, p.x, p.y)).MaxBy(p => Vector3.Distance(p.x.WristAt, p.y.WristAt));
+        // Check the route itself. Limiting only the displayed hand lets it cut across the curve.
+        {
+            var way = new ArmWay(s.Rig);
+            var (model, now) = (s.Model.ToArray(), s.Model.ToArray());
+            a.Write(s.Rig, s.Frame, model, s.World);
+            var start = s.Rig.Read(model, s.World);
+            way.Find(start, model, s.World, b, s.Points, s.Own, 1_000_000, sliding: true);
+            foreach (int fps in new[] { 30, 60, 144 })
+            {
+                float tick = 1f / fps, peak = 0, share = 0;
+                var was = a;
+                for (int i = 0; i < fps * 2 && share < 1; i++)
+                {
+                    model.CopyTo(now, 0);
+                    share = way.Go(share, 1, tick, start, model, s.World, b, longest: .1f);
+                    var shown = way.Write(share, start, b, now, s.World);
+                    peak = MathF.Max(peak, ArmFlow.Step(was, shown) / tick);
+                    was = shown;
+                }
+                check($"{s} {fps} fps: a stroke transfer keeps pace with the display",
+                    share == 1 && peak <= ArmFlow.Sliding * 1.05f && Vector3.Distance(was.WristAt, b.WristAt) < .001f,
+                    $"share {share:F3}, peak {peak:F3} m/s");
+            }
+        }
         foreach (int fps in new[] { 20, 60 })
         {
             var flow = new ArmFlow(s.Rig);
@@ -1206,6 +1309,28 @@ static partial class ArmTests
         var arms = new List<ArmPose>();
         foreach (var unit in new Vector3[] { new(.5f, -.6f, .8f), new(-.6f, .1f, .8f), new(.2f, .8f, .8f), new(.8f, .3f, .4f), new(-.3f, -.8f, .7f) })
             if (s.Find(s.On(Torso, unit with { X = unit.X * s.Rig.Out })) is { State: ArmState.Held } f) arms.Add(f.Solver.Pose);
+        // A scheduled reach across the body must not look like a new jump at every frame.
+        var startPose = ArmPose.Of(s.Rig, s.Frame, s.Model, s.World);
+        var far = arms.MaxBy(arm => Vector3.DistanceSquared(startPose.WristAt, arm.WristAt));
+        foreach (int fps in new[] { 30, 60, 144 })
+        {
+            var (way, flow) = (new ArmWay(s.Rig), new ArmFlow(s.Rig));
+            way.Find(s.Frame, s.Model, s.World, far, s.Points, s.Own, 1_000_000);
+            float tick = 1f / fps, share = 0, speed = 0;
+            var shown = startPose;
+            var pose = s.Model.ToArray();
+            for (int i = 0; i < fps && share < 1; i++)
+            {
+                s.Model.CopyTo(pose, 0);
+                share = way.Go(share, 1, tick, s.Frame, pose, s.World, far, .15f, .20f, 3);
+                var next = way.Write(share, s.Frame, far, pose, s.World, flow, tick);
+                speed = MathF.Max(speed, Vector3.Distance(next.WristAt, shown.WristAt) / tick);
+                shown = next;
+            }
+            float miss = Vector3.Distance(shown.WristAt, far.WristAt);
+            check($"{s} {fps} fps: a short pat lands with its way", way.Found && share == 1 && miss < .01f && speed <= 10.5f,
+                $"{miss * 1000:F1} mm off, at most {speed:F2} m/s");
+        }
         var model = s.Model.ToArray();
         float calm = 0;
         foreach (var (fps, hurry) in new[] { (144, 1), (60, 1), (30, 1), (20, 1), (144, 3), (60, 3), (30, 3), (20, 3) })

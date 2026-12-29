@@ -853,6 +853,11 @@ var moved = ArmPlacer.Turn(hang, pivot, delta);
 the drop in model Y before taking its share of the turn, up to 10 degrees. From 60 degrees above hanging down it rises another degree for
 every three the arm rises, up to 40 more. This rise follows the body's own up direction. A share of zero leaves the collar alone.
 
+For a strike behind the shoulder, pass the rule through `ArmPlacer.ForStrike(arm, hang, goal.Point, rule)` before `Follow`.
+It measures back along the animated chest and gradually allows up to twice the share and turn. Use
+`ArmPlacer.StrikePole(arm, moved, goal, elbow)` for the elbow after moving the shoulder. It follows the bend learned
+from the clips as the target moves behind the body. A forward reach or an explicit swing keeps its original elbow.
+
 Use `moved.Shoulder` when choosing the elbow's direction and pass `moved` to `Solve`. An animated elbow goes to
 `pivot + Vector3.Transform(elbow - pivot, delta)`. Apply the same turn to the collar before writing the arm. Keep `delta` only for
 the pose shown. For a turn already chosen, use `Turn` alone.
@@ -1264,6 +1269,9 @@ float curl = HandShapes.Curl(samples, model, hinges, drawn, skin,
 - Keep the last shown curl per finger. For a search every other frame, keep `CurlTarget` separately
   and call `EaseCurl` once per frame. It opens at 22/s and closes at 10/s. Time is in seconds.
   Start a new hold from zero. A nonfinite previous curl takes the target immediately.
+  For a settled grip on the same patch, pass the previous target as `resting`. A target within 2 mm of contact
+  stays put. A finger further out moves when the new target gets measurably closer. Leave `resting` unset for a
+  new grip or a new surface. The search still opens a finger that has sunk too far in.
 - The search steps outward from the sample nearest zero, opening when already inside. Below zero
   the second hinge takes a quarter of its share. For a finger without skin samples, `Samples` can
   estimate the last link and tip with `missing: .8f, extension: .9f, midpoints: false`.
