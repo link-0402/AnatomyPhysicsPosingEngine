@@ -1642,6 +1642,12 @@ static class ElbowTests
         var (arm, hang, goal, _) = Crossing();
         var current = ArmPlacer.Trial(arm, hang, goal, default, 0, out _);
         var easy = current with { Take = default };
+        var corrected = current with { AskedDistance = 2, Miss = .004f, Pose = current.Pose with { Strain = default } };
+        Check("a stroke uses the point reached, with room for a sway but no allowance for an unreachable wrist",
+            ArmPlacer.HoldsStroke(corrected, true) && ArmPlacer.HoldsStroke(corrected with { Miss = .025f }, false) &&
+            !ArmPlacer.HoldsStroke(corrected with { Miss = .025f }, true) && !ArmPlacer.HoldsStroke(default, false) &&
+            !ArmPlacer.HoldsStroke(corrected with { Miss = .1f, Shortfall = .1f }, false) &&
+            !ArmPlacer.HoldsStroke(corrected with { Depth = .04f }, false));
         Check("either comfortable first pick stays even when the other is easier",
             current.Take.Most > .1f && !ArmPlacer.Prefer(current, easy) && !ArmPlacer.Prefer(easy, current));
         var strained = current with { Pose = current.Pose with { Strain = new(1.1f, 0, 0) }, Take = new(1.2f, 0, 0) };

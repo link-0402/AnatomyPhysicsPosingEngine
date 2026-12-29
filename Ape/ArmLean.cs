@@ -92,10 +92,15 @@ public sealed class ArmLean {
     static readonly TrunkLean[] leans = [.. from pitch in new[] { -20, -10, 0, 10, 20, 30 } from yaw in new[] { -45, -30, -15, 0, 15, 30, 45 }
                                             from roll in new[] { -15, 0, 15 } select new TrunkLean(pitch, yaw, roll)];
 
+    // At arm's length the gap between adjacent pitches can be wider than the palm.
+    // Test the midpoints as well for a hand required to touch one exact patch.
+    static readonly TrunkLean[] contactLeans = [.. leans, .. leans.Where(l => l.Pitch < 30).Select(l => l with { Pitch = l.Pitch + 5 })];
+
     /// <summary>What one thread of a search works with: the bodies as it has posed them.</summary>
     sealed class Seat(BodySnapshot scene, ArmRig[] rigs) {
         readonly ClearanceFrame frame = new(scene);
         readonly ArmSolver?[] solvers = new ArmSolver?[rigs.Length];
+        readonly ArmContact?[] contacts = new ArmContact?[rigs.Length];
         PoseInput[] poses = [];
         Matrix4x4[] rest = [], model = [];
         public PointSurface Surface = null!;
@@ -124,6 +129,7 @@ public sealed class ArmLean {
         /// <summary>An arm of the one leaned so.</summary>
         public ArmFrame Read(int rig) => rigs[rig].Read(model, Matrix4x4.CreateScale(poses[0].RootScale) * poses[0].Root);
 
+        public ArmContact Contact(int rig) => contacts[rig] ??= new(rigs[rig]);
         public ArmSolver Solver(int rig) => solvers[rig] ??= new(rigs[rig]);
     }
 
@@ -136,7 +142,10 @@ public sealed class ArmLean {
 
     /// <summary>One hand and what it is asked for.</summary>
     /// <param name="Rig">0 or 1: which of the rigs.</param>
-    public readonly record struct Hand(int Rig, ArmAsk Ask);
+    public readonly record struct Hand(int Rig, ArmAsk Ask) {
+        /// <summary>Require a palm on the actual point when choosing a lean for ArmContact.</summary>
+        public bool Contact { get; init; }
+    }
 
     /// <param name="scene">The one who leans comes first. Any pose will do.</param>
     /// <param name="rigs">Arms of the one who leans, whose body has <see cref="BodyData.ArmRegions"/>.</param>
@@ -177,7 +186,8 @@ public sealed class ArmLean {
         var (poses, asks, loose) = (upright.ToArray(), hands.ToArray(), hung.ToArray());
         // An arm that is not asked about goes along as it is, and is in the way.
         var own = Own(asks);
-        TrunkLean[] order = [.. leans.OrderBy(l => l.Size + Along * (l - now).Size)];
+        var choices = asks.Any(h => h.Contact) ? contactLeans : leans;
+        TrunkLean[] order = [.. choices.OrderBy(l => l.Size + Along * (l - now).Size)];
         int next = -1, first = order.Length;
         // Every thread takes the next one, up to the first that will do.
         Together(poses, stop, seat => {
@@ -192,11 +202,21 @@ public sealed class ArmLean {
         bool Holds(Seat seat, int i) {
             seat.Lean(spine, order[i], loose);
             // The joints first: they rule out most, and need no body.
-            foreach (var hand in asks) if (!seat.Solver(hand.Rig).Reachable(seat.Read(hand.Rig), hand.Ask)) return false;
+            foreach (var hand in asks) {
+                var arm = seat.Read(hand.Rig);
+                if (!(hand.Contact ? seat.Contact(hand.Rig).MayReach(arm, hand.Ask, true) : seat.Solver(hand.Rig).Reachable(arm, hand.Ask))) return false;
+            }
             if (!seat.Bind()) return false;
             seat.Surface.Rebind(own);
             foreach (var hand in asks) {
-                var (arm, solver) = (seat.Read(hand.Rig), seat.Solver(hand.Rig));
+                var arm = seat.Read(hand.Rig);
+                if (hand.Contact) {
+                    var contact = seat.Contact(hand.Rig);
+                    contact.Release();
+                    if (contact.Update(arm, hand.Ask, seat.Surface, own, 1 / 60f, palmOnly: true, quick: true) != ArmState.Held) return false;
+                    continue;
+                }
+                var solver = seat.Solver(hand.Rig);
                 solver.Release();
                 ArmState state;
                 do state = solver.Update(arm, hand.Ask, seat.Surface, own, 1 / 60f, 2000);

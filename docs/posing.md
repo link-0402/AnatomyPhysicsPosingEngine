@@ -914,6 +914,8 @@ For a separate shoulder check, `ArmPlacer.ShoulderOver(rest, local, limit, room)
 across twist and both swings. Pass the upper arm's rest and final turns relative to the collar, the measured `JointLimit`
 and the extra degrees allowed on each side.
 
+For a repeated stroke without a measured tube or opening, `ArmPlacer.HoldsStroke` tests the achieved point, joint strain and extra depth. A held grip has 30 mm of contact tolerance and a returning one has 20 mm. This allows correction at the wrist without treating the distance to the original wrist target as a failure.
+
 ### Checking a placed arm against bodies
 
 Prepare each body once from the rig and, if available, its measured `BodyShape`. Keep that thickness through the reach.

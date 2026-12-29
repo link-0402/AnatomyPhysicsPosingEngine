@@ -129,6 +129,14 @@ The answer of a `PointSurface` is a few millimetres too near where skin curves, 
 Close to the hole an arm left out of the body leaves, it now and then takes free space for body. A finger that closed into
 such a place goes back to where it was and stays there until the hand has moved 5 mm.
 
+## Contact at a chosen point
+
+`ArmContact` is an alternative to `ArmSlide` for a specific click. Create one per hand and call `Update(frame, ask, skin, own, seconds, palmOnly)` while searching or holding. It tests wrist placements derived from the measured palm strips, then checks the joints, finger fit and clearance against both bodies. The contacting pad must be within 20 mm of the click. A reach with the fingertips is allowed only when `palmOnly` is false. A refusal has no pose to show.
+
+- A held result supplies `Pose`, the distance `Miss` in metres and the immutable `Start`. `ArmContactStart.TryShow` projects that decision over a small movement for display. It checks the joints and contact. Clearance belongs to the worker with the current surface.
+- Transfer the displayed result as `start` on the first update of the actual grab. The new worker checks the same body layouts, hand and contact before it searches again. For a drag, pass the displayed arm as `following` to check the path. Call `Release()` before using the instance for a different grab.
+- Set `ArmLean.Hand.Contact` when asking for a lean for this palm. Each candidate uses the quick contact search after the joint check. Carry any successful lean with the result and check again on the final pose.
+
 ## Sliding
 
 ```csharp
@@ -460,6 +468,7 @@ of `Tube`. Call `Show` in every state. It writes the model through `ArmDriver`. 
   The palm favours the side toward the shoulder. `PreferredSwing` biases both the initial search
   and adjustments while held, in degrees outward. The turn and swing in `Tell()` already describe
   the resulting pose. Apply edits to the tube centres on both sides before fitting and replay.
+- Set `StrokeRange` for a repeated stroke. Use shares of the fitted tube or metres of finger depth. `StrokeShares` maps the travel around the measured contact, allowing for the fitted length. The search weighs the midpoint and both extremes. The held hand follows the reachable portion of the stroke, using the same wrap across reversals. After brief loss it can retry on relative movement or a cooldown. Send the actual held position with the usual choices. Leave the range null for the original single-position search.
 - To favour one side, call `TubeToward` with `preferredRadial` just after `thumbToTip`. It points from the tube's axis
   toward the palm in the tube's common space. Its part along the tube drops out. With no direction left the grip is neutral.
   The search and both ends of a held stroke count the shorter turn to that side. Missing by 45 degrees costs as much as

@@ -183,7 +183,7 @@ public readonly record struct GraspTold(GraspSetting Setting, int Inserted, Grip
 /// speeds: a little in the body is better than an arm that jumps out of it. One instance per hand. Allocates only when made, and when
 /// the parts to leave out grow.
 /// </summary>
-public sealed class ArmGrasp {
+public sealed partial class ArmGrasp {
     // Where the tube lies across the palm: a share of the way from its heel to the knuckles, at the fingers' root.
     const float GripAt = .8f;
     // Metres the tube's skin gives under the palm and the fingers.
@@ -293,6 +293,7 @@ public sealed class ArmGrasp {
         held = searching = refused = again = false;
         previous = null;
         retry = gone = 0;
+        strokeMiss = 0;
         State = ArmState.None;
     }
 
@@ -402,6 +403,7 @@ public sealed class ArmGrasp {
     ReadOnlySpan<Part> Left => leave.AsSpan(0, leaveCount);
 
     ArmState Run(in ArmFrame frame, IBodyClearance body, float seconds, int queries) {
+        if (StrokeRange is { } range) return State = RunStroke(frame, body, seconds, queries, range);
         if (held) {
             float elapsed = seconds > 0 ? MathF.Min(seconds, Hitch) : 0;
             State = Hold(frame, body, elapsed);
@@ -955,8 +957,9 @@ public sealed class ArmGrasp {
 
     ArmState Search(in ArmFrame frame, IBodyClearance body, int queries) {
         if (!searching) (searching, built, pickup, tries) = (true, false, 0, 0);
-        if (pickup == 1) along = .5f;
-        if (pickup >= 2) {
+        if (StrokeRange != null) along = StrokeStart;
+        else if (pickup == 1) along = .5f;
+        else if (pickup >= 2) {
             float step = MathF.Min(.25f, Unit(Far));
             along = Math.Clamp(asked + (pickup == 2 ? step : -step), 0, 1);
         }
@@ -984,11 +987,12 @@ public sealed class ArmGrasp {
                 }
             // Some arms can hold here but cannot take hold here with the reserve for moving.
             // On a sliding grip, also try either side of the ask, one list per frame.
-            if (options == 0 && kind == Kind.Tube && !held && pickup < (tube!.Sliding ? 3 : 1)) {
+            if (options == 0 && kind == Kind.Tube && !held && pickup < (StrokeRange != null ? 2 : tube!.Sliding ? 3 : 1)) {
                 pickup++;
                 return ArmState.Searching;
             }
             Array.Sort(cost, option, 0, options);
+            if (StrokeRange != null) RankStroke(frame);
             Array.Fill(handCost, float.NaN);
             (next, bestCost, built) = (0, float.PositiveInfinity, true);
             return ArmState.Searching;
@@ -996,7 +1000,7 @@ public sealed class ArmGrasp {
         // The most comfortable clear one, or the one whose comfort and being in the body together cost least, as while it is held: once no
         // other can be better, however clear. Every choice tried counts as a query too, so that ones failing before any query still end the call.
         // A replacement has to leave a little room for sway. The old arm has already used some queries to stay held.
-        float floor = held ? Reserve - Buried : -Buried;
+        float floor = StrokeRange != null ? StrokeFloor : held ? Reserve - Buried : -Buried;
         int used = Queries;
         for (int tried = 0; next < options && cost[next] < bestCost; tried++) {
             if (Queries - used + tried >= queries) return ArmState.Searching;
@@ -1065,7 +1069,7 @@ public sealed class ArmGrasp {
     // Where the joints allow neither any more, the choices are listed anew.
     ArmState Begin(in ArmFrame frame, IBodyClearance body) {
         var found = SelectOption(foundIndex);
-        var (was, to) = kind == Kind.Tube ? (foundAt, pickup >= 2 ? foundAt : asked) : (0, 0);
+        var (was, to) = kind == Kind.Tube ? (foundAt, StrokeRange == null && pickup >= 2 ? foundAt : asked) : (0, 0);
         if (held) {
             if (!Fits(frame, body, found, along) || !Ends(frame, body, found)) return Refuse();
             previous = setting;
@@ -1082,10 +1086,16 @@ public sealed class ArmGrasp {
         (setting, aim, goal, held, searching) = (found, found, found, true, false);
         retry = 0;
         (move, half, gone) = (0, false, 0);
-        return Put(frame, body, float.PositiveInfinity);
+        var state = Put(frame, body, float.PositiveInfinity);
+        if (StrokeRange != null && state == ArmState.Lost && kind == Kind.Tube && Able(frame, setting, foundAt))
+            return Put(frame, body, float.PositiveInfinity);
+        return state;
     }
 
     // ---- holding
+
+    // A hand stopped by the joints or a body may follow the stroke plus a little, so it catches up without jumping.
+    float StrokeStep(float seconds) => Unit(CatchUp * seconds) + (kind == Kind.Tube ? MathF.Abs(asked - before) : 0);
 
     // One frame of a held grasp. The hand is where it is asked to be. The choices go toward the best ones at no more than their speeds,
     // whatever moves; the body has a say in which are best, never in whether the hand is held or where.
@@ -1098,8 +1108,7 @@ public sealed class ArmGrasp {
         var (was, to) = kind == Kind.Tube ? (Along, asked) : (stood, 0);
         float far = Unit(Far), step = far;
         if (gone == 0) {
-            // A hand the joints had stopped does not leap to where they let it be again.
-            step = Unit(CatchUp * seconds) + (kind == Kind.Tube ? MathF.Abs(asked - before) : 0);
+            step = StrokeStep(seconds);
             to = was + Math.Clamp(to - was, -step, step);
         }
         // Where the joints leave the new choices no place near, the ones before; then a place further off.
@@ -1239,8 +1248,14 @@ public sealed class ArmGrasp {
             for (int f = 0; f < ArmRig.Fingers; f++)
                 if ((inserted >> f & 1) == 0) grip[f] = Opened(frame, f, pose.WristAt, pose.Hand, body, out _);
         if (float.IsFinite(seconds)) grip = Eased(Pose.Grip, grip, seconds, kind == Kind.Finger ? inserted : 0);
+        if (StrokeRange != null) {
+            InBody(frame, pose, grip, body, float.PositiveInfinity, StrokeFloor, out float room);
+            Room = room;
+            if (room < StrokeFloor || !OnStroke()) return ArmState.Lost;
+        }
         Pose = pose.With(grip, kind == Kind.Tube);
         (Along, stood, before, holdAt) = (along + back, back, asked, judged);
+        if (StrokeRange != null) return ArmState.Held;
         Room = float.PositiveInfinity;
         for (int i = 0; i < Limbs; i++) {
             var (sweep, press) = Limb(frame, pose, i);
