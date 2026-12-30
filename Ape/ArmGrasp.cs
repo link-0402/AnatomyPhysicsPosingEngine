@@ -59,12 +59,20 @@ public sealed class GraspTube {
         if (count < 2) return (default, default, float.NaN);
         float along = Math.Clamp(share, 0, 1) * Length;
         along = MathF.Min(along, start[count - 1]);
-        int i = 0;
-        while (i < count - 2 && start[i + 1] < along) i++;
-        float t = Math.Clamp((along - start[i]) / MathF.Max(start[i + 1] - start[i], 1e-6f), 0, 1);
-        var place = Vector3.Lerp(at[i], at[i + 1], t);
-        var way = Vector3.Normalize(Vector3.Lerp(Way(i), Way(i + 1), t));
-        return (place, way, float.Lerp(radius[i], radius[i + 1], t));
+        var place = Point(along, out int i, out float t);
+        // A sliding palm spans several rings. Following the tangent of a single uneven ring
+        // can turn the wrist past its limit in a few millimetres. Keep the actual centre and girth.
+        const float halfPalm = .03f;
+        var axis = Sliding ? Point(along + halfPalm, out _, out _) - Point(along - halfPalm, out _, out _) : default;
+        if (axis.LengthSquared() < 1e-10f) axis = Vector3.Lerp(Way(i), Way(i + 1), t);
+        return (place, Vector3.Normalize(axis), float.Lerp(radius[i], radius[i + 1], t));
+
+        Vector3 Point(float distance, out int ring, out float blend) {
+            ring = 0;
+            while (ring < count - 2 && start[ring + 1] < distance) ring++;
+            blend = Math.Clamp((distance - start[ring]) / MathF.Max(start[ring + 1] - start[ring], 1e-6f), 0, 1);
+            return Vector3.Lerp(at[ring], at[ring + 1], blend);
+        }
 
         // At a ring between the pieces either side of it.
         Vector3 Way(int ring) {
@@ -324,7 +332,7 @@ public sealed partial class ArmGrasp {
     /// joints allow. A finger that draws out less than asked, bent as far as it goes, does not count: its end is inside.
     /// </summary>
     public float Along { get; private set; }
-    /// <summary>The held arm's least room off the bodies, metres, less what may press in: negative by how deep it is in one.</summary>
+    /// <summary>Last measured clearance in metres, negative inside. A planned tube grip measures it only when taking hold.</summary>
     public float Room { get; private set; }
     /// <summary>Body queries made by the last call.</summary>
     public int Queries { get; private set; }
@@ -1268,7 +1276,7 @@ public sealed partial class ArmGrasp {
 
     // ---- holding
 
-    // A hand stopped by the joints or a body may follow the stroke plus a little, so it catches up without jumping.
+    // A hand stopped by the joints may follow the stroke plus a little, so it catches up without jumping.
     float StrokeStep(float seconds) => Unit(CatchUp * seconds) + (kind == Kind.Tube ? MathF.Abs(asked - before) : 0);
 
     // One frame of a held grasp. The hand is where it is asked to be. The choices go toward the best ones at no more than their speeds,
@@ -1410,19 +1418,22 @@ public sealed partial class ArmGrasp {
 
     bool Able(in ArmFrame frame, in GraspSetting s, float at) {
         Stand(at);
-        return Kept(Bare(frame, s, out _));
+        return (!Planned || OnStroke()) && Kept(Bare(frame, s, out _));
     }
 
     // The pose of the choices with the hand at along, its fingers with it, as far as they get in so many seconds.
     ArmState Put(in ArmFrame frame, IBodyClearance body, float seconds) {
         var pose = Bare(frame, setting, out var grip);
+        bool following = float.IsFinite(seconds);
         if (kind == Kind.Tube) Wrap(rig, frame, tube!, pose.WristAt, pose.Hand, ref grip,
-            tube!.Sliding && float.IsFinite(seconds) ? Pose.Grip : null);
+            tube!.Sliding && following ? Pose.Grip : null);
         else
             for (int f = 0; f < ArmRig.Fingers; f++)
                 if ((inserted >> f & 1) == 0) grip[f] = Opened(frame, f, pose.WristAt, pose.Hand, body, out _);
-        if (float.IsFinite(seconds)) grip = Eased(Pose.Grip, grip, seconds, kind == Kind.Finger ? inserted : 0);
-        if (StrokeRange != null) {
+        if (following) grip = Eased(Pose.Grip, grip, seconds, kind == Kind.Finger ? inserted : 0);
+        // Begin places a new grip with unlimited time. Once on the tube, clipping is preferable
+        // to freezing the hand or sending the arm home. Nearest already checked travel and joints.
+        if (StrokeRange != null && !(following && kind == Kind.Tube)) {
             float floor = StrokeFloor - StrokeGive;
             InBody(frame, pose, grip, body, float.PositiveInfinity, floor, out float room);
             Room = room;

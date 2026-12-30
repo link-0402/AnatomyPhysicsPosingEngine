@@ -466,6 +466,8 @@ of `Tube`. Call `Show` in every state. It writes the model through `ArmDriver`. 
   placed by its knuckle, with two or three links. Pass zero for the third length on a two-link rig.
 - For a sliding grip use `new GraspTube { Sliding = true }` on both sides. A broad knuckle that touches first can
   support the hand. The wrap carries the end radius past each end so an outer finger cannot hook around it.
+  The palm follows the direction between points 3 cm either side of the contact, up to the ends of the tube.
+  This keeps a single uneven ring from turning the wrist abruptly. The centre and radius still come from the contact itself.
   The collision surface for the arm still ends at the last ring. At each joint keep a bend within 0.5 mm of the
   intended pressure or at its stop. A changing radius can still open and close the fingers. Pass the previous
   pose and elapsed seconds to `Build` on the receiving side to keep the same rest across updates.
@@ -485,8 +487,12 @@ of `Tube`. Call `Show` in every state. It writes the model through `ArmDriver`. 
   and adjustments while held, in degrees outward. The turn and swing in `Tell()` already describe
   the resulting pose. Apply edits to the tube centres on both sides before fitting and replay.
 - Set `StrokeRange` for a repeated stroke. Use shares of the fitted tube or metres of finger depth. `StrokeShares` maps the travel around the measured contact, allowing for the fitted length. The search weighs the midpoint and both extremes, and an arm that stops 15 mm short of one costs as much as an elbow swung out by 60 degrees: a relaxed arm that does most of the stroke is better than a twisted one that does all of it. It first lists every hand, by its best arm with the collarbone at rest, and then all arms of the best 24, and of the next 24 only if none of those will do: 5 calls as a rule. The held hand follows the reachable portion of the stroke, using the same wrap across reversals. After brief loss it can retry on relative movement or a cooldown.
-  A planned grip may be 8 mm in a body past what each part may press in. Where there is none it is looked for once more up to 25 mm in, and at once
-  so after a loss: then the best one so far is taken after a quarter of a second, before the arm goes home. A held one has 5 mm more, so a breath at the edge doesn't drop it. Past that it is refused, never shown. Send the actual held position with the usual choices. Leave the range null for the original single-position search.
+  When taking hold, a planned grip may be 8 mm in a body past what each part may press in. If none fits, the search
+  allows up to 25 mm. Placement allows another 5 mm for movement since the search. After a loss the wider search
+  starts immediately and the best grip so far can be taken after a quarter of a second.
+  Once the hand holds the tube, the stroke checks reach, joints and travel only. A body crossing its path can clip
+  through the arm without stopping the stroke or changing the grip. `Room` keeps the clearance measured at pickup.
+  Send the actual held position with the usual choices. Leave the range null for the original single-position search.
 - To favour one side, call `TubeToward` with `preferredRadial` just after `thumbToTip`. It points from the tube's axis
   toward the palm in the tube's common space. Its part along the tube drops out. With no direction left the grip is neutral.
   The search and both ends of a held stroke count the shorter turn to that side. Missing by 45 degrees costs as much as

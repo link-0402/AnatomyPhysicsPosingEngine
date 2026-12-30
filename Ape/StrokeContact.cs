@@ -27,7 +27,7 @@ public sealed partial class ArmGrasp {
     const float StrokeClose = -.008f, StrokeDeep = -.025f;
     // Metres of the stroke left out that cost as much as an elbow swung out by Relaxed.
     const float StrokeShort = .015f;
-    // Held, a little more, so that one found at the edge isn't dropped by the next breath.
+    // Allow a little movement between finding a grip and placing it. Also used for an opening.
     const float StrokeGive = .005f;
     bool strokeDeep;
     float StrokeFloor => strokeDeep ? StrokeDeep : StrokeClose;
@@ -91,8 +91,7 @@ public sealed partial class ArmGrasp {
         return again ? ArmState.Refused : state;
     }
 
-    // Clamp a partial stroke to its reachable section. On body contact at an end, keep the last clear share on the
-    // current tube, never the last world-space wrist. Publish only a valid pose so the next attempt starts there.
+    // Keep the same grip on the reachable part of the current tube, even when a body moves into its path.
     bool FollowStroke(in ArmFrame frame, IBodyClearance body, in GraspSetting choice, float dt) {
         var was = setting;
         setting = choice;
@@ -103,7 +102,6 @@ public sealed partial class ArmGrasp {
             to = from + Math.Clamp(to - from, -step, step);
         }
         if (Nearest(frame, choice, from, to, near) && Put(frame, body, dt) == ArmState.Held) return true;
-        if (kind == Kind.Tube && along != from && Able(frame, choice, from) && Put(frame, body, dt) == ArmState.Held) return true;
         setting = was;
         return false;
     }

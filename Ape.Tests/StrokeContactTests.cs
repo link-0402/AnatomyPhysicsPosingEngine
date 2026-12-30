@@ -79,6 +79,7 @@ static partial class ArmTests
             }
 
             foreach (bool plan in new[] { false, true }) SlantedGrip(check, s, plan);
+            StrokeBend(check, s);
             StrokeObstruction(check, s, contact, tube);
             StrokeAllowance(check, s, tube);
 
@@ -100,10 +101,9 @@ static partial class ArmTests
             check($"{s} partial travel stays on the tube", stays && low > .14f && high - low > .25f && high <= .861f, $"{low:F3}..{high:F3}");
 
             var blocked = new Says(Nobody.There, (_, _) => new(-.1f, 0, default, Quality.ProvenInside));
-            var old = contact.Pose;
             var hold = contact.Setting;
-            bool lost = Take(.6f, blocked) == ArmState.Lost && contact.Pose.WristAt == old.WristAt;
-            check($"{s} brief obstruction preserves the grip", lost && Take(.6f, s.Points) == ArmState.Held && contact.Setting == hold,
+            bool keptGrip = Take(.6f, blocked) == ArmState.Held && contact.Queries == 0;
+            check($"{s} brief obstruction preserves the grip", keptGrip && Take(.6f, s.Points) == ArmState.Held && contact.Setting == hold,
                 $"{contact.State}, {contact.Setting}");
             Fill(tube, s, new(0, .95f, .48f), new(0, .95f, .28f), Vector3.UnitZ, 0);
             bool refused = false;
@@ -160,7 +160,7 @@ static partial class ArmTests
         }
     }
 
-    // How far in a body a planned grip may be: a close one is taken first, one further in where there's no other, and a held one has a little more.
+    // Clearance limits taking hold. A body moving into the stroke afterwards cannot take the grip away.
     static void StrokeAllowance(Action<string, bool, string> check, Scene s, GraspTube tube)
     {
         float into = 0; // The same for every part of the arm and hand, wherever it goes.
@@ -182,40 +182,72 @@ static partial class ArmTests
         var grip = hand.Setting;
         bool kept = Settle(press + .012f, 60) == ArmState.Held && hand.Setting == grip;
         check($"{s} a grip 7 mm in is taken, and kept at 12 mm", level && close && kept, $"{hand.State}, {1000 * hand.Room:F1} mm");
-        bool dropped = Settle(press + .014f, 1) == ArmState.Lost;
-        int calls = 1;
-        while (hand.State != ArmState.Held && calls < 60) { Take(); calls++; }
-        check($"{s} at 14 mm it's let go, and one further in taken for it", dropped && hand.State == ArmState.Held && calls < 24, $"{hand.State} after {calls} calls, {1000 * hand.Room:F1} mm");
+        check($"{s} at 14 mm the same grip stays", Settle(press + .014f, 1) == ArmState.Held &&
+            hand.Setting == grip && hand.Queries == 0, $"{hand.State}, {hand.Queries} queries");
 
         hand.Release();
         bool deep = Settle(press + .024f, 120) == ArmState.Held, sways = Settle(press + .029f, 60) == ArmState.Held;
         check($"{s} a grip 24 mm in is taken where there's none closer, and kept at 29 mm", deep && sways, $"{hand.State}, {1000 * hand.Room:F1} mm");
-        check($"{s} at 31 mm it's refused", Settle(press + .031f, 120) == ArmState.Refused, $"{hand.State}");
+        grip = hand.Setting;
+        check($"{s} at 31 mm the same grip stays", Settle(press + .031f, 120) == ArmState.Held &&
+            hand.Setting == grip && hand.Queries == 0, $"{hand.State}, {hand.Queries} queries");
         hand.Release();
         check($"{s} none is taken 26 mm in", Settle(press + .026f, 120) == ArmState.Refused, $"{hand.State}");
         into = 0;
+        int calls;
         for (calls = 0; hand.State != ArmState.Held && calls < 120; calls++) Take();
         check($"{s} once the way is free it's held again", hand.State == ArmState.Held && calls < 60, $"{hand.State} after {calls} calls");
+    }
+
+    // The measured centreline turns sharply for just one ring under a sliding hand.
+    static void StrokeBend(Action<string, bool, string> check, Scene s)
+    {
+        var tube = new GraspTube { Sliding = true };
+        var tilt = Matrix4x4.CreateRotationX(MathF.PI / 4) * Matrix4x4.CreateTranslation(0, 1.05f, .24f) * s.World;
+        for (int i = 0; i <= 25; i++)
+            tube.Add(Vector3.Transform(new Vector3(0, i == 19 ? .004f : 0, .2f - .008f * i), tilt), .02f);
+        var hand = new ArmGrasp(s.Rig) { StrokeRange = (.38f, .73f) };
+        ArmState Move(float at) => hand.TubeFree(s.Frame, tube, at, s.Points, s.Own, default, 1 / 60f);
+        for (int i = 0; i < 10; i++) Move(.38f);
+        var grip = hand.Setting;
+        bool held = hand.State == ArmState.Held;
+        float step = 0, miss = 0;
+        long before = GC.GetAllocatedBytesForCurrentThread();
+        for (int i = 1; i <= 120; i++)
+        {
+            float at = .555f - .175f * MathF.Cos(MathF.Tau * i / 60);
+            var prev = hand.Pose;
+            held &= Move(at) == ArmState.Held && hand.Setting == grip && ArmLimits.Keep(hand.Pose.Angles).Most <= 1;
+            var made = ArmGrasp.Build(s.Rig, s.Frame, tube, hand.Along, hand.Tell());
+            held &= made.WristAt == hand.Pose.WristAt && made.Hand == hand.Pose.Hand;
+            step = MathF.Max(step, Travel(prev, hand.Pose));
+            miss = MathF.Max(miss, MathF.Abs(at - hand.Along) * tube.Length);
+        }
+        long bytes = GC.GetAllocatedBytesForCurrentThread() - before;
+        check($"{s} a short bend under the palm does not flick the wrist at reversal",
+            held && step < .012f && miss < .001f && bytes == 0, $"held {held}, step {1000 * step:F2} mm, miss {1000 * miss:F2} mm, {bytes} B");
     }
 
     static void StrokeObstruction(Action<string, bool, string> check, Scene s, ArmGrasp hand, GraspTube tube)
     {
         ArmState Move(float at, IBodyClearance barrier) => hand.TubeFree(s.Frame, tube, at, barrier, s.Own, default, 1 / 60f);
-        for (int i = 0; i < 20; i++) Move(.86f, s.Points);
-        var end = ArmPose.PalmSweep(s.Rig, s.Frame, 0, hand.Pose.WristAt, hand.Pose.Hand);
-        var obstacle = new Says(s.Points, (part, room) => part.RadiusA == end.RadiusA && Vector3.Distance(part.A, end.A) < .035f
-            ? new(-.1f, 0, default, Quality.ProvenInside) : room);
         for (int i = 0; i < 20; i++) Move(.5f, s.Points);
-        bool held = true;
-        for (int i = 0; i <= 24; i++) held &= Move(.5f + .015f * i, obstacle) == ArmState.Held;
-        float shortBy = (.86f - hand.Along) * tube.Length, step = 0;
-        for (int i = 0; i < 24; i++)
+        var grip = hand.Setting;
+        var obstacle = new Says(Nobody.There, (_, _) => new(-.1f, 0, default, Quality.ProvenInside));
+        bool held = hand.State == ArmState.Held;
+        float step = 0, miss = 0;
+        int queries = 0;
+        for (int i = 1; i <= 120; i++)
         {
+            float at = .5f + .36f * MathF.Sin(MathF.Tau * i / 60);
             var prev = hand.Pose;
-            held &= Move(.86f, s.Points) == ArmState.Held;
+            held &= Move(at, i <= 90 ? obstacle : s.Points) == ArmState.Held && hand.Setting == grip;
+            queries += hand.Queries;
+            miss = MathF.Max(miss, MathF.Abs(at - hand.Along) * tube.Length);
             step = MathF.Max(step, Travel(hand.Pose, prev));
         }
-        check($"{s} tracks again without jumping when a blocked end clears", held && shortBy > .03f &&
-            step < .012f && MathF.Abs(.86f - hand.Along) < .001f, $"short {1000 * shortBy:F2} mm, step {1000 * step:F2} mm, end {hand.Along:F3}");
+        check($"{s} a held stroke keeps moving through an obstruction and both reversals",
+            held && queries == 0 && step < .012f && miss < .001f,
+            $"held {held}, {queries} queries, step {1000 * step:F2} mm, miss {1000 * miss:F2} mm");
     }
 }
