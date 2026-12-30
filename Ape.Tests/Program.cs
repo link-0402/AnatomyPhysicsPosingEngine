@@ -163,7 +163,6 @@ if (args.Contains("stilltests")) {
 }
 
 if (args.Contains("armtests")) {
-    ArmTests.RunContacts(Check);
     ArmTests.Run(Check);
     Console.WriteLine(failed == 0 ? "all passed" : $"{failed} failed");
     return failed;
@@ -484,7 +483,6 @@ RoundThree.Run(Check);
 RoundFour.Run(Check);
 OpenSurface.Run(Check);
 PointTests.Run(Check);
-ArmTests.RunContacts(Check);
 ArmTests.RunStrokeContact(Check);
 ArmTests.Run(Check);
 ArmTests.RunDriver(Check);

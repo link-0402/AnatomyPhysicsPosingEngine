@@ -47,9 +47,6 @@ public sealed class ArmFlow(ArmRig rig) {
     /// <summary>For a stroke, the last bound skin. Keep this surface with its exclusions unchanged through Next.</summary>
     public PointSurface? Stroke { private get; set; }
 
-    /// <summary>Follow small changes to a planted grip continuously, including motion over triangle edges.</summary>
-    public bool Planted { private get; set; }
-
     /// <summary>Metres a second the shown elbow, wrist and fingertips go at most.</summary>
     const float Fastest = 5;
     // Allow a hand to catch up with a stroke at half again its sliding speed. Keep the same limit
@@ -60,7 +57,6 @@ public sealed class ArmFlow(ArmRig rig) {
         Eases = false;
         support = null;
         Stroke = null;
-        Planted = false;
         came = shown = gliding = contact = default;
         off = offPace = pace = camePace = default;
         stepped = default;
@@ -170,16 +166,10 @@ public sealed class ArmFlow(ArmRig rig) {
         support = on;
         Apart goes = Between(came, to) * (1 / seconds), loose = Loose(frame, came, to) * (1 / seconds);
         float fade = MathF.Exp(-Fade * seconds);
-        for (int i = 0; i < ArmRig.Fingers; i++) {
-            // A new sample under a sliding finger may change the bend by just a few
-            // degrees. Passing all those steps through directly makes it chatter.
-            if (Planted) bent[i] = (shown.Grip[i] - to.Grip[i]) * fade;
-            else bent[i] = Vector2.Distance(to.Grip[i], came.Grip[i]) > Snap * seconds ? shown.Grip[i] - to.Grip[i] : bent[i] * fade;
-        }
+        for (int i = 0; i < ArmRig.Fingers; i++) bent[i] = Vector2.Distance(to.Grip[i], came.Grip[i]) > Snap * seconds ? shown.Grip[i] - to.Grip[i] : bent[i] * fade;
         (came, at) = (to, frame);
         bool breaks = known ? (goes + camePace * -1).Size > Sudden * MathF.Max(1, 60 * seconds) + pushed * seconds : goes.Size > Leap * playback;
-        bool slide = Planted && Stroke != null;
-        if (breaks && !slide) {
+        if (breaks) {
             // On as it went. What came last says nothing about where it goes from here. The choices together can swing the elbow wider on this
             // arm than on the last one: so much of their speed as makes the same step.
             var lies = Loose(frame, to, shown);
@@ -196,14 +186,7 @@ public sealed class ArmFlow(ArmRig rig) {
             rate = Math.Clamp(MathF.Min(MathF.Sqrt(Push / MathF.Max(far, 1e-4f)), Push / (2 * MathF.Max(fast, 1e-4f))), Slow, Quick);
             known = false;
         } else {
-            if (slide) {
-                // A new triangle can tip the palm even when the pointer has hardly moved.
-                // Track the target relative to the moving support at every sample, with
-                // the same spring through starts, stops and changes of triangle.
-                off = Loose(frame, to, shown);
-                offPace = pace;
-                rate = Quick;
-            } else if (!known && off != default) {
+            if (!known && off != default) {
                 // The one that comes may go on after a jump: the faster the two go apart, the softer it is caught up with.
                 offPace = pace + loose * -1;
                 rate = Math.Clamp(MathF.Min(rate, Push / (2 * MathF.Max(offPace.Size, 1e-4f))), Slow, Quick);
@@ -226,7 +209,7 @@ public sealed class ArmFlow(ArmRig rig) {
                 if (Past(Beside(half))) past = half;
                 else share = half;
             }
-            if (breaks && !slide) (part, partPace) = (1, 0);
+            if (breaks) (part, partPace) = (1, 0);
             float by = (partPace + (part - share) * Yield) * seconds, fades = MathF.Exp(-Yield * seconds);
             (part, partPace) = (share + (part - share + by) * fades, (partPace - by * Yield) * fades);
             next = Beside(part * most);
@@ -290,10 +273,9 @@ public sealed class ArmFlow(ArmRig rig) {
         for (int step = 0; step <= 3; step++) {
             float deep = 0;
             Vector3 at = default;
-            for (int i = -ArmRig.PalmLimbs; i < (Planted ? 2 : 1) * ArmRig.Fingers; i++) {
-                int finger = i % ArmRig.Fingers;
+            for (int i = -ArmRig.PalmLimbs; i < ArmRig.Fingers; i++) {
                 var sweep = i < 0 ? ArmPose.PalmSweep(rig, frame, ~i, test.WristAt, test.Hand)
-                    : ArmPose.FingerSweep(rig, frame, finger, i < ArmRig.Fingers ? 1 : 0, test.Grip[finger], test.WristAt, test.Hand, test.Opposed, fullThumb: Planted);
+                    : ArmPose.FingerSweep(rig, frame, i, 1, test.Grip[i], test.WristAt, test.Hand, test.Opposed);
                 var room = skin.Query(sweep, skin.Excluded, .1f);
                 float into = room.Error - room.Gap - (i < 0 ? ArmSolver.PalmPress : ArmSolver.HandPress);
                 if (into > deep) (deep, at) = (into, (sweep.A + sweep.B) * .5f);

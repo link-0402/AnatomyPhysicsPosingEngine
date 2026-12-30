@@ -104,7 +104,7 @@ public sealed partial class ArmSolver {
         for (int i = 0; i < ArmRig.Fingers; i++) {
             free[i].Turn();
             if (sinks || !(free[i].Of > Hovers)) continue;
-            bool meets = Meets(frame, i, grip[i], Pose.WristAt, Pose.Hand, body, own, out _);
+            bool meets = Meets(frame, i, grip[i], Pose.WristAt, Pose.Hand, body, own);
             reaching = reaching & ~(1 << i) | (meets ? 1 << i : 0);
             var (past, all) = Lengths(frame, i);
             var to = grip[i];

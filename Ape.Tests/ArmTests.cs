@@ -2039,16 +2039,6 @@ static partial class ArmTests
         // Stopped, and used again; from a lean there is already; and with the other hand to be held as well.
         var far = On(Vector3.Normalize(new Vector3(-s.Rig.Out * .4f, -.4f, 1)));
         var first = lean.Find(upright, [new(0, far)]);
-        var point = far with { TurnMost = 180 };
-        var byContact = lean.Find(upright, [new(0, point) { Contact = true }]);
-        var helped = s.Model.ToArray();
-        if (byContact.HasValue) lean.Apply(byContact.Value, helped);
-        var skin = new PointSurface(Both(body, helped));
-        skin.Rebind(own);
-        var contact = new ArmContact(rig);
-        var planted = contact.Update(rig.Read(helped, s.World), point, skin, own, 1 / 60f, palmOnly: true, quick: true);
-        check($"{s} a lean for a planted hand uses the same pad check as the arm", byContact.HasValue && planted == ArmState.Held && contact.Miss <= .02f,
-            $"lean {byContact}, {planted}, {contact.Miss * 1000:F1} mm");
         bool stopped = false;
         try
         {

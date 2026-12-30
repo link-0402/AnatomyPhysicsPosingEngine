@@ -37,7 +37,6 @@ public sealed partial class ArmRig {
     internal readonly Limb[] HandLimbs = new Limb[PalmLimbs];
     /// <summary>In the hand's frame at rest, each finger up to its second joint and from there to its tip.</summary>
     internal readonly Limb[] FingerLimbs = new Limb[Fingers * 2];
-    internal readonly Limb ThumbBase;
     // What each joint bends about, toward the palm. The first joint's holds once the thumb lies beside the palm.
     readonly Vector3[] curlFirst = new Vector3[Fingers], curlSecond = new Vector3[Fingers];
     /// <summary>In the hand's frame, the turn that lays the thumb from its rest beside the palm.</summary>
@@ -151,7 +150,7 @@ public sealed partial class ArmRig {
             if (i < 4) continue;
             // At rest the thumb points in front of the palm. On a flat hand its tip lies level with the palm's
             // skin. The ball of the thumb is soft and gives way.
-            var root = ThumbBase = FingerLimbs[i * 2];
+            var root = FingerLimbs[i * 2];
             FingerLimbs[i * 2] = root with { A = Vector3.Lerp(root.A, root.B, .8f), RadiusA = float.Lerp(root.RadiusA, root.RadiusB, .8f) };
             var tip = FingerLimbs[i * 2 + 1];
             float reached = Vector3.Distance(tip.B, at);

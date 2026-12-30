@@ -134,16 +134,6 @@ stretched by up to 290 degrees in five seconds and its palm rose and fell by 28 
 than usual. What is still too much opens that finger, or lifts the palm, by just that much. They come down again, slowly, only by what has been free all along for 2.5 to 5 seconds,
 longer than most emotes take to come round. The arm goes after its best place only when that is more than 8 degrees off. A solver by itself never rests: `ArmSlide` tells it to.
 
-## Contact at a chosen point
-
-`ArmContact` is an alternative to `ArmSlide` for a specific click. Create one per hand and call `Update(frame, ask, skin, own, seconds, palmOnly)` while searching or holding. It tests wrist placements derived from the measured palm strips, then checks the joints, finger fit and clearance against both bodies. The contacting pad must be within 20 mm of the click. A reach with the fingertips is allowed only when `palmOnly` is false. A refusal has no pose to show.
-
-- For a palm placement, `ArmSolver.FitGrip` fits each finger and the thumb against the current surface. It uses the two skin bends per digit. A finger with nothing in reach relaxes. The fitted grip travels in the preview and in the held pose. When sliding, each digit keeps its angles while its outer link touches and both links stay within the compression allowance. The arm driver handles opening the hand on approach. A fingertip-only reach keeps its own shape.
-- Set `Beside` to take the nearest skin instead of refusing, up to so many metres from a click no pad can touch. The default of 0 takes the click or nothing. The hand then lies flat, found and dragged by an `ArmSlide` of its own, and `Miss` says how far off it is. Dragged to a point it can touch, it comes to that point. The `Start` of such a hand is shown and taken over like any other. A holding hand needs no `Beside` to stay where it is.
-- A held result supplies `Pose`, the distance `Miss` in metres and the immutable `Start`. `ArmContactStart.TryShow` projects that decision over a small movement for display. It checks the joints and contact. Clearance belongs to the worker with the current surface.
-- Transfer the displayed result as `start` on the first update of the actual grab. The new worker checks the same body layouts, hand and contact before it searches again. For a drag, pass the displayed arm as `following` to check the path. Call `Release()` before using the instance for a different grab.
-- Set `ArmLean.Hand.Contact` when asking for a lean for this palm. Each candidate uses the quick contact search after the joint check. Carry any successful lean with the result and check again on the final pose.
-
 ## Sliding
 
 ```csharp

@@ -11,15 +11,6 @@ public static partial class ArmPlacer
     // Extra depth beyond the drawn pose and the allowed press, in metres.
     private const float Touch = .01f;
 
-    /// <summary>Whether a stroke without measured geometry reaches the requested point after wrist and collar correction.</summary>
-    public static bool HoldsStroke(in PalmPlacement made, bool returning)
-    {
-        // A limited roll can put the wrist elsewhere and still land the hand. Allow a held grip
-        // one extra contact width through a sway. Shortfall counts here, even at full extension.
-        return made.Pose.Found && made.Miss <= (returning ? 2 : 3) * Touch &&
-            made.Depth <= Touch + (returning ? 0 : LimbClear.Sinks) && made.Pose.Strain.Most <= 1;
-    }
-
     /// <summary>
     /// Whether to leave the current way round for another. Start with the caller's usual pick and keep its identity
     /// across frames. Compare both from default history, then place the winner with the last arm's history.
