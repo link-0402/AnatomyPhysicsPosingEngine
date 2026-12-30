@@ -492,7 +492,9 @@ of `Tube`. Call `Show` in every state. It writes the model through `ArmDriver`. 
   The palm favours the side toward the shoulder. `PreferredSwing` biases both the initial search
   and adjustments while held, in degrees outward. The turn and swing in `Tell()` already describe
   the resulting pose. Apply edits to the tube centres on both sides before fitting and replay.
-- Set `StrokeRange` for a repeated stroke. Use shares of the fitted tube or metres of finger depth. `StrokeShares` maps the travel around the measured contact, allowing for the fitted length. The search weighs the midpoint and both extremes. The held hand follows the reachable portion of the stroke, using the same wrap across reversals. After brief loss it can retry on relative movement or a cooldown. Send the actual held position with the usual choices. Leave the range null for the original single-position search.
+- Set `StrokeRange` for a repeated stroke. Use shares of the fitted tube or metres of finger depth. `StrokeShares` maps the travel around the measured contact, allowing for the fitted length. The search weighs the midpoint and both extremes. The held hand follows the reachable portion of the stroke, using the same wrap across reversals. After brief loss it can retry on relative movement or a cooldown.
+  A planned grip may be 8 mm in a body past what each part may press in. Where there is none it is looked for once more up to 25 mm in, and at once
+  so after a loss. A held one has 5 mm more, so a breath at the edge doesn't drop it. Past that it is refused, never shown. Send the actual held position with the usual choices. Leave the range null for the original single-position search.
 - To favour one side, call `TubeToward` with `preferredRadial` just after `thumbToTip`. It points from the tube's axis
   toward the palm in the tube's common space. Its part along the tube drops out. With no direction left the grip is neutral.
   The search and both ends of a held stroke count the shorter turn to that side. Missing by 45 degrees costs as much as
@@ -545,7 +547,7 @@ toward its root needs the palm up, past that body's joints. Low on the front of 
 
 ## Tests
 
-`ArmTests` in the suite uses a made-up body, `grasptests` its grasps alone and `stilltests` its hands at rest. The rest needs game data that is not in the repository:
+`ArmTests` in the suite uses a made-up body, `grasptests` its grasps alone, `stroketests` the planned strokes among them in a few seconds, and `stilltests` its hands at rest. The rest needs game data that is not in the repository:
 
 ```powershell
 dotnet run --project Ape.Tests -c Release -- arm <recording> [frame] [right|left|cost]

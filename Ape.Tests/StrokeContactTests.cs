@@ -80,6 +80,7 @@ static partial class ArmTests
 
             foreach (bool plan in new[] { false, true }) SlantedGrip(check, s, plan);
             StrokeObstruction(check, s, contact, tube);
+            StrokeAllowance(check, s, tube);
 
             // Only part of this stroke is reachable. Keep the same grip on the reachable portion.
             Fill(tube, s, new(0, .95f, .48f), new(0, .95f, .28f), default, 0);
@@ -157,6 +158,44 @@ static partial class ArmTests
                 $"{hand.State} after {calls} calls, {grip}, {1000 * room:F1} mm room, miss {1000 * miss:F1} mm");
             check($"{s} a tube {100 * near:F0} cm in front, planned {plan}: rebuilt without the slant", same, "");
         }
+    }
+
+    // How far in a body a planned grip may be: a close one is taken first, one further in where there's no other, and a held one has a little more.
+    static void StrokeAllowance(Action<string, bool, string> check, Scene s, GraspTube tube)
+    {
+        float into = 0; // The same for every part of the arm and hand, wherever it goes.
+        var all = new Says(Nobody.There, (_, _) => new(-into, 0, default, Quality.ProvenInside));
+        var hand = new ArmGrasp(s.Rig) { StrokeRange = (.3f, .7f) };
+        ArmState Take() => hand.TubeFree(s.Frame, tube, .5f, all, s.Own, default, 1 / 60f);
+        ArmState Settle(float deep, int calls)
+        {
+            into = deep;
+            for (int i = 0; i < calls; i++) Take();
+            return hand.State;
+        }
+        Settle(0, 60);
+        float press = hand.Room; // What the least yielding part may press in.
+        bool level = hand.State == ArmState.Held;
+
+        hand.Release();
+        bool close = Settle(press + .007f, 60) == ArmState.Held;
+        var grip = hand.Setting;
+        bool kept = Settle(press + .012f, 60) == ArmState.Held && hand.Setting == grip;
+        check($"{s} a grip 7 mm in is taken, and kept at 12 mm", level && close && kept, $"{hand.State}, {1000 * hand.Room:F1} mm");
+        bool dropped = Settle(press + .014f, 1) == ArmState.Lost;
+        int calls = 1;
+        while (hand.State != ArmState.Held && calls < 60) { Take(); calls++; }
+        check($"{s} at 14 mm it's let go, and one further in taken for it", dropped && hand.State == ArmState.Held && calls < 24, $"{hand.State} after {calls} calls, {1000 * hand.Room:F1} mm");
+
+        hand.Release();
+        bool deep = Settle(press + .024f, 120) == ArmState.Held, sways = Settle(press + .029f, 60) == ArmState.Held;
+        check($"{s} a grip 24 mm in is taken where there's none closer, and kept at 29 mm", deep && sways, $"{hand.State}, {1000 * hand.Room:F1} mm");
+        check($"{s} at 31 mm it's refused", Settle(press + .031f, 120) == ArmState.Refused, $"{hand.State}");
+        hand.Release();
+        check($"{s} none is taken 26 mm in", Settle(press + .026f, 120) == ArmState.Refused, $"{hand.State}");
+        into = 0;
+        for (calls = 0; hand.State != ArmState.Held && calls < 120; calls++) Take();
+        check($"{s} once the way is free it's held again", hand.State == ArmState.Held && calls < 60, $"{hand.State} after {calls} calls");
     }
 
     static void StrokeObstruction(Action<string, bool, string> check, Scene s, ArmGrasp hand, GraspTube tube)

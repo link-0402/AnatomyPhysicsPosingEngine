@@ -16,8 +16,12 @@ public sealed partial class ArmGrasp {
         return (Math.Clamp(share + (stroke.From - at) * scale, 0, 1), Math.Clamp(share + (stroke.To - at) * scale, 0, 1));
     }
 
-    // Room already includes what each part may press in. Keep a little give for moving bodies.
-    const float StrokeFloor = -.008f;
+    // How far a new grip may be in a body, past what each part may press in: the closest one first, and only where there's none, one further in.
+    const float StrokeClose = -.008f, StrokeDeep = -.025f;
+    // Held, a little more, so that one found at the edge isn't dropped by the next breath.
+    const float StrokeGive = .005f;
+    bool strokeDeep;
+    float StrokeFloor => strokeDeep ? StrokeDeep : StrokeClose;
     float strokeMiss, strokeSwing;
     Vector3 strokeRefused;
     (float From, float To) strokeSpan;
@@ -43,7 +47,8 @@ public sealed partial class ArmGrasp {
             strokeMiss += dt;
             // Do not change sides for a missing sample or two. Show keeps the last valid arm through this short gap.
             if (strokeMiss < .12f) return ArmState.Lost;
-            held = false;
+            // (there's little time for another before the arm goes home: any that will do, the least deep still first)
+            (held, strokeDeep) = (false, true);
         }
         // Movement within a stroke isn't a new body position. Retry on relative motion or after a short cooldown.
         var centre = frame.ToBody(kind == Kind.Tube ? tube!.At(StrokeMiddle).At : opening.Entry);
@@ -60,9 +65,14 @@ public sealed partial class ArmGrasp {
             (strokeMiss, again) = (0, false);
             return state;
         }
-        if (state is ArmState.Refused or ArmState.Lost || gone > 0 && (strokeMiss += dt) > .4f) {
+        bool late = gone > 0 && (strokeMiss += dt) > .4f;
+        if (state == ArmState.Refused && !strokeDeep && !late) {
+            (strokeDeep, refused) = (true, false);
+            return again ? ArmState.Refused : ArmState.Searching;
+        }
+        if (late || state is ArmState.Refused or ArmState.Lost) {
             strokeRefused = centre;
-            held = false;
+            held = strokeDeep = false;
             gone = 0;
             return Refuse();
         }

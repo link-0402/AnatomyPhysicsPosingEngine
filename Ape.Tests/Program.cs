@@ -142,6 +142,13 @@ if (args.Contains("graspshowtests")) {
     return failed;
 }
 
+// (the planned strokes alone: seconds, the rest of grasptests takes minutes)
+if (args.Contains("stroketests")) {
+    ArmTests.RunStrokeContact(Check);
+    Console.WriteLine(failed == 0 ? "all passed" : $"{failed} failed");
+    return failed;
+}
+
 if (args.Contains("grasptests")) {
     ArmTests.RunGrasp(Check);
     ArmTests.RunStrokeContact(Check);

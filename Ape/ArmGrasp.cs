@@ -326,7 +326,7 @@ public sealed partial class ArmGrasp {
 
     /// <summary>Let go. Keep calling <see cref="Show"/> until the arm is back. The next grasp searches anew.</summary>
     public void Release() {
-        held = searching = refused = again = false;
+        held = searching = refused = again = strokeDeep = false;
         previous = null;
         retry = gone = 0;
         strokeMiss = 0;
@@ -1348,9 +1348,10 @@ public sealed partial class ArmGrasp {
                 if ((inserted >> f & 1) == 0) grip[f] = Opened(frame, f, pose.WristAt, pose.Hand, body, out _);
         if (float.IsFinite(seconds)) grip = Eased(Pose.Grip, grip, seconds, kind == Kind.Finger ? inserted : 0);
         if (StrokeRange != null) {
-            InBody(frame, pose, grip, body, float.PositiveInfinity, StrokeFloor, out float room);
+            float floor = StrokeFloor - StrokeGive;
+            InBody(frame, pose, grip, body, float.PositiveInfinity, floor, out float room);
             Room = room;
-            if (room < StrokeFloor || !OnStroke()) return ArmState.Lost;
+            if (room < floor || !OnStroke()) return ArmState.Lost;
         }
         Pose = pose.With(grip, kind == Kind.Tube);
         (Along, stood, before, holdAt) = (along + back, back, asked, judged);
