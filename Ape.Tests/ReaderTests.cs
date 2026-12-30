@@ -173,6 +173,18 @@ static class ReaderTests
             new(9, new("hidden", top, Hidden: true)), new(10, new("1", top, 2))]);
         int calls = 0;
         var reader = new BodyReader(key => { Interlocked.Increment(ref calls); return key == "0" ? masked : old; });
+        int active = 0, exceeded = 0;
+        var limited = new BodyReader(_ =>
+        {
+            if (Interlocked.Increment(ref active) > 2) Interlocked.Exchange(ref exceeded, 1);
+            try { Thread.Sleep(5); return masked; }
+            finally { Interlocked.Decrement(ref active); }
+        });
+        var many = input with { Slots = [.. Enumerable.Range(0, 12).Select(i => new ModelSlot(i, shirt with { File = i.ToString() }))] };
+        var loaded = limited.Open(many);
+        Check("one outfit opens at most two files concurrently", exceeded == 0 && limited.FilesRead == 12 &&
+            loaded.Slots.ToArray().All(slot => slot.Meshes.Length > 0));
+
         var opened = new Outfit[6];
         Parallel.For(0, opened.Length, i => opened[i] = reader.Open(input.Copy()));
         var outfit = opened[0];

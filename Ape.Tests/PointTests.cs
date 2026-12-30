@@ -16,6 +16,36 @@ static class PointTests
         Dressed(check);
         HumanBody(check);
         Windings(check);
+        Stopped(check);
+    }
+
+    // Building a body given up half way: soon, with the one exception a caller waits for, and the next one is whole.
+    static void Stopped(Action<string, bool, string> check)
+    {
+        static BodySnapshot Scene(BodyData body) =>
+            new(new BodyPose(0, body, body.Bones.ToArray().Select(b => b.Reference).ToArray(), Vector3.One, I));
+        var clock = System.Diagnostics.Stopwatch.StartNew();
+        var whole = new PointSurface(Scene(Human.Build())).Size;
+        var full = clock.Elapsed;
+        var body = Human.Build();
+        int stopped = 0;
+        double late = 0;
+        string other = "";
+        foreach (float share in (ReadOnlySpan<float>)[0, .1f, .3f, .5f, .7f])
+        {
+            using var stop = new CancellationTokenSource();
+            var building = Task.Run(() => new PointSurface(Scene(body), stop: stop.Token));
+            Thread.Sleep(full * share);
+            clock.Restart();
+            stop.Cancel();
+            try { building.GetAwaiter().GetResult(); break; }
+            catch (OperationCanceledException) { stopped++; late = Math.Max(late, clock.Elapsed.TotalMilliseconds); }
+            catch (Exception ex) { other = ex.GetType().Name; }
+        }
+        // (how far a slow machine gets before it is told to stop is its own: the first is always in time)
+        check("points: building a body can be stopped", stopped > 0 && other == "", $"{stopped} of 5 stopped, {late:F0} ms after they were told to at most, of {full.TotalMilliseconds:F0}; {other}");
+        var after = new PointSurface(Scene(body)).Size;
+        check("points: ...and the next one is whole", after == whole, $"{after} against {whole}");
     }
 
     // The estimate a layout is built with, against the exact winding number: closed, and with a hole cut into it.
@@ -26,25 +56,47 @@ static class PointTests
         var open = new BodyData(sphere.Bones.ToArray(), sphere.Positions.ToArray(),
             Enumerable.Range(0, sphere.Positions.Length).Select(v => sphere.Weights(v).ToArray()).ToArray(), sphere.Pieces.ToArray(),
             [sphere.Faces(0).ToArray().Where(t => (sphere.Positions[t.A] + sphere.Positions[t.B] + sphere.Positions[t.C]).Y < .2f).ToArray()]);
-        foreach (var (name, body) in new[] { ("human", human), ("sphere with a hole", open) })
+        BodyData With(params Triangle[][] faces) => new(sphere.Bones.ToArray(), sphere.Positions.ToArray(),
+            Enumerable.Range(0, sphere.Positions.Length).Select(v => sphere.Weights(v).ToArray()).ToArray(), [sphere.Pieces[0]], [[.. faces.SelectMany(f => f)]]);
+        var ball = sphere.Faces(0).ToArray();
+        // As clothes have it: some faces wound the wrong way, and one open layer on another. Three in the very same place are the
+        // worst there is, and the quick number is off by more than Slack there. Six outfits over each other stay within it.
+        var patched = With([.. ball.Select((t, i) => i % 7 == 0 ? new Triangle(t.A, t.C, t.B) : t)]);
+        var layers = With(ball, open.Faces(0).ToArray(), open.Faces(0).ToArray());
+        foreach (var (name, body) in new[] { ("human", human), ("sphere with a hole", open), ("sphere with faces turned", patched), ("open layers on a sphere", layers) })
         {
             var exact = new RigidSurface(new BodySnapshot(new BodyPose(0, body, body.Bones.ToArray().Select(b => b.Reference).ToArray(), Vector3.One, I)));
             var estimate = new RestWinding(body, 0);
             var low = body.Positions.ToArray().Aggregate(Vector3.Min);
             var high = body.Positions.ToArray().Aggregate(Vector3.Max);
             var random = new Random(3);
-            float worst = 0;
+            float worst = 0, settled = 0;
             int part = 0;
+            List<Vector3> asked = [];
             for (int i = 0; i < 4000; i++)
             {
                 var p = low + (high - low) * (new Vector3(random.NextSingle(), random.NextSingle(), random.NextSingle()) * 1.2f - new Vector3(.1f));
-                float w = MathF.Abs(exact.WindingAt(0, 0, p, default, true, out float bound));
-                if (bound > .01f) continue;
+                float w = MathF.Abs(exact.WindBrute(0, 0, p, default, true, true));
                 if (w is > .1f and < .9f) part++;
-                worst = MathF.Max(worst, MathF.Abs(estimate.At(p) - w));
+                worst = MathF.Max(worst, MathF.Abs(estimate.Fine(p, 1) - w));
+                settled = MathF.Max(settled, MathF.Abs(estimate.Fine(p, RestWinding.Sure) - w));
+                asked.Add(p);
             }
-            check($"points: the quick winding number is near the exact one, {name}", worst < RestWinding.Slack && (name == "human" || part > 100),
+            check($"points: the quick winding number is near the exact one, {name}", worst < (body == layers ? 2 : 1) * RestWinding.Slack && (name == "human" || part > 100),
                 $"off by {worst:F3} at most, {part} points part way");
+            check($"points: ...and settles a close call, {name}", settled < .015f, $"off by {settled:F4} at most");
+            // Eight together go further down the tree than one that is far from what the others are near.
+            var sizes = new float[asked.Count];
+            estimate.Sizes([.. asked], RestWinding.Sure, sizes);
+            float apart = asked.Select((p, i) => MathF.Abs(sizes[i] - estimate.Fine(p, RestWinding.Sure))).Max();
+            // What is left over after the eights: every count of it.
+            for (int count = 1; count < 24; count++)
+            {
+                var some = new float[count];
+                estimate.Sizes([.. asked.Skip(count * 50).Take(count)], RestWinding.Sure, some);
+                for (int i = 0; i < count; i++) apart = MathF.Max(apart, MathF.Abs(some[i] - estimate.Fine(asked[count * 50 + i], RestWinding.Sure)));
+            }
+            check($"points: ...the same for eight at a time, {name}", apart < .015f, $"{apart:F4} apart at most");
         }
     }
 

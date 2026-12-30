@@ -55,9 +55,9 @@ public sealed partial class RigidSurface : SampledClearance {
     }
 
     /// <summary>How far p is from the nearest skin of one piece, on either side of it.</summary>
-    internal float SkinAt(int actor, int piece, Vector3 p) {
+    internal float SkinAt(int actor, int piece, Vector3 p, float most = float.PositiveInfinity) {
         foreach (var obstacle in obstacles)
-            if (obstacle.Is(actor, piece)) return obstacle.SkinAt(p);
+            if (obstacle.Is(actor, piece)) return obstacle.SkinAt(p, most);
         return float.PositiveInfinity;
     }
 

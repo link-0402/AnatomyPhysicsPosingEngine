@@ -67,7 +67,12 @@ public sealed class PointSurface : IBodyClearance {
     /// <param name="spacing">About the largest distance from a spot of skin to its nearest sample at rest, model metres.</param>
     /// <param name="allowance">The error every answer carries, metres. The default is measured at 1 cm.</param>
     /// <param name="range">How far gaps are measured, metres.</param>
-    public PointSurface(BodySnapshot snapshot, float spacing = .01f, float allowance = .002f, float range = .05f) {
+    public PointSurface(BodySnapshot snapshot, float spacing = .01f, float allowance = .002f, float range = .05f)
+        : this(snapshot, CancellationToken.None, spacing, allowance, range) { }
+
+    /// <summary>...which can be stopped while it builds a body's layout: OperationCanceledException, and the next surface starts
+    /// that body over. The rest as above.</summary>
+    public PointSurface(BodySnapshot snapshot, CancellationToken stop, float spacing = .01f, float allowance = .002f, float range = .05f) {
         if (!(spacing > 0 && allowance >= 0 && range > 0 && float.IsFinite(spacing + allowance + range)))
             throw new ArgumentOutOfRangeException(nameof(spacing));
         Snapshot = snapshot;
@@ -79,7 +84,7 @@ public sealed class PointSurface : IBodyClearance {
         actors = new Actor[bodies.Length];
         int points = 0, balls = 0, bones = 0;
         for (int i = 0; i < bodies.Length; i++) {
-            var layout = PointLayout.For(bodies[i].Body, spacing);
+            var layout = PointLayout.For(bodies[i].Body, spacing, stop);
             actors[i] = new(bodies[i], layout, all.Count, points);
             foreach (var p in layout.Patches) all.Add(new(new(bodies[i].Actor, p.Piece, p.Region), p.Solid, p.Reliable));
             points += layout.Samples.Count;

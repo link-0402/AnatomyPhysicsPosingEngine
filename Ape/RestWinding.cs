@@ -1,18 +1,23 @@
 using System.Numerics;
+using System.Runtime.Intrinsics;
 
 namespace Ape;
 
 /// <summary>
 /// An estimate of how often a skin winds round a point, for many points: one piece's in the rest pose for
 /// <see cref="PointLayout"/>, a posed body's for <see cref="Posing.BodySurface"/>. A group of faces seen from
-/// far enough counts as one flat patch. Usually good to a few hundredths; the layout settles its close calls
-/// with <see cref="RigidSurface.WindingAt"/>. The same groups find the nearest face.
+/// far enough counts as one flat patch. Usually good to a few hundredths. The layout's also knows how each patch
+/// is bent, and settles its close calls by looking closer (<see cref="Sizes"/>). The posed one finds the nearest face too.
 /// </summary>
 sealed class RestWinding {
     /// <summary>A result this close to a threshold is a close call.</summary>
     public const float Slack = .1f;
     /// <summary>A group counts as one patch from this many of its radii away. From 2 it is off by a tenth at most, in two thirds of the time.</summary>
     const float Far = 2.5f;
+    /// <summary>...and one whose bend is known too: nearer the truth, in half the time.</summary>
+    const float FarBent = 1.75f;
+    /// <summary>So many times as far a close call is settled: off by a hundredth at most, one and a half in outfits worn over each other.</summary>
+    public const float Sure = 2.3f;
     const int Leaf = 6;
 
     /// <summary>Faces Start to End, in order of a walk down the tree. Next is the node after everything below this one.</summary>
@@ -31,7 +36,101 @@ sealed class RestWinding {
     /// <summary>Each node's box, for the nearest face: the ball of a flat group reaches much nearer than its faces.</summary>
     readonly (Vector3 Low, Vector3 High)[]? boxes;
 
-    public RestWinding(BodyData body, int piece) : this(Corners(body, piece)) { }
+    /// <summary>Of one piece in the rest pose, for <see cref="Sizes"/>.</summary>
+    public RestWinding(BodyData body, int piece) {
+        (corners, far) = (Corners(body, piece), FarBent);
+        if (corners.Length == 0) return;
+        Build(0, corners.Length / 3);
+        slopes = new Slope[nodes.Count];
+        for (int n = 0; n < slopes.Length; n++) {
+            var node = nodes[n];
+            slopes[n] = SlopeOf(node, out float size);
+            // Skin over skin, as clothes are worn, is off by as much for each layer: further away then, by how much more skin
+            // there is than one layer has, about half a disc as wide as the group.
+            float layer = MathF.PI * .5f * node.Reach / (far * far);
+            if (size > layer && layer > 0) node.Reach *= MathF.Sqrt(size / layer);
+            nodes[n] = node;
+        }
+    }
+
+    /// <summary>How a group's patch is bent and spread: the next term of what it winds, from its middle. Diagonal, the others, their trace.</summary>
+    readonly record struct Slope(Vector3 Own, Vector3 Mixed, float Sum);
+    readonly Slope[]? slopes;
+
+    Slope SlopeOf(in Node node, out float size) {
+        Vector3 own = default, mixed = default;
+        size = 0;
+        for (int i = 3 * node.Start; i < 3 * node.End; i += 3) {
+            Vector3 a = corners[i], b = corners[i + 1], c = corners[i + 2];
+            var area = Vector3.Cross(b - a, c - a) * .5f;
+            var off = (a + b + c) / 3 - node.Center;
+            size += area.Length();
+            own += off * area;
+            mixed += new Vector3(off.Y * area.Z + off.Z * area.Y, off.Z * area.X + off.X * area.Z, off.X * area.Y + off.Y * area.X);
+        }
+        return new(own, mixed, own.X + own.Y + own.Z);
+    }
+
+    /// <summary>
+    /// The winding number's size at each spot, by the groups' slopes too. Eight at a time go down the tree together, so
+    /// neighbours should follow each other. Groups count as one from further times as far away: slower, and nearer the truth.
+    /// </summary>
+    public void Sizes(ReadOnlySpan<Vector3> at, float further, Span<float> sizes) {
+        Span<float> x = stackalloc float[8], y = stackalloc float[8], z = stackalloc float[8];
+        for (int from = 0; from < at.Length; from += 8) {
+            int count = Math.Min(8, at.Length - from);
+            for (int i = 0; i < 8; i++) (x[i], y[i], z[i]) = at[from + Math.Min(i, count - 1)] is var p ? (p.X, p.Y, p.Z) : default;
+            Eight(Vector256.Create<float>(x), Vector256.Create<float>(y), Vector256.Create<float>(z), further * further, x);
+            x[..count].CopyTo(sizes[from..]);
+        }
+    }
+
+    void Eight(Vector256<float> px, Vector256<float> py, Vector256<float> pz, float further, Span<float> sizes) {
+        var all = System.Runtime.InteropServices.CollectionsMarshal.AsSpan(nodes);
+        Vector256<float> sum = default, x = Vector256<float>.One, y = default, turns = default;
+        for (int i = 0; i < all.Length;) {
+            ref readonly var n = ref all[i];
+            var (ox, oy, oz) = (Vector256.Create(n.Center.X) - px, Vector256.Create(n.Center.Y) - py, Vector256.Create(n.Center.Z) - pz);
+            var squared = ox * ox + oy * oy + oz * oz;
+            if (Vector256.GreaterThanAll(squared, Vector256.Create(n.Reach * further))) {
+                ref readonly var s = ref slopes![i];
+                var bent = ox * ox * s.Own.X + oy * oy * s.Own.Y + oz * oz * s.Own.Z + oy * oz * s.Mixed.X + oz * ox * s.Mixed.Y + ox * oy * s.Mixed.Z;
+                sum += (ox * n.Area.X + oy * n.Area.Y + oz * n.Area.Z + Vector256.Create(s.Sum) - 3 * bent / squared) / (squared * Vector256.Sqrt(squared));
+            } else if (n.Last)
+                for (int k = 3 * n.Start; k < 3 * n.End; k += 3) {
+                    Vector3 a = corners[k], b = corners[k + 1], c = corners[k + 2];
+                    var (ax, ay, az) = (Vector256.Create(a.X) - px, Vector256.Create(a.Y) - py, Vector256.Create(a.Z) - pz);
+                    var (bx, by, bz) = (Vector256.Create(b.X) - px, Vector256.Create(b.Y) - py, Vector256.Create(b.Z) - pz);
+                    var (cx, cy, cz) = (Vector256.Create(c.X) - px, Vector256.Create(c.Y) - py, Vector256.Create(c.Z) - pz);
+                    var (la, lb, lc) = (Vector256.Sqrt(ax * ax + ay * ay + az * az), Vector256.Sqrt(bx * bx + by * by + bz * bz), Vector256.Sqrt(cx * cx + cy * cy + cz * cz));
+                    // (as Half has it)
+                    var cos = la * lb * lc + (ax * bx + ay * by + az * bz) * lc + (bx * cx + by * cy + bz * cz) * la + (cx * ax + cy * ay + cz * az) * lb;
+                    var sin = ax * (by * cz - bz * cy) + ay * (bz * cx - bx * cz) + az * (bx * cy - by * cx);
+                    var (nextX, nextY) = (x * cos - y * sin, x * sin + y * cos);
+                    var size = Vector256.Abs(nextX) + Vector256.Abs(nextY);
+                    var some = Vector256.GreaterThan(size, Vector256<float>.Zero);
+                    var (up, down) = (Vector256.GreaterThanOrEqual(y, Vector256<float>.Zero), Vector256.LessThan(y, Vector256<float>.Zero));
+                    var over = up & Vector256.GreaterThanOrEqual(sin, Vector256<float>.Zero) & Vector256.LessThan(nextY, Vector256<float>.Zero);
+                    var under = Vector256.AndNot(down & Vector256.LessThan(sin, Vector256<float>.Zero) & Vector256.GreaterThanOrEqual(nextY, Vector256<float>.Zero),
+                        Vector256.GreaterThan(x, Vector256<float>.Zero) & Vector256.GreaterThan(cos, Vector256<float>.Zero));
+                    turns += (over & some & Vector256<float>.One) - (under & some & Vector256<float>.One);
+                    (x, y) = (Vector256.ConditionalSelect(some, nextX / size, x), Vector256.ConditionalSelect(some, nextY / size, y));
+                }
+            else {
+                i++;
+                continue;
+            }
+            i = n.Next;
+        }
+        for (int i = 0; i < 8; i++) sizes[i] = MathF.Abs((sum[i] + 2 * MathF.Atan2(y[i], x[i])) / (4 * MathF.PI) + turns[i]);
+    }
+
+    /// <summary>...at one spot.</summary>
+    public float Fine(Vector3 p, float further) {
+        Span<float> size = stackalloc float[1];
+        Sizes([p], further, size);
+        return size[0];
+    }
 
     /// <summary>Of faces by their corners, three a face, counterclockwise from outside, and their names. The arrays are this one's from now on.</summary>
     public RestWinding(Vector3[] corners, int[]? names = null, float far = Far) {
@@ -96,9 +195,6 @@ sealed class RestWinding {
         node.Next = nodes.Count;
         nodes[id] = node;
     }
-
-    /// <summary>The winding number's size at p.</summary>
-    public float At(Vector3 p) => MathF.Abs(Turns(p));
 
     /// <summary>The winding number at p: 1 inside a skin wound outward, 0 outside, a part of it where the skin is open.</summary>
     public float Turns(Vector3 p) {

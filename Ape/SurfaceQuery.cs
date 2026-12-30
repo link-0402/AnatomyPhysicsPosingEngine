@@ -338,7 +338,7 @@ public sealed partial class RigidSurface {
             return Vector3.Distance(p, a + t * ab);
         }
 
-        public float SkinAt(Vector3 p) => MathF.Sqrt(SkinNearest(p, 0));
+        public float SkinAt(Vector3 p, float most) => MathF.Sqrt(SkinNearest(p, 0, most * most));
 
         float SkinNearest(Vector3 p, ulong mask, float best = float.PositiveInfinity, Faces faces = Faces.Skin) {
             int unused = -1;
