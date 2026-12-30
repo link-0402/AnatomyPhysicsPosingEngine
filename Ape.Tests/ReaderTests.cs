@@ -367,12 +367,16 @@ static class ReaderTests
             LivePose.SameBone(extra, 0, "耳"u8, -1, Still) && !LivePose.SameBone(extra, 0, "目"u8, -1, Still) &&
             !LivePose.SameBone(Face, 1, "j_f_eye_l"u8, -1, Up(.05f)) &&
             !LivePose.SameBone(Face, 1, "j_f_eye_l"u8, 0, changed.Reference[1]));
+        // The rejected face above stops before the ASCII name comparison. Warm the complete successful path.
+        bool Prepared() => Animated(Scan().Signature) && LivePose.SameBone(extra, 0, "耳"u8, -1, Still) &&
+            LivePose.SameBone(Face, 1, "j_f_eye_l"u8, 0, Up(.05f));
+        bool good = Prepared();
         long start = GC.GetAllocatedBytesForCurrentThread();
-        bool good = true;
         for (int i = 0; i < 1000; i++)
-            good &= Animated(Scan().Signature) && LivePose.SameBone(extra, 0, "耳"u8, -1, Still) &&
-                LivePose.SameBone(Face, 1, "j_f_eye_l"u8, 0, Up(.05f));
-        Check("checking a prepared draw each frame allocates nothing", good && GC.GetAllocatedBytesForCurrentThread() == start);
+            good &= Prepared();
+        long bytes = GC.GetAllocatedBytesForCurrentThread() - start;
+        Check("the prepared draw and both bone names match every frame", good);
+        check("capture: checking a prepared draw each frame allocates nothing", bytes == 0, $"{bytes} B in 1000 frames");
     }
 
     public static void Run(Action<string, bool, string> check)
