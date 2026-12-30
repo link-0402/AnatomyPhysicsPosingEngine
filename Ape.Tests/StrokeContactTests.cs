@@ -23,10 +23,10 @@ static partial class ArmTests
             var pose = contact.Pose;
             var approach = Vector3.Normalize(s.Frame.ToWorld(pose.WristAt + Vector3.Transform(ArmGrasp.TubeContact(s.Rig, s.Frame),
                 pose.Hand)) - tube.At(contact.Along).At);
-            var (point, axis, _) = tube.At(contact.Along);
-            var near = s.Frame.Pivot - point;
-            float facing = Vector3.Dot(Vector3.Normalize(near - axis * Vector3.Dot(near, axis)), approach);
-            check($"{s} automatic grip approaches from the near side", contact.State == ArmState.Held && facing > .5f, $"{facing:F2}");
+            // The shaft points at the body: the palm comes to it from the arm's own side, as in a handshake, not round from the other.
+            float facing = Vector3.Dot(Vector3.Transform(new(left ? 1 : -1, 0, 0), s.Frame.Turn), approach);
+            check($"{s} automatic grip takes the shaft from outside, the elbow near its rest", contact.State == ArmState.Held && facing > .7f &&
+                MathF.Abs(contact.Setting.Swing) <= 40, $"{contact.State}, {facing:F2}, {contact.Setting}");
             ArmState Directed() => contact.TubeToward(s.Frame, tube, .5f, thumb, approach, s.Points, s.Own, default, 1 / 60f);
             for (int i = 0; i < 6; i++) Directed();
             float start = contact.Setting.Swing;
@@ -55,7 +55,7 @@ static partial class ArmTests
                     float at = .5f - .36f * MathF.Cos(MathF.Tau * dt * i);
                     if (contact.TubeFree(s.Frame, tube, at, s.Points, s.Own, default, dt) != ArmState.Held)
                     {
-                        kept &= i < 4 && first == null;
+                        kept &= i < 8 && first == null;
                         continue;
                     }
                     first ??= contact.Setting;
@@ -109,7 +109,7 @@ static partial class ArmTests
             bool refused = false;
             for (int i = 0; i < 40; i++) refused |= Take(.6f, s.Points) == ArmState.Refused;
             Fill(tube, s, new(0, .95f, .42f), new(0, .95f, .22f), default, 0);
-            for (int i = 0; i < 5; i++) Take(.6f, s.Points);
+            for (int i = 0; i < 8; i++) Take(.6f, s.Points);
             check($"{s} retreat refuses and return retries without a new hold", refused && contact.State == ArmState.Held, $"{contact.State}");
 
             var ask = s.On(Hips, new(0, -.3f, 1));

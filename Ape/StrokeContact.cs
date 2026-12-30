@@ -7,7 +7,14 @@ public sealed partial class ArmGrasp {
     /// Opt in to one approach for the whole stroke. Endpoints are shares of the measured tube, or metres of finger depth.
     /// Null keeps the single-position search. Set before taking the grip and update with its measurements every frame.
     /// </summary>
-    public (float From, float To)? StrokeRange { get; set; }
+    public (float From, float To)? StrokeRange {
+        get;
+        set {
+            // (what is listed so far was listed for the other kind of search)
+            if (value.HasValue != field.HasValue) searching = false;
+            field = value;
+        }
+    }
 
     /// <summary>Convert the stroke about the measured contact point, even when the posed tube and the motion have different lengths.</summary>
     public static (float From, float To) StrokeShares(GraspTube tube, float share, float at, float length, (float From, float To) stroke) {
@@ -18,6 +25,8 @@ public sealed partial class ArmGrasp {
 
     // How far a new grip may be in a body, past what each part may press in: the closest one first, and only where there's none, one further in.
     const float StrokeClose = -.008f, StrokeDeep = -.025f;
+    // Metres of the stroke left out that cost as much as an elbow swung out by Relaxed.
+    const float StrokeShort = .015f;
     // Held, a little more, so that one found at the edge isn't dropped by the next breath.
     const float StrokeGive = .005f;
     bool strokeDeep;
@@ -59,6 +68,8 @@ public sealed partial class ArmGrasp {
         }
         (along, back) = (asked, 0);
         var state = Search(frame, body, queries);
+        // (soon the arm goes home: the best so far will do)
+        if (state == ArmState.Searching && gone > 0 && strokeMiss > .25f && float.IsFinite(bestCost)) state = Begin(frame, body);
         if (state == ArmState.Held) {
             strokeSwing = float.IsFinite(PreferredSwing) ? PreferredSwing : 0;
             weighed = (StrokeMiddle, Preferred(frame, StrokeMiddle));
@@ -68,6 +79,7 @@ public sealed partial class ArmGrasp {
         bool late = gone > 0 && (strokeMiss += dt) > .4f;
         if (state == ArmState.Refused && !strokeDeep && !late) {
             (strokeDeep, refused) = (true, false);
+            Retry();
             return again ? ArmState.Refused : ArmState.Searching;
         }
         if (late || state is ArmState.Refused or ArmState.Lost) {
@@ -122,13 +134,14 @@ public sealed partial class ArmGrasp {
     float StrokeCost(in ArmFrame frame, in GraspSetting choice, float at, float here) {
         along = at;
         var pose = Bare(frame, choice, out _);
-        if (Kept(pose) || kind != Kind.Tube) return Cost(choice, pose, Preferred(frame, at));
+        if (Kept(pose) || kind != Kind.Tube) return Cost(frame, choice, pose, at, Preferred(frame, at));
         float good = here, bad = at;
         for (int i = 0; i < 4; i++) {
             along = (bad + good) * .5f;
             if (Kept(Bare(frame, choice, out _))) good = along;
             else bad = along;
         }
-        return 10 + MathF.Abs(good - at) / Unit(.005f);
+        // A relaxed arm that stops a little short is better than a twisted one that gets all the way.
+        return Cost(frame, choice, Bare(frame, choice, out _), good, Preferred(frame, good)) + MathF.Abs(good - at) / Unit(StrokeShort);
     }
 }

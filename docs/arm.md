@@ -475,16 +475,18 @@ of `Tube`. Call `Show` in every state. It writes the model through `ArmDriver`. 
   (`GraspSetting.Slant`). Straight across comes first. A slant is tried where that finds nothing, leaves the hand deeper in a body
   than 8 mm, or goes round by more than 90 degrees from the side that was asked for. Once held the slant stays, through adjustments
   and regrips. The told turn has it in it already, so a receiver needs nothing for it. A search that goes through all of them takes
-  up to 20 calls.
+  up to 20 calls. For a planned stroke (`StrokeRange`) every slant counts from the start, up to 45 degrees.
 - To leave both the angle and thumb to the solver, call `TubeFree` with the same arguments as `Tube` except for
   `thumbToTip`. It ranks both wraps together by comfort and clearance. Once held, `ThumbToTip` stays fixed
   through the stroke, including elbow adjustments. A fresh grasp after a loss can choose either way again.
-  The palm favours the side toward the shoulder. `PreferredSwing` biases both the initial search
+  The side is the one that leaves shoulder, elbow, wrist and hand the most relaxed: the elbow near where it goes by itself, the wrist near
+  straight, and the palm on the arm's own outer side, facing in as for a handshake. A shaft in front of you is taken from outside, not from
+  between it and your body. `PreferredSwing` biases both the initial search
   and adjustments while held, in degrees outward. The turn and swing in `Tell()` already describe
   the resulting pose. Apply edits to the tube centres on both sides before fitting and replay.
-- Set `StrokeRange` for a repeated stroke. Use shares of the fitted tube or metres of finger depth. `StrokeShares` maps the travel around the measured contact, allowing for the fitted length. The search weighs the midpoint and both extremes. The held hand follows the reachable portion of the stroke, using the same wrap across reversals. After brief loss it can retry on relative movement or a cooldown.
+- Set `StrokeRange` for a repeated stroke. Use shares of the fitted tube or metres of finger depth. `StrokeShares` maps the travel around the measured contact, allowing for the fitted length. The search weighs the midpoint and both extremes, and an arm that stops 15 mm short of one costs as much as an elbow swung out by 60 degrees: a relaxed arm that does most of the stroke is better than a twisted one that does all of it. It first lists every hand, by its best arm with the collarbone at rest, and then all arms of the best 24, and of the next 24 only if none of those will do: 5 calls as a rule. The held hand follows the reachable portion of the stroke, using the same wrap across reversals. After brief loss it can retry on relative movement or a cooldown.
   A planned grip may be 8 mm in a body past what each part may press in. Where there is none it is looked for once more up to 25 mm in, and at once
-  so after a loss. A held one has 5 mm more, so a breath at the edge doesn't drop it. Past that it is refused, never shown. Send the actual held position with the usual choices. Leave the range null for the original single-position search.
+  so after a loss: then the best one so far is taken after a quarter of a second, before the arm goes home. A held one has 5 mm more, so a breath at the edge doesn't drop it. Past that it is refused, never shown. Send the actual held position with the usual choices. Leave the range null for the original single-position search.
 - To favour one side, call `TubeToward` with `preferredRadial` just after `thumbToTip`. It points from the tube's axis
   toward the palm in the tube's common space. Its part along the tube drops out. With no direction left the grip is neutral.
   The search and both ends of a held stroke count the shorter turn to that side. Missing by 45 degrees costs as much as

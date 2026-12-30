@@ -231,10 +231,14 @@ public sealed partial class ArmGrasp {
     const int Limbs = 3, Arounds = 24, Swings = 25, Hooks = 6;
     // At 45 the palm lies along the skin about the opening. Straighter than the first, a finger has to bend back at its knuckle to draw out.
     static readonly float[] hooks = [15, 25, 35, 45, 60, 75];
-    // A tube held square across the palm leaves the wrist little to spare right in front of the body. One list each, the square one first
-    // and then in pairs. A list takes as long as so many queries.
-    static readonly float[] slants = [0, 15, -15, 30, -30];
-    const int ListQueries = 60;
+    // A tube held square across the palm leaves the wrist little to spare right in front of the body. The square one first and then in pairs.
+    // A planned stroke has more to gain from it, for all of its way.
+    static readonly float[] slants = [0, 15, -15, 30, -30], strokeSlants = [0, 22.5f, -22.5f, 45, -45];
+    bool Planned => StrokeRange != null && kind == Kind.Tube;
+    float[] Slants => Planned ? strokeSlants : slants;
+    // For a planned stroke so many hands are listed with all their arms at a time, and so many of those arms are looked at. A list takes as
+    // long as so many queries.
+    const int HandsBest = 24, ArmsBest = 1024, ListQueries = 60;
     static readonly Vector2[] collars = [new(0, 0), new(10, 0), new(-10, 0), new(0, 10), new(0, -10), new(10, 10), new(-10, -10), new(10, -10), new(-10, 10)];
     // The smallest first.
     static readonly Vector4[] climbs = [new(2, 0, 0, 0), new(-2, 0, 0, 0), new(0, 2, 0, 0), new(0, -2, 0, 0), new(0, 0, 2, 0), new(0, 0, -2, 0),
@@ -256,6 +260,8 @@ public sealed partial class ArmGrasp {
     const float Blend = .05f;   // metres from the pivot's line within which round counts from the body's front
     const float Past = 1000;    // what an arm past what may be kept costs, before how far past
     const float Directed = 4;   // missing the requested side by 45 degrees costs as much as swinging the elbow 90
+    const float Outer = 1;      // with either thumb: the palm 90 degrees round from the arm's own outer side costs that much
+    const float Relaxed = 60;   // ...as does the elbow so many degrees off where it goes by itself
 
     enum Kind { None, Tube, Finger }
 
@@ -265,12 +271,16 @@ public sealed partial class ArmGrasp {
     readonly (GraspSetting Setting, bool ToTip)[] option = new (GraspSetting, bool)[Arounds * Hooks * Swings * 9];
     readonly float[] cost = new float[Arounds * Hooks * Swings * 9];
     // Per hand of a search, which many arms share: what it costs to be in the body as it is, and its least room. NaN: not asked yet.
-    readonly float[] handCost = new float[Arounds * Hooks], handRoom = new float[Arounds * Hooks];
+    readonly float[] handCost = new float[slants.Length * Arounds * Hooks], handRoom = new float[slants.Length * Arounds * Hooks];
     Part[] leave = new Part[8];
     int leaveCount;
     int options, next, tries, gone; // tries: lists that came to nothing; gone: frames since the joints left the held hand no place
-    int slant;  // the list being searched
-    bool any;   // the joints allowed a hand at one of the slants so far
+    // The hands of a search, the most comfortable first, and which are listed with all their arms next. Below 0: not listed yet.
+    readonly (GraspSetting Setting, bool ToTip)[] hand = new (GraspSetting, bool)[slants.Length * Arounds * Hooks];
+    readonly float[] handEase = new float[slants.Length * Arounds * Hooks];
+    int hands, handNext;
+    int slant;  // the one listed, but for a planned stroke: that has them all in its list
+    bool any;   // the joints allowed an arm so far
     int pickup; // no arm at the ask: try the middle, then a short slide away
     bool searching, held, refused, built, again;
     float since, refusedAt, bestCost, foundAt;
@@ -394,7 +404,7 @@ public sealed partial class ArmGrasp {
             // Compare at the same place, even on a bend. Allow half a search step so a moving tube can still be taken.
             var now = Preferred(frame, weighed.At);
             if (now.HasValue != weighed.Around.HasValue || MathF.Abs(MathF.IEEERemainder((now - weighed.Around) ?? 0, 360)) > 180f / Arounds) {
-                if (searching) (built, slant) = (false, FirstSlant); // Only the lists are stale. A retry still counts as refused.
+                if (searching) Relist(); // Only the lists are stale. A retry still counts as refused.
                 else half = false;
             }
         }
@@ -520,6 +530,18 @@ public sealed partial class ArmGrasp {
         }
         var zero = Toward(frame, at, way);
         return MathF.Atan2(Vector3.Dot(across, Vector3.Cross(way, zero)), Vector3.Dot(across, zero)) / ArmRig.Degree;
+    }
+
+    // Where a palm lies on a tube with the arm relaxed: on the arm's own outer side, facing in as for a handshake, and round with the
+    // way it reaches. Counted as the choice of round is. Weight: less the more the tube itself runs that way, where any side is as good.
+    (float Angle, float Weight) OuterSide(in ArmFrame frame, float share) {
+        var (at, way, _) = tube!.At(share);
+        var reach = frame.ToBody(at) - frame.Shoulder;
+        reach = Vector3.Normalize(new Vector3(reach.X, 0, MathF.Max(reach.Z, 0) + Blend));
+        var outer = Vector3.Transform(Vector3.Cross(Vector3.UnitY, reach) * rig.Out, frame.Turn);
+        outer -= way * Vector3.Dot(outer, way);
+        var zero = Toward(frame, at, way);
+        return (MathF.Atan2(Vector3.Dot(outer, Vector3.Cross(way, zero)), Vector3.Dot(outer, zero)) / ArmRig.Degree, Outer * outer.LengthSquared());
     }
 
     /// <param name="told">How the hand lies, as another machine measured it; null: measured here.</param>
@@ -957,16 +979,23 @@ public sealed partial class ArmGrasp {
     // What is comfortable, as ArmSolver has it. The fingers play no part: the hand is not wrapped for it. An arm past what may be taken
     // but within what may be kept costs more the further past it is, so that it comes back; past that it costs more than any clear or
     // comfortable one gains.
-    float Cost(in GraspSetting s, in ArmPose pose, float? preferred) {
+    float Cost(in ArmFrame frame, in GraspSetting s, in ArmPose pose, float at, float? preferred) {
         if (!pose.Reaches) return 2 * Past;
         float keep = ArmLimits.Keep(pose.Angles).Most;
         if (!(keep <= 1)) return Past + 100 * MathF.Min(keep - 1, 5);
         var take = ArmLimits.Take(pose.Angles);
         float swing = (s.Swing - (float.IsFinite(PreferredSwing) ? Math.Clamp(PreferredSwing, -180, 180) : 0)) / 90, around = s.Around / 90;
-        // A free wrap can use either thumb. Prefer the side toward the shoulder over reaching round the back.
-        float turn = (kind == Kind.Tube && requestedTip == null ? 1f : .1f) * around * around;
-        if (preferred is float angle) {
-            float off = MathF.IEEERemainder(s.Around - angle, 360) / 90;
+        if (kind == Kind.Tube && requestedTip == null) {
+            // Any side and either thumb will do: the one that leaves shoulder, elbow and wrist the most relaxed.
+            var (angle, weight) = OuterSide(frame, at);
+            around = MathF.IEEERemainder(s.Around - angle, 360) / 90;
+            swing *= 90 / Relaxed;
+            return swing * swing + ArmLimits.WristOff(pose.Angles) + take.Shoulder * take.Shoulder + weight * around * around +
+                .1f * (s.Raise * s.Raise + s.Forward * s.Forward) / 64 + .3f * s.Slant * s.Slant / 900 + 20 * MathF.Max(take.Most - 1, 0);
+        }
+        float turn = .1f * around * around;
+        if (preferred is float asked) {
+            float off = MathF.IEEERemainder(s.Around - asked, 360) / 90;
             turn = Directed * off * off;
         }
         return swing * swing + take.Wrist * take.Wrist + .5f * take.Shoulder * take.Shoulder + turn +
@@ -981,14 +1010,15 @@ public sealed partial class ArmGrasp {
         if (!pose.Reaches) return $"{s}: out of reach";
         if (kind == Kind.Tube) Wrap(rig, frame, tube!, pose.WristAt, pose.Hand, ref grip);
         float price = InBody(frame, pose, grip, body, float.PositiveInfinity, float.NegativeInfinity, out float room);
-        return $"{s}: keep {ArmLimits.Keep(pose.Angles).Most:F2}, cost {Cost(s, pose, Preferred(frame, along)):F2} and {price:F2} for the body, room {room * 1000:F1} mm";
+        return $"{s}: keep {ArmLimits.Keep(pose.Angles).Most:F2}, cost {Cost(frame, s, pose, along, Preferred(frame, along)):F2} and {price:F2} for the body, room {room * 1000:F1} mm";
     }
 
     /// <summary>For a person to read: the choices the joints allow here, the one least in the body and the most comfortable ones.</summary>
     internal string Choices(in ArmFrame frame, IBodyClearance body, int show, out float least) {
         searching = false;
         (along, back) = (asked, 0);
-        Search(frame, body, 0);
+        do Search(frame, body, 0);
+        while (searching && !built);
         var grips = new Dictionary<(float, bool), Grip>();
         least = float.NegativeInfinity;
         int best = 0;
@@ -1020,11 +1050,33 @@ public sealed partial class ArmGrasp {
     }
 
     // A held hand keeps its slant: another arm for it is no reason to turn the palm.
-    int FirstSlant => held ? Math.Max(Array.IndexOf(slants, setting.Slant), 0) : 0;
-    // Once both ways of a slant are done, another is only for a hand in the body or one that goes round to the far side of what was asked.
-    bool MoreSlants(in ArmFrame frame) => kind == Kind.Tube && !held && slant < slants.Length - 1 && Within(frame) &&
-        !(slant % 2 == 0 && float.IsFinite(bestCost) && foundRoom >= StrokeFloor &&
+    int FirstSlant => held ? Math.Max(Array.IndexOf(Slants, setting.Slant), 0) : 0;
+    // Without a plan, once both ways of a slant are done, another is only for a hand in the body or one that goes round to the far side of
+    // what was asked.
+    bool MoreSlants(in ArmFrame frame) => !Planned && kind == Kind.Tube && !held && slant < Slants.Length - 1 && Within(frame) &&
+        !(slant % 2 == 0 && float.IsFinite(bestCost) && foundRoom >= StrokeClose &&
           !(MathF.Abs(MathF.IEEERemainder((found.Setting.Around - weighed.Around) ?? 0, 360)) > 90));
+
+    void Relist() => (built, hands, handNext, slant, any, bestCost) = (false, -1, 0, FirstSlant, false, float.PositiveInfinity);
+
+    // The same hands from the first again: how deep in a body they may be has changed.
+    void Retry() => (searching, built, handNext) = (true, false, 0);
+
+    // On to the next hands, the next slant, or a short slide away. False: there's nothing left.
+    bool Next(in ArmFrame frame) {
+        built = false;
+        if (handNext < hands) return true;
+        if (MoreSlants(frame)) {
+            (slant, hands, handNext) = (slant + 1, -1, 0);
+            return true;
+        }
+        // Some arms can hold here but cannot take hold here with the reserve for moving.
+        // On a sliding grip, also try either side of the ask.
+        if (any || kind != Kind.Tube || held || pickup >= (StrokeRange != null ? 2 : tube!.Sliding ? 3 : 1)) return false;
+        pickup++;
+        Relist();
+        return true;
+    }
 
     // A tube further off than the arm is long: no slant brings it nearer, so it's refused as soon as without them.
     bool Within(in ArmFrame frame) {
@@ -1033,63 +1085,89 @@ public sealed partial class ArmGrasp {
     }
 
     ArmState Search(in ArmFrame frame, IBodyClearance body, int queries) {
+        if (!searching) {
+            (searching, pickup, tries) = (true, 0, 0);
+            Relist();
+        }
         while (true) {
             int used = Queries;
-            var state = SearchSlant(frame, body, queries);
+            var state = ArmState.Searching;
+            Place();
+            if (built) state = Pick(frame, body, queries);
+            else {
+                // (for a planned stroke the hands of all slants are a list of their own)
+                bool ready = hands >= 0 || !Planned;
+                if (hands < 0) ListHands(frame);
+                if (ready) ListArms(frame);
+            }
             if (state != ArmState.Searching || slant == FirstSlant) return state;
             queries -= Queries - used + ListQueries;
             if (queries <= 0) return state;
         }
     }
 
-    ArmState SearchSlant(in ArmFrame frame, IBodyClearance body, int queries) {
-        if (!searching) (searching, built, pickup, tries, slant) = (true, false, 0, 0, FirstSlant);
+    void Place() {
         if (StrokeRange != null) along = StrokeStart;
         else if (pickup == 1) along = .5f;
         else if (pickup >= 2) {
             float step = MathF.Min(.25f, Unit(Far));
             along = Math.Clamp(asked + (pickup == 2 ? step : -step), 0, 1);
         }
-        if (!built) {
-            // Every choice the joints allow, the most comfortable first. No body query.
-            options = 0;
-            if (slant == FirstSlant) (any, bestCost) = (false, float.PositiveInfinity);
-            weighed = (along, Preferred(frame, along));
-            // A regrip can move the elbow and palm, but mustn't turn a held hand over mid-stroke.
-            bool either = kind == Kind.Tube && requestedTip == null && !held;
-            int shapes = kind == Kind.Finger ? Hooks : either ? 2 : 1;
+    }
+
+    // Every hand, by its most comfortable arm with the collar at rest. No body query.
+    void ListHands(in ArmFrame frame) {
+        hands = 0;
+        weighed = (along, Preferred(frame, along));
+        // A regrip can move the elbow and palm, but mustn't turn a held hand over mid-stroke.
+        bool either = kind == Kind.Tube && requestedTip == null && !held;
+        int shapes = kind == Kind.Finger ? Hooks : either ? 2 : 1;
+        int last = Planned && Within(frame) ? Slants.Length - 1 : slant;
+        for (int l = slant; l <= last; l++)
             for (int a = 0; a < Arounds; a++)
                 for (int k = 0; k < shapes; k++) {
                     if (either) toTip = k == 0;
                     Grip grip = default;
-                    var hand = new GraspSetting((a - Arounds / 2) * 360f / Arounds, kind == Kind.Finger ? hooks[k] : 0, 0, 0, 0, slants[slant]);
-                    if (!Hand(frame, hand, out var wrist, out var turn, ref grip, false)) continue;
-                    foreach (var c in collars)
-                        for (int i = 0; i < Swings; i++) {
-                            var s = hand with { Swing = (i - Swings / 2) * 10, Raise = c.X, Forward = c.Y };
-                            var pose = ArmPose.Build(rig, frame, wrist, turn, new(0, s.Swing, s.Raise, s.Forward));
-                            if (!Easy(pose)) continue;
-                            option[options] = (s, toTip);
-                            cost[options++] = Cost(s, pose, weighed.Around);
-                        }
+                    var s = new GraspSetting((a - Arounds / 2) * 360f / Arounds, kind == Kind.Finger ? hooks[k] : 0, 0, 0, 0, Slants[l]);
+                    if (!Hand(frame, s, out var wrist, out var turn, ref grip, false)) continue;
+                    // (one that needs the collar's help comes after all the others)
+                    float ease = Past + hands;
+                    for (int i = 0; i < Swings && Planned; i++) {
+                        var pose = ArmPose.Build(rig, frame, wrist, turn, new(0, (i - Swings / 2) * 10, 0, 0));
+                        if (Easy(pose)) ease = MathF.Min(ease, Cost(frame, s with { Swing = (i - Swings / 2) * 10 }, pose, along, weighed.Around));
+                    }
+                    hand[hands] = (s, toTip);
+                    handEase[hands++] = ease;
                 }
-            // Some arms can hold here but cannot take hold here with the reserve for moving.
-            // On a sliding grip, also try either side of the ask, one list per frame.
-            any |= options > 0;
-            if (options == 0 && MoreSlants(frame)) {
-                slant++;
-                return ArmState.Searching;
-            }
-            if (!any && kind == Kind.Tube && !held && pickup < (StrokeRange != null ? 2 : tube!.Sliding ? 3 : 1)) {
-                (slant, pickup) = (0, pickup + 1);
-                return ArmState.Searching;
-            }
-            Array.Sort(cost, option, 0, options);
-            if (StrokeRange != null) RankStroke(frame);
-            Array.Fill(handCost, float.NaN);
-            (next, built) = (0, true);
-            return ArmState.Searching;
+        Array.Sort(handEase, hand, 0, hands);
+    }
+
+    // Every arm the joints allow the next hands, the most comfortable first. No body query.
+    void ListArms(in ArmFrame frame) {
+        options = 0;
+        for (int end = Planned ? Math.Min(hands, handNext + HandsBest) : hands; handNext < end; handNext++) {
+            Grip grip = default;
+            (var at, toTip) = hand[handNext];
+            if (!Hand(frame, at, out var wrist, out var turn, ref grip, false)) continue;
+            foreach (var c in collars)
+                for (int i = 0; i < Swings; i++) {
+                    var s = at with { Swing = (i - Swings / 2) * 10, Raise = c.X, Forward = c.Y };
+                    var pose = ArmPose.Build(rig, frame, wrist, turn, new(0, s.Swing, s.Raise, s.Forward));
+                    if (!Easy(pose)) continue;
+                    option[options] = (s, toTip);
+                    cost[options++] = Cost(frame, s, pose, along, weighed.Around);
+                }
         }
+        any |= options > 0;
+        if (options == 0 && Next(frame)) return;
+        Array.Sort(cost, option, 0, options);
+        if (StrokeRange != null) RankStroke(frame);
+        if (Planned) options = Math.Min(options, ArmsBest);
+        Array.Fill(handCost, float.NaN);
+        (next, built) = (0, true);
+    }
+
+    ArmState Pick(in ArmFrame frame, IBodyClearance body, int queries) {
         // The most comfortable clear one, or the one whose comfort and being in the body together cost least, as while it is held: once no
         // other can be better, however clear. Every choice tried counts as a query too, so that ones failing before any query still end the call.
         // A replacement has to leave a little room for sway. The old arm has already used some queries to stay held.
@@ -1101,7 +1179,7 @@ public sealed partial class ArmGrasp {
             float at = cost[next++];
             // Opposite wraps at the same angle have different wrists and different clearances.
             int shape = kind == Kind.Finger ? Array.IndexOf(hooks, s.Knuckle) : toTip ? 0 : 1;
-            int h = ((int)MathF.Round(s.Around * Arounds / 360) + Arounds / 2) * Hooks + shape;
+            int h = (Array.IndexOf(Slants, s.Slant) * Arounds + (int)MathF.Round(s.Around * Arounds / 360) + Arounds / 2) * Hooks + shape;
             if (handRoom[h] < floor && !float.IsNaN(handCost[h]) || at + handCost[h] >= bestCost) {
                 tried--;
                 continue;
@@ -1130,11 +1208,8 @@ public sealed partial class ArmGrasp {
             at += clear ? Worth : price;
             if (room >= floor && at < bestCost) (found, bestCost, foundAt, foundRoom) = (option[next - 1], at, along, MathF.Min(room, handRoom[h]));
         }
-        if (MoreSlants(frame)) {
-            (built, slant) = (false, slant + 1);
-            return ArmState.Searching;
-        }
-        return float.IsFinite(bestCost) ? Begin(frame, body) : Refuse();
+        if (float.IsFinite(bestCost) && !MoreSlants(frame)) return Begin(frame, body);
+        return Next(frame) ? ArmState.Searching : Refuse();
     }
 
     ArmState Refuse() {
@@ -1173,7 +1248,7 @@ public sealed partial class ArmGrasp {
             if (!Fits(frame, body, found, along) || !Ends(frame, body, found)) return Refuse();
             previous = setting;
         } else if (!Nearest(frame, found, was, to, Unit(Far))) {
-            (built, slant) = (false, 0);
+            Relist();
             return ++tries < 4 ? ArmState.Searching : Refuse();
         }
         if (!held) {
@@ -1283,7 +1358,7 @@ public sealed partial class ArmGrasp {
         float here = along;
         along = at;
         var pose = Bare(frame, s, out var grip);
-        float sum = Cost(s, pose, preferred);
+        float sum = Cost(frame, s, pose, at, preferred);
         if (sum < Past) sum += InBody(frame, pose, kind == Kind.Tube ? Pose.Grip : grip, body, upTo - sum, float.NegativeInfinity, out _);
         along = here;
         return sum;
