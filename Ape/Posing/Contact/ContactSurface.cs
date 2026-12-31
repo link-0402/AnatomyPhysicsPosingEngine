@@ -6,7 +6,10 @@ namespace Ape.Posing;
 /// A spot on a body surface in the posed actor's model space: where it is, the normal over the patch around it (for a palm to lie flat on),
 /// how far it lies from the query, and whose it is (the actor's object index and the bone with the most weight there).
 /// </summary>
-public readonly record struct ContactSpot(Vector3 Point, Vector3 Normal, float Distance, int Actor, string Bone);
+public readonly record struct ContactSpot(Vector3 Point, Vector3 Normal, float Distance, int Actor, string Bone)
+{
+    internal bool Hair { get; init; }
+}
 
 /// <summary>
 /// A <see cref="BodySurface"/> (world space) seen from one actor's model space, as a hand drag's solve works in it: points go out through
@@ -46,12 +49,22 @@ public sealed class ContactSurface : IArmObstacle
     public float Model(float metres) => metres / Scale;
 
     /// <summary>The outer layer's closest spot to <paramref name="point"/> (model space) within <paramref name="max"/> model units, with its patch normal; null when there is none.</summary>
-    public ContactSpot? Closest(Vector3 point, float max)
+    public ContactSpot? Closest(Vector3 point, float max) => Spot(Surface.Closest(Vector3.Transform(point, World), max * Scale));
+
+    // A strand over clothing should not intercept a drag. A direct pick can still target hair.
+    internal ContactSpot? ClosestForDrag(Vector3 point, float max)
     {
-        if (Surface.Closest(Vector3.Transform(point, World), max * Scale) is not { } spot)
+        var at = Vector3.Transform(point, World);
+        return Spot(Surface.ClosestSkin(at, max * Scale) ?? Surface.ClosestHair(at, max * Scale));
+    }
+
+    private ContactSpot? Spot(SurfacePoint? found)
+    {
+        if (found is not { } spot)
             return null;
         var normal = Back(Surface.PatchNormal(spot, PatchRadius));
-        return normal == Vector3.Zero ? null : new ContactSpot(Vector3.Transform(spot.Point, back), normal, spot.Distance / Scale, spot.Actor, spot.Bone);
+        return normal == Vector3.Zero ? null : new ContactSpot(Vector3.Transform(spot.Point, back), normal, spot.Distance / Scale, spot.Actor, spot.Bone)
+            { Hair = Surface.IsHair(spot.Triangle) };
     }
 
     /// <summary>How far from a picked point (<see cref="At"/>) its spot may lie, world metres.</summary>
