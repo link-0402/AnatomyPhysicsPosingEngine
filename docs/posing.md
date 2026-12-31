@@ -1536,8 +1536,14 @@ drag.Keep();   // pose is the one shown
   letting go rarely turns a hand that lay still (about 1 in 100 by over 20 degrees), but for a finger or the palm that would stay in a body.
 - **A whole arm solves only the drag itself.** From there its limb alone takes the palm to the skin, lifts it for a finger and backs it out, the elbow swung aside if need be; the whole arm solves again where
   that doesn't get there or the elbow would lie in a body.
-- **Fingers open as a hand's do** (`FingerBack`): a curled one comes straight first, all its joints together, and only a straight one bends back, the base joint up to 30°, the middle one 5
-  and the end one 10. The joint ranges (`JointLimits`) allow 40 at each and stay as they are, for poses. A joint the drag began further back with keeps that. While dragging it is the same.
+- **On release or placement, each finger and the thumb wrap from the knuckle out.** Each free joint turns until its own or a later segment meets the surface.
+  The solver checks six points per segment, including the estimated pad carried by the last bone's rotation. An 8 mm radius approximates the finger.
+  The solver leaves 0.6 mm for curvature between samples. If a ridge stops a finger short, the last two joints can bend around it.
+  Pressed allows 3 mm of compression. Locked joints keep their local turns.
+  When thumb flexion alone misses, both joints can swing sideways and the root can roll. Hair counts for the fingers only if the palm landed on hair.
+  With Natural or Loose, if a fold still cuts into a free finger, the palm can lift by the overlap plus the margin when this at least halves the overlap and keeps the touching fingers in contact.
+- While dragging, fingers open together to avoid a deep crossing. `FingerBack` limits backward bending to 30° at the base joint, 5° at the middle and 10° at the end.
+  A joint already further back can keep its starting angle.
 - **A flat palm leans for what lies under the whole hand** (up to 30°, `MaxLean`), not only under its middle: in a fold, or before a rise, it tips back as little as brings its heel, its knuckles
   and straight fingers out. The gap is still the middle's.
 - **Of the turns a palm can take, one that strains the wrist or would dig straight fingers in loses.** A wrist costs nothing within half of each of its ranges.

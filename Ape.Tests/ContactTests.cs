@@ -48,6 +48,7 @@ static class ContactTests
         HangingArmAgainstTheSurface();
         DepthOfAHand();
         PalmFromBones();
+        PadsFollowLastJoint();
         Settles();
         FitSetsTheGap();
         SlidesIntoReach();
@@ -980,6 +981,19 @@ static class ContactTests
         Check("under the hair the skin's depth counts", MathF.Abs(HandDepth.Of(palm, Whole.Pose, Here(shell, On(Ball(centre, .03f), "j_kao"))).Depth - .03f) < .001f);
         var at = centre + new Vector3(0, 0, .06f);
         Check("a hand may still land on hair", Surface(shell).Closest(at, .01f) != null && Surface(shell).ClosestSkin(at, .01f) == null);
+        // A strand beside the picked skin has two sides. Passing behind it must not open the thumb.
+        var chest = Here(OwnTorso);
+        var settled = OnChestWith(chest).Pose;
+        var tip = PalmRig.Points(palm.Fingers.Chains[0], settled)[^1];
+        var over = chest.Closest(tip, .05f)!.Value.Normal;
+        var strand = On(Ball(tip + over * .007f, .012f), "j_kao", hair: true);
+        var covered = OnChestWith(Here(OwnTorso, strand));
+        Check("a thumb resting on the chest stays there under a strand of hair",
+            covered.Result.Touching.Contains("thumb") && Near(tip, PalmRig.Points(palm.Fingers.Chains[0], covered.Pose)[^1]));
+        var overChest = Here(OwnTorso, new Shell(hair, 0, TorsoBone, true));
+        var nearHair = new Vector3(0, 1.25f, .17f);
+        Check("a drag reaches skin under hair while a direct pick still takes the hair",
+            overChest.ClosestForDrag(nearHair, .06f) is { Hair: false } && overChest.At(nearHair) is { Hair: true });
     }
 
     static readonly Matrix4x4 FarOut = Matrix4x4.CreateScale(.85f) * Matrix4x4.CreateRotationY(.7f) * Matrix4x4.CreateTranslation(310, 12, -295);
@@ -1158,6 +1172,25 @@ static class ContactTests
                 touching.All(d => result.Touching.Contains(d.Finger.ToString().ToLowerInvariant())), string.Join(", ", depths.Select(d => $"{d.Finger} {Mm(d.Depth)}")));
         }
         return (result, settled);
+    }
+
+    static void PadsFollowLastJoint()
+    {
+        var rig = PosingTests.Hanging.Value;
+        var palm = PalmRig.For(rig.Rig, "j_te_r")!;
+        foreach (var chain in palm.Fingers.Chains)
+        {
+            var pose = rig.Rig.RestModel();
+            var last = chain.Bones[^1];
+            var tip = PalmRig.Points(chain, pose)[^1];
+            var joint = pose[last];
+            var rotation = Quaternion.CreateFromAxisAngle(chain.BendAxes[^1], .6f);
+            pose[last] = joint with { Rotation = joint.Rotation * rotation };
+            var bent = PalmRig.Points(chain, pose)[^1];
+            var expected = Vector3.Transform(tip - joint.Position, joint.Rotation * rotation * Quaternion.Inverse(joint.Rotation));
+            Check($"{chain.Finger} pad follows its last joint on the recorded hand",
+                Vector3.Distance(bent, tip) > .003f && Near(bent, joint.Position + expected));
+        }
     }
 
     static void Settles()
@@ -1347,6 +1380,8 @@ static class ContactTests
     static void ThumbOutOfAHill()
     {
         var (at, up, aside) = Knuckle();
+        // The free thumb can now clear the hill before lift-out. Hold it still for the obstructed control.
+        var thumb = PalmRig.For(Whole.Rig, "j_te_l")!.Fingers.Chains[0].Bones;
         foreach (var (actor, scaled) in new[] { (0, false), (1, false), (1, true) })
         {
             int settled = 0, named = 0, deepBefore = 0, wrong = 0;
@@ -1357,7 +1392,7 @@ static class ContactTests
                     {
                         var hill = new Shell(Hilly(at + aside * along - up * .012f, height, wide), actor);
                         var surface = scaled ? Out(hill) : Here(hill);
-                        if (OnChestWith(surface, liftBudget: 0).Result is { InsideFinger: not null } or { Lifted: > 0 }) deepBefore++;
+                        if (OnChestWith(surface, thumb.Contains, liftBudget: 0).Result is { InsideFinger: not null } or { Lifted: > 0 }) deepBefore++;
                         var (result, _, deep) = OnChestWith(surface);
                         if (result.OutOfReach || !result.Snapped) continue;
                         settled++;
@@ -1366,7 +1401,7 @@ static class ContactTests
                         if (result.Lifted > HandContactDrag.MaxPalmLift || MathF.Abs(result.Gap!.Value - result.TargetGap - result.Lifted) > .002f || result.Touching.Length < 3) wrong++;
                     }
             Check($"a thumb beside a hill of {(actor == 0 ? "its own chest" : "a partner's")}{(scaled ? " at 0.85" : "")}: out of it, the palm at its gap or as far off as it says", settled > 20 && named == 0 && deepBefore > 0 && wrong == 0 &&
-                worst <= HandContactDrag.TipInside, $"{settled} settled, {deepBefore} not out at their gap with no time to lift, {named} with it, {Mm(worst)} deep at most, {wrong} off their gap or the body");
+                worst <= HandContactDrag.TipInside, $"{settled} settled, {deepBefore} obstructed with the thumb locked, {named} still inside when free, {Mm(worst)} deep at most, {wrong} off their gap or the body");
         }
     }
 

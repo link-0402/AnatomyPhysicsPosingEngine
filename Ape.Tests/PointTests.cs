@@ -16,6 +16,87 @@ static class PointTests
         Dressed(check);
         HumanBody(check);
         Windings(check);
+        Hems(check);
+        Kept(check);
+    }
+
+    // Skin that goes on under cloth, in one piece with it: what is hidden is told from what is bare right up to the hem, and neither has a hole.
+    static void Hems(Action<string, bool, string> check)
+    {
+        Vector3 size = new(.12f, .30f, .11f);
+        var parts = Synthetic.Globes((default, size), (default, size + new Vector3(.006f)));
+        var body = new BodyData(parts.Bones.ToArray(), parts.Positions.ToArray(), [.. parts.Positions.ToArray().Select((_, v) => parts.Weights(v).ToArray())],
+            [new("skin"), new("shirt", PieceMode.Barrier, Layer.Clothing)],
+            [parts.Faces(0).ToArray(), [.. parts.Faces(1).ToArray().Where(t => MathF.Abs(parts.Positions[t.A].Y + parts.Positions[t.B].Y + parts.Positions[t.C].Y) < .45f)]]).Joined();
+        var exact = new RigidSurface(new BodySnapshot(new BodyPose(0, body, [.. body.Bones.ToArray().Select(b => b.Reference)], Vector3.One, I)));
+        var layout = PointLayout.For(body, .01f);
+        var samples = Enumerable.Range(0, layout.Samples.Count).Select(i =>
+        {
+            var at = Vector4.Zero;
+            for (int k = layout.Samples.First[i]; k < layout.Samples.First[i + 1]; k++) at += layout.Samples.At[k];
+            return (At: new Vector3(at.X, at.Y, at.Z) / at.W, Inner: layout.Depth[i] < 0);
+        }).ToArray();
+        var way = new Vector3[body.Positions.Length];
+        foreach (var t in body.Faces(0))
+        {
+            var n = Vector3.Cross(body.Positions[t.B] - body.Positions[t.A], body.Positions[t.C] - body.Positions[t.A]);
+            (way[t.A], way[t.B], way[t.C]) = (way[t.A] + n, way[t.B] + n, way[t.C] + n);
+        }
+        int bare = 0, hidden = 0, holes = 0;
+        for (int v = 0; v < way.Length; v++)
+        {
+            if (!(way[v].LengthSquared() > 0)) continue;
+            var over = Vector3.Normalize(way[v]) * .002f;
+            float above = MathF.Abs(exact.WindingAt(0, 0, body.Positions[v] + over, default, true, out _)), below = MathF.Abs(exact.WindingAt(0, 0, body.Positions[v] - over, default, true, out _));
+            if (below < .85f || above is > .65f and < .85f) continue; // (too close to call)
+            bool inner = above > .75f;
+            (bare, hidden) = inner ? (bare, hidden + 1) : (bare + 1, hidden);
+            if (!samples.Any(s => s.Inner == inner && Vector3.DistanceSquared(s.At, body.Positions[v]) <= .01001f * .01001f)) holes++;
+        }
+        check("points: skin is sampled without a hole under cloth, beside its hem and bare", bare > 100 && hidden > 100 && holes == 0,
+            $"{holes} of {bare} bare and {hidden} hidden spots without a sample, {samples.Count(s => s.Inner)} of {samples.Length} samples hidden");
+    }
+
+    static bool Same(PointLayout a, PointLayout b)
+    {
+        static bool Bits<T>(T[] x, T[] y) where T : unmanaged =>
+            System.Runtime.InteropServices.MemoryMarshal.AsBytes(x.AsSpan()).SequenceEqual(System.Runtime.InteropServices.MemoryMarshal.AsBytes(y.AsSpan()));
+        static bool Points(PointLayout.Rigged x, PointLayout.Rigged y) => Bits(x.First, y.First) && Bits(x.Bone, y.Bone) && Bits(x.At, y.At) && Bits(x.Way, y.Way);
+        return a.Inner == b.Inner && Bits(a.Bones, b.Bones) && a.Patches.SequenceEqual(b.Patches) && Bits(a.Ball, b.Ball) && Bits(a.Depth, b.Depth) && Points(a.Samples, b.Samples) && Points(a.Guards, b.Guards);
+    }
+
+    // The same skin made into a body anew isn't built again; one that differs in anything is.
+    static void Kept(Action<string, bool, string> check)
+    {
+        KeptLayouts.Clear();
+        var from = Synthetic.Sphere().Snapshot.Bodies[0].Body;
+        BodyData Made(Func<Bone[], Bone[]>? bones = null, Action<Vector3[]>? at = null, Action<Influence[][]>? weights = null, Func<Triangle[], Triangle[]>? faces = null, PieceMode? mode = null, int region = 0)
+        {
+            var (positions, all) = (from.Positions.ToArray(), Enumerable.Range(0, from.Positions.Length).Select(v => from.Weights(v).ToArray()).ToArray());
+            at?.Invoke(positions);
+            weights?.Invoke(all);
+            var rig = from.Bones.ToArray();
+            rig = bones?.Invoke(rig) ?? rig;
+            var skin = from.Faces(0).ToArray();
+            return new(rig, positions, all, [from.Pieces[0] with { Mode = mode ?? from.Pieces[0].Mode }], [faces?.Invoke(skin) ?? skin], [.. Enumerable.Repeat(region, rig.Length)]);
+        }
+        var original = Made();
+        var first = PointLayout.For(original, .01f);
+        var copies = Enumerable.Range(0, 8).Select(_ => Made()).ToArray();
+        var redraws = copies.AsParallel().Select(b => PointLayout.For(b, .01f)).ToArray();
+        check("points: redraws share samples and guards but keep their own identity",
+            redraws.Append(first).Distinct().Count() == copies.Length + 1 && redraws.All(l => l.Samples == first.Samples && l.Guards == first.Guards), "");
+        Bone[] More(Bone[] b) => [.. b, new("more", 0, I)];
+        var others = new (string Name, BodyData Body)[] {
+            ("a vertex", Made(at: p => p[3] *= 1.0001f)), ("a bone's rest", Made(bones: b => [.. b[..^1], b[^1] with { Reference = b[^1].Reference * Matrix4x4.CreateTranslation(0, .001f, 0) }])),
+            ("another bone", Made(bones: More)), ("a face less", Made(faces: f => f[1..])), ("the mode", Made(mode: PieceMode.Barrier)), ("the region", Made(region: 1)) };
+        var same = others.Where(o => PointLayout.For(o.Body, .01f).Samples == first.Samples).Select(o => o.Name).ToArray();
+        check("points: changes to geometry, rig, regions or spacing require a new layout", same.Length == 0 && PointLayout.For(Made(), .02f).Samples != first.Samples, string.Join(", ", same));
+        BodyData Weighted(float share) => Made(bones: More, weights: w => w[5] = [new(0, share), new(from.Bones.Length, 1 - share)]);
+        check("points: weights alone invalidate the layout", PointLayout.For(Weighted(.5f), .01f).Samples != PointLayout.For(Weighted(.75f), .01f).Samples, "");
+        for (int i = 0; i < KeptLayouts.Most; i++) PointLayout.For(Made(at: p => p[0] *= 1 + .001f * (i + 1)), .02f);
+        var anew = PointLayout.For(Made(), .01f);
+        check("points: eviction preserves live bodies and rebuilding gives identical samples", PointLayout.For(original, .01f) == first && anew.Samples != first.Samples && Same(anew, first), "");
     }
 
     // The estimate a layout is built with, against the exact winding number: closed, and with a hole cut into it.
@@ -29,20 +110,33 @@ static class PointTests
         foreach (var (name, body) in new[] { ("human", human), ("sphere with a hole", open) })
         {
             var exact = new RigidSurface(new BodySnapshot(new BodyPose(0, body, body.Bones.ToArray().Select(b => b.Reference).ToArray(), Vector3.One, I)));
-            var estimate = new RestWinding(body, 0);
+            using var estimate = new RestWinding(body, 0);
             var low = body.Positions.ToArray().Aggregate(Vector3.Min);
             var high = body.Positions.ToArray().Aggregate(Vector3.Max);
             var random = new Random(3);
-            float worst = 0;
+            var neighbours = new Random(4);
+            float worst = 0, apart = 0;
             int part = 0;
+            Span<Vector3> beside = new Vector3[11], same = new Vector3[11];
+            Span<float> sizes = new float[11];
             for (int i = 0; i < 4000; i++)
             {
                 var p = low + (high - low) * (new Vector3(random.NextSingle(), random.NextSingle(), random.NextSingle()) * 1.2f - new Vector3(.1f));
                 float w = MathF.Abs(exact.WindingAt(0, 0, p, default, true, out float bound));
                 if (bound > .01f) continue;
                 if (w is > .1f and < .9f) part++;
-                worst = MathF.Max(worst, MathF.Abs(estimate.At(p) - w));
+                float scalar = estimate.At(p);
+                worst = MathF.Max(worst, MathF.Abs(scalar - w));
+                // Many in one walk: this one with others round it, and only this one.
+                foreach (ref var other in beside) other = p + new Vector3(neighbours.NextSingle(), neighbours.NextSingle(), neighbours.NextSingle()) * .02f;
+                beside[i % beside.Length] = p;
+                estimate.At(beside, 1, sizes);
+                worst = MathF.Max(worst, MathF.Abs(sizes[i % beside.Length] - w));
+                same.Fill(p);
+                estimate.At(same, 1, sizes);
+                foreach (float size in sizes) apart = MathF.Max(apart, MathF.Abs(size - scalar));
             }
+            check($"points: ...and the same for many points at once as for one, {name}", apart < 1e-3f, $"{apart:E1} apart at most");
             check($"points: the quick winding number is near the exact one, {name}", worst < RestWinding.Slack && (name == "human" || part > 100),
                 $"off by {worst:F3} at most, {part} points part way");
         }

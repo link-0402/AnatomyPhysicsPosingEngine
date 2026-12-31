@@ -181,7 +181,7 @@ public static partial class HandShapes
         degrees == 0 || !(axis.LengthSquared() > 1e-12f) ? rotation : rotation * Quaternion.CreateFromAxisAngle(Vector3.Normalize(axis), degrees * MathF.PI / 180);
 
     /// <summary>The signed angle in degrees, -180 to 180, that <paramref name="turn"/> turns about <paramref name="axis"/>.</summary>
-    private static float Twist(Quaternion turn, Vector3 axis)
+    internal static float Twist(Quaternion turn, Vector3 axis)
     {
         if (turn.W < 0)
             turn = -turn;
