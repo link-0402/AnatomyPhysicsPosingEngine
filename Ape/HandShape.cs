@@ -35,15 +35,17 @@ public sealed class HandShape {
     public ReadOnlySpan<(Vector3 Heel, Vector3 Knuckles)> PalmAtRest => palmRest;
     public int HandBone { get; }
 
-    readonly record struct Source(Bone[] Bones, Func<int, Vector3> At, Func<int, IEnumerable<Influence>> Weights, IEnumerable<(Triangle Face, bool Skin)> Faces);
+    delegate ReadOnlySpan<Influence> Holds(int vertex);
+    readonly record struct Source(Bone[] Bones, int Vertices, Func<int, Vector3> At, Holds Weights, IEnumerable<(Triangle Face, bool Skin)> Faces);
 
     /// <summary>Null for a body without this hand's bones.</summary>
     internal static HandShape? Measure(BodyData body, bool left) {
-        var faces = Enumerable.Range(0, body.Pieces.Length).SelectMany(p => {
-            bool skin = body.Pieces[p].Layer == Layer.Skin;
-            return body.Faces(p).ToArray().Select(t => (t, skin));
-        });
-        return From(new Source(body.Bones.ToArray(), v => body.Positions[v], v => body.Weights(v).ToArray(), faces), left);
+        return From(new Source(body.Bones.ToArray(), body.Positions.Length, v => body.Positions[v], body.Weights, Faces()), left);
+
+        IEnumerable<(Triangle, bool)> Faces() {
+            for (int p = 0; p < body.Pieces.Length; p++)
+                for (int t = 0; t < body.Faces(p).Length; t++) yield return (body.Faces(p)[t], body.Pieces[p].Layer == Layer.Skin);
+        }
     }
 
     /// <summary>Rings and the like are left out, and long nails where the finger has skin.</summary>
@@ -51,10 +53,15 @@ public sealed class HandShape {
         var faces = body.Meshes.Where(m => m.Cover is Cover.Skin or Cover.Cloth or Cover.Fur).SelectMany(m =>
             Enumerable.Range(m.FirstCorner / 3, m.CornerCount / 3).Select(t =>
                 (new Triangle(body.Corners[t * 3], body.Corners[t * 3 + 1], body.Corners[t * 3 + 2]), m.Cover == Cover.Skin)));
-        return From(new Source(body.Bones, v => body.Rest[v], Weights, faces), left);
+        var one = new Influence[CharacterBody.Slots];
+        return From(new Source(body.Bones, body.Rest.Length, v => body.Rest[v], Weights, faces), left);
 
-        IEnumerable<Influence> Weights(int v) => Enumerable.Range(v * CharacterBody.Slots, CharacterBody.Slots)
-            .Where(k => body.SkinWeights[k] > 0).Select(k => new Influence(body.SkinBones[k], body.SkinWeights[k] / 255f));
+        ReadOnlySpan<Influence> Weights(int v) {
+            int count = 0;
+            for (int k = v * CharacterBody.Slots; k < (v + 1) * CharacterBody.Slots; k++)
+                if (body.SkinWeights[k] > 0) one[count++] = new(body.SkinBones[k], body.SkinWeights[k] / 255f);
+            return one.AsSpan(0, count);
+        }
     }
 
     static HandShape? From(Source source, bool left) {
@@ -117,6 +124,7 @@ public sealed class HandShape {
             (carrier[f * 2], carrier[f * 2 + 1]) = (first[f], second[f] < 0 ? first[f] : second[f]);
         }
         for (int i = 0; i < rest.Length; i++) rest[i] = new(Rest(Limbs[i].A), Rest(Limbs[i].B), Limbs[i].RadiusA, Limbs[i].RadiusB);
+        foreach (var points in skin.Concat(cloth)) points.Dispose();
 
         Vector3 Rest(Vector3 p) => wrist + Vector3.Transform(p, ArmRig.Turn(bones[hand].Reference));
 
@@ -128,26 +136,40 @@ public sealed class HandShape {
         // How deep the palm is there: its skin, or all there is where the skin doesn't cover the place, as with gloves.
         float Depth(int strip, float from, float to, float usual) {
             float half = MathF.Abs(little - index) / 3;
-            var bare = Front(skin[PalmPart]);
-            bool covered = bare.Concat(Front(skin[Ball])).Select(p => (p.X > (from + to) / 2, p.Y > 0)).Distinct().Count() == 4;
-            float[] depths = [.. (covered ? bare : bare.Concat(Front(cloth[PalmPart]))).Select(p => p.Z)];
-            return depths.Length < 12 ? usual * length : Share(depths, .96f);
+            using PooledList<float> depths = new(), aside = new();
+            // Which quarters of the place have skin.
+            int quarters = Front(skin[PalmPart], depths) | Front(skin[Ball], aside);
+            if (quarters != 15) Front(cloth[PalmPart], depths);
+            return depths.Count < 12 ? usual * length : Share(depths.Span, .96f);
 
-            List<Vector3> Front(List<Vector3> points) => [.. points
-                .Select(p => new Vector3(Vector3.Dot(p, way) / length, Vector3.Dot(p, across) - Middle(strip), Vector3.Dot(p, palmSide)))
-                .Where(p => p.X > from && p.X < to && MathF.Abs(p.Y) < half && p.Z > 0)];
+            int Front(PooledList<Vector3> points, PooledList<float> into) {
+                int seen = 0;
+                foreach (var at in points.Span) {
+                    var p = new Vector3(Vector3.Dot(at, way) / length, Vector3.Dot(at, across) - Middle(strip), Vector3.Dot(at, palmSide));
+                    if (!(p.X > from && p.X < to && MathF.Abs(p.Y) < half && p.Z > 0)) continue;
+                    into.Add(p.Z);
+                    seen |= 1 << (p.X > (from + to) / 2 ? 2 : 0) + (p.Y > 0 ? 1 : 0);
+                }
+                return seen;
+            }
         }
 
         // One part of a finger. Its bone points along X and the finger's front is -Y. The second part goes to the tip.
         (Limb, bool) Finger(int p, Vector3 at, Quaternion turn, float bone) {
             bool tip = p % 2 == 1;
             var to = Quaternion.Inverse(turn);
-            var (bare, clad) = (Near(skin), Near(cloth));
-            if (bare.Own.Length + clad.Own.Length < 24) return Usual();
+            // Its own points in front of the joint, with those of the finger's other part, and the palm's behind the knuckle.
+            // The border between two bones' skin runs aslant through a joint: one part's own points are only one side of the finger there.
+            using PooledList<Vector3> bare = new(), bareFinger = new(), barePalm = new(), clad = new(), cladFinger = new(), cladPalm = new();
+            Near(skin, bare, bareFinger, barePalm);
+            Near(cloth, clad, cladFinger, cladPalm);
+            if (bare.Count + clad.Count < 24) return Usual();
+            using PooledList<Vector3> all = new(), sound = new();
+            using PooledList<float> ys = new(), zs = new();
             // To the tip of the skin, or of the glove where the skin ends inside it. Nails go further than the skin does.
             float reach = bone;
             if (tip) {
-                float own = Far(bare.Own), over = Far(clad.Own);
+                float own = Far(bare), over = Far(clad);
                 reach = own > .6f * over && Slice(own * .8f, Step).Bare ? own : MathF.Max(own, over);
             }
 
@@ -156,7 +178,7 @@ public sealed class HandShape {
             var slices = new List<(float At, Vector3 Is)>();
             for (float share = tip ? .1f : .35f; share < (tip ? .8f : .95f); share += .1f) {
                 var (slice, _) = Slice(reach * share, MathF.Max(Step, reach * .03f));
-                if (slice.Length >= 8) slices.Add((share, Across(slice)));
+                if (slice.Count >= 8) slices.Add((share, Across(slice)));
             }
             if (slices.Count < 3) return Usual();
             // Cut square to the bone, a finger that runs aslant there looks thicker than it is.
@@ -176,37 +198,55 @@ public sealed class HandShape {
 
             Vector3 In(Vector3 q) => at + Vector3.Transform(q, turn);
 
-            static float Far(Vector3[] points) => points.Length == 0 ? 0 : Share([.. points.Select(q => q.X)], .995f);
-
-            // The border between two bones' skin runs aslant through a joint: one part's own points are only one side of the finger there.
-            (Vector3[] Own, Vector3[] Finger, Vector3[] Palm) Near(List<Vector3>[] layer) {
-                Vector3[] own = [.. Of(p).Where(q => q.X > 0)];
-                return (own, [.. own, .. Of(p ^ 1)], tip || p == Thumb ? [] : [.. Of(PalmPart)]);
-                IEnumerable<Vector3> Of(int part) => layer[part].Select(q => Vector3.Transform(q - at, to));
+            float Far(PooledList<Vector3> points) {
+                if (points.Count == 0) return 0;
+                ys.Clear();
+                foreach (var q in points.Span) ys.Add(q.X);
+                return Share(ys.Span, .995f);
             }
 
-            // The skin where it goes all the way round the finger, and all there is where it doesn't.
-            (Vector3[] Points, bool Bare) Slice(float x, float half) {
-                Vector3[] own = Cut(bare), all = [.. own, .. Cut(clad)];
-                if (all.Length == 0) return (all, false);
-                var middle = Across(all);
-                bool round = own.Select(q => (q.Y > middle.X, q.Z > middle.Y)).Distinct().Count() == 4;
-                return (round ? own : all, round);
+            void Near(PooledList<Vector3>[] layer, PooledList<Vector3> own, PooledList<Vector3> finger, PooledList<Vector3> palm) {
+                foreach (var q in layer[p].Span) if (Vector3.Transform(q - at, to) is { X: > 0 } its) own.Add(its);
+                finger.AddRange(own.Span);
+                foreach (var q in layer[p ^ 1].Span) finger.Add(Vector3.Transform(q - at, to));
+                if (!tip && p != Thumb) foreach (var q in layer[PalmPart].Span) palm.Add(Vector3.Transform(q - at, to));
+            }
 
-                Vector3[] Cut((Vector3[] Own, Vector3[] Finger, Vector3[] Palm) from) {
-                    Vector3[] cut = [.. from.Finger.Where(q => MathF.Abs(q.X - x) < half)];
-                    if (cut.Length == 0 || from.Palm.Length == 0) return cut;
+            // The skin where it goes all the way round the finger, and all there is where it doesn't. Good until the next.
+            (PooledList<Vector3> Points, bool Bare) Slice(float x, float half) {
+                all.Clear();
+                sound.Clear();
+                Cut(bareFinger, barePalm);
+                sound.AddRange(all.Span);
+                Cut(cladFinger, cladPalm);
+                if (all.Count == 0) return (all, false);
+                var middle = Across(all);
+                int sides = 0;
+                foreach (var q in sound.Span) sides |= 1 << (q.Y > middle.X ? 2 : 0) + (q.Z > middle.Y ? 1 : 0);
+                return (sides == 15 ? sound : all, sides == 15);
+
+                void Cut(PooledList<Vector3> finger, PooledList<Vector3> palm) {
+                    float low = float.PositiveInfinity, high = float.NegativeInfinity;
+                    foreach (var q in finger.Span) {
+                        if (!(MathF.Abs(q.X - x) < half)) continue;
+                        all.Add(q);
+                        (low, high) = (MathF.Min(low, q.Z), MathF.Max(high, q.Z));
+                    }
                     // Behind the knuckle the back of a finger can go with the hand.
-                    float low = cut.Min(q => q.Z), high = cut.Max(q => q.Z);
-                    return [.. cut, .. from.Palm.Where(q => MathF.Abs(q.X - x) < half && q.Z >= low && q.Z <= high)];
+                    foreach (var q in palm.Span) if (MathF.Abs(q.X - x) < half && q.Z >= low && q.Z <= high) all.Add(q);
                 }
             }
 
             // Middle in Y and Z, and half the thickness.
-            static Vector3 Across(Vector3[] slice) {
-                float[] y = [.. slice.Select(q => q.Y)], z = [.. slice.Select(q => q.Z)];
-                float low = Share(y, .02f), high = Share(y, .98f);
-                return new((low + high) / 2, (Share(z, .02f) + Share(z, .98f)) / 2, (high - low) / 2);
+            Vector3 Across(PooledList<Vector3> slice) {
+                ys.Clear();
+                zs.Clear();
+                foreach (var q in slice.Span) {
+                    ys.Add(q.Y);
+                    zs.Add(q.Z);
+                }
+                float low = Share(ys.Span, .02f), high = Share(ys.Span, .98f);
+                return new((low + high) / 2, (Share(zs.Span, .02f) + Share(zs.Span, .98f)) / 2, (high - low) / 2);
             }
 
             // Shares of the first bone's length, as the game's own hands have them. The thumb's is long.
@@ -223,16 +263,19 @@ public sealed class HandShape {
 
     // The skin of each part and the cloth of each, as points spread evenly over the triangles.
     // A triangle longer than that is torn: a broken file's vertices lie at the model's origin.
-    static (List<Vector3>[] Skin, List<Vector3>[] Cloth) Samples(Source source, int[] part, Func<Vector3, Vector3> toHand, float torn) {
-        var skin = new List<Vector3>[Ball + 1];
-        var cloth = new List<Vector3>[Ball + 1];
-        for (int i = 0; i <= Ball; i++) (skin[i], cloth[i]) = ([], []);
-        var known = new Dictionary<int, (Vector3 At, float[]? Hold)>();
+    static (PooledList<Vector3>[] Skin, PooledList<Vector3>[] Cloth) Samples(Source source, int[] part, Func<Vector3, Vector3> toHand, float torn) {
+        var skin = new PooledList<Vector3>[Ball + 1];
+        var cloth = new PooledList<Vector3>[Ball + 1];
+        for (int i = 0; i <= Ball; i++) (skin[i], cloth[i]) = (new(), new());
+        // Per vertex, 0 for one not looked at, -1 for one off the hand, else where its share of each part begins, and one more.
+        const int row = PalmPart + 1;
+        using var known = new Rented<int>(source.Vertices);
+        using var holds = new PooledList<float>();
         foreach (var (face, own) in source.Faces) {
-            var (a, holdA) = Corner(face.A);
-            var (b, holdB) = Corner(face.B);
-            var (c, holdC) = Corner(face.C);
-            if (holdA == null || holdB == null || holdC == null) continue;
+            int rowA = Corner(face.A), rowB = Corner(face.B), rowC = Corner(face.C);
+            if (rowA < 0 || rowB < 0 || rowC < 0) continue;
+            var (a, b, c) = (toHand(source.At(face.A)), toHand(source.At(face.B)), toHand(source.At(face.C)));
+            ReadOnlySpan<float> holdA = holds.Span.Slice(rowA - 1, row), holdB = holds.Span.Slice(rowB - 1, row), holdC = holds.Span.Slice(rowC - 1, row);
             float longest = MathF.Max(Vector3.Distance(a, b), MathF.Max(Vector3.Distance(b, c), Vector3.Distance(c, a)));
             if (!(longest < torn)) continue;
             int steps = Math.Clamp((int)MathF.Ceiling(longest / Step), 1, 60);
@@ -255,20 +298,23 @@ public sealed class HandShape {
         }
         return (skin, cloth);
 
-        (Vector3 At, float[]? Hold) Corner(int v) {
-            if (known.TryGetValue(v, out var corner)) return corner;
-            float[]? hold = null;
+        int Corner(int v) {
+            if (known[v] != 0) return known[v];
+            int from = -1;
             foreach (var w in source.Weights(v)) {
                 if (part[w.Bone] < 0) continue;
-                hold ??= new float[PalmPart + 1];
-                hold[part[w.Bone]] += w.Weight;
+                if (from < 0) {
+                    from = holds.Count;
+                    for (int p = 0; p < row; p++) holds.Add(0);
+                }
+                holds.Span[from + part[w.Bone]] += w.Weight;
             }
-            return known[v] = (toHand(source.At(v)), hold);
+            return known[v] = from < 0 ? -1 : from + 1;
         }
     }
 
-    static float Share(float[] values, float share) {
-        Array.Sort(values);
+    static float Share(Span<float> values, float share) {
+        values.Sort();
         return values[(int)((values.Length - 1) * share)];
     }
 }

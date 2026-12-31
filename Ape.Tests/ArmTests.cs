@@ -1521,11 +1521,23 @@ static partial class ArmTests
             if (a != b || a == ArmState.Held && Vector3.Distance(hand.Spot, anew.Spot) > .001f) unlike++;
         }
         check($"{s} an arm that no longer fits isn't taken, and a search follows as ever", refused > 0 && kept == 0 && unlike == 0, $"{refused} of 17 not taken, {kept} held all the same, {unlike} unlike a new search");
-        // The same body dressed anew has other samples, nothing has none.
-        var other = new PointSurface(new BodySnapshot(new BodyPose(1, Body(), s.Model, Vector3.One, Matrix4x4.Identity)));
+        // A body dressed otherwise has other samples, nothing has none. One made anew of the same skin has the same.
+        var dressed = Body();
+        var skin = dressed.Positions.ToArray();
+        skin[0] *= 1.001f;
+        PointSurface Worn(BodyData body) => new(new BodySnapshot(new BodyPose(1, body, s.Model, Vector3.One, Matrix4x4.Identity)));
+        var other = Worn(new(dressed.Bones.ToArray(), skin, [.. skin.Select((_, v) => dressed.Weights(v).ToArray())], dressed.Pieces.ToArray(),
+            [.. Enumerable.Range(0, dressed.Pieces.Length).Select(p => dressed.Faces(p).ToArray())], BodyData.ArmRegions(dressed.Bones.ToArray())));
         other.Rebind(s.Own);
         now = s.Rig.Read(s.Model, Matrix4x4.Identity);
-        check($"{s} an arm from a body that was made anew isn't taken", !hand.Begin(from, now, ask, other, s.Own, 1 / 60f) && !hand.Begin(default, now, ask, other, s.Own, 1 / 60f), "");
+        check($"{s} an arm from a body with other skin isn't taken", !hand.Begin(from, now, ask, other, s.Own, 1 / 60f) && !hand.Begin(default, now, ask, other, s.Own, 1 / 60f), "");
+        var (same, again) = (Worn(s.Body), Worn(Body()));
+        same.Rebind(s.Own);
+        again.Rebind(s.Own);
+        bool first = hand.Begin(from, now, ask, same, s.Own, 1 / 60f);
+        var lies = hand.Spot;
+        bool second = hand.Begin(from, now, ask, again, s.Own, 1 / 60f);
+        check($"{s} one from a body made anew of the same skin is, as if it had never gone", first && second && hand.Spot == lies, $"{first} and {second}, {Vector3.Distance(hand.Spot, lies) * 1000:F2} mm apart");
     }
 
     /// <summary>A hand on another body, and another body in the way of a hand on its own.</summary>

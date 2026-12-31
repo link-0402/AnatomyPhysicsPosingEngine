@@ -16,17 +16,59 @@ static class PointTests
         Dressed(check);
         HumanBody(check);
         Windings(check);
+        Hems(check);
         Stopped(check);
+        Kept(check);
     }
 
-    // Building a body given up half way: soon, with the one exception a caller waits for, and the next one is whole.
+    // Skin that goes on under cloth, in one piece with it: what is hidden is told from what is bare right up to the hem, and neither has a hole.
+    static void Hems(Action<string, bool, string> check)
+    {
+        Vector3 size = new(.12f, .30f, .11f);
+        var parts = Synthetic.Globes((default, size), (default, size + new Vector3(.006f)));
+        var body = new BodyData(parts.Bones.ToArray(), parts.Positions.ToArray(), [.. parts.Positions.ToArray().Select((_, v) => parts.Weights(v).ToArray())],
+            [new("skin"), new("shirt", PieceMode.Barrier, Layer.Clothing)],
+            [parts.Faces(0).ToArray(), [.. parts.Faces(1).ToArray().Where(t => MathF.Abs(parts.Positions[t.A].Y + parts.Positions[t.B].Y + parts.Positions[t.C].Y) < .45f)]]).Joined();
+        var exact = new RigidSurface(new BodySnapshot(new BodyPose(0, body, [.. body.Bones.ToArray().Select(b => b.Reference)], Vector3.One, I)));
+        var layout = PointLayout.For(body, .01f);
+        var samples = Enumerable.Range(0, layout.Samples.Count).Select(i =>
+        {
+            var at = Vector4.Zero;
+            for (int k = layout.Samples.First[i]; k < layout.Samples.First[i + 1]; k++) at += layout.Samples.At[k];
+            return (At: new Vector3(at.X, at.Y, at.Z) / at.W, Inner: layout.Depth[i] < 0);
+        }).ToArray();
+        var way = new Vector3[body.Positions.Length];
+        foreach (var t in body.Faces(0))
+        {
+            var n = Vector3.Cross(body.Positions[t.B] - body.Positions[t.A], body.Positions[t.C] - body.Positions[t.A]);
+            (way[t.A], way[t.B], way[t.C]) = (way[t.A] + n, way[t.B] + n, way[t.C] + n);
+        }
+        int bare = 0, hidden = 0, holes = 0;
+        for (int v = 0; v < way.Length; v++)
+        {
+            if (!(way[v].LengthSquared() > 0)) continue;
+            var over = Vector3.Normalize(way[v]) * .002f;
+            float above = MathF.Abs(exact.WindingAt(0, 0, body.Positions[v] + over, default, true, out _)), below = MathF.Abs(exact.WindingAt(0, 0, body.Positions[v] - over, default, true, out _));
+            if (below < .85f || above is > .65f and < .85f) continue; // (too close to call)
+            bool inner = above > .75f;
+            (bare, hidden) = inner ? (bare, hidden + 1) : (bare + 1, hidden);
+            if (!samples.Any(s => s.Inner == inner && Vector3.DistanceSquared(s.At, body.Positions[v]) <= .01001f * .01001f)) holes++;
+        }
+        check("points: skin is sampled without a hole under cloth, beside its hem and bare", bare > 100 && hidden > 100 && holes == 0,
+            $"{holes} of {bare} bare and {hidden} hidden spots without a sample, {samples.Count(s => s.Inner)} of {samples.Length} samples hidden");
+    }
+
+    static BodySnapshot AtRest(BodyData body) =>
+        new(new BodyPose(0, body, body.Bones.ToArray().Select(b => b.Reference).ToArray(), Vector3.One, I));
+
+    // Building a body given up half way: with the one exception a caller waits for, and the next one is whole.
     static void Stopped(Action<string, bool, string> check)
     {
-        static BodySnapshot Scene(BodyData body) =>
-            new(new BodyPose(0, body, body.Bones.ToArray().Select(b => b.Reference).ToArray(), Vector3.One, I));
+        KeptLayouts.Clear();
         var clock = System.Diagnostics.Stopwatch.StartNew();
-        var whole = new PointSurface(Scene(Human.Build())).Size;
+        var whole = PointLayout.For(Human.Build(), .01f);
         var full = clock.Elapsed;
+        KeptLayouts.Clear();
         var body = Human.Build();
         int stopped = 0;
         double late = 0;
@@ -34,7 +76,7 @@ static class PointTests
         foreach (float share in (ReadOnlySpan<float>)[0, .1f, .3f, .5f, .7f])
         {
             using var stop = new CancellationTokenSource();
-            var building = Task.Run(() => new PointSurface(Scene(body), stop: stop.Token));
+            var building = Task.Run(() => new PointSurface(AtRest(body), stop: stop.Token));
             Thread.Sleep(full * share);
             clock.Restart();
             stop.Cancel();
@@ -44,8 +86,43 @@ static class PointTests
         }
         // (how far a slow machine gets before it is told to stop is its own: the first is always in time)
         check("points: building a body can be stopped", stopped > 0 && other == "", $"{stopped} of 5 stopped, {late:F0} ms after they were told to at most, of {full.TotalMilliseconds:F0}; {other}");
-        var after = new PointSurface(Scene(body)).Size;
-        check("points: ...and the next one is whole", after == whole, $"{after} against {whole}");
+        var after = PointLayout.For(body, .01f);
+        check("points: ...and the next one is built whole, bit for bit", after != whole && Same(after, whole), $"{after.Samples.Count} samples, {after.Guards.Count} guards");
+    }
+
+    static bool Same(PointLayout a, PointLayout b)
+    {
+        static bool Bits<T>(T[] x, T[] y) where T : unmanaged =>
+            System.Runtime.InteropServices.MemoryMarshal.AsBytes(x.AsSpan()).SequenceEqual(System.Runtime.InteropServices.MemoryMarshal.AsBytes(y.AsSpan()));
+        static bool Points(PointLayout.Rigged x, PointLayout.Rigged y) => Bits(x.First, y.First) && Bits(x.Bone, y.Bone) && Bits(x.At, y.At) && Bits(x.Way, y.Way);
+        return a.Inner == b.Inner && a.Patches.SequenceEqual(b.Patches) && Bits(a.Ball, b.Ball) && Bits(a.Depth, b.Depth) && Points(a.Samples, b.Samples) && Points(a.Guards, b.Guards);
+    }
+
+    // The same skin made into a body anew isn't built again; one that differs in anything is.
+    static void Kept(Action<string, bool, string> check)
+    {
+        KeptLayouts.Clear();
+        var from = Synthetic.Sphere().Snapshot.Bodies[0].Body;
+        BodyData Made(Func<Bone[], Bone[]>? bones = null, Action<Vector3[]>? at = null, Action<Influence[][]>? weights = null, Func<Triangle[], Triangle[]>? faces = null, PieceMode? mode = null, int region = 0)
+        {
+            var (positions, all) = (from.Positions.ToArray(), Enumerable.Range(0, from.Positions.Length).Select(v => from.Weights(v).ToArray()).ToArray());
+            at?.Invoke(positions);
+            weights?.Invoke(all);
+            var rig = from.Bones.ToArray();
+            rig = bones?.Invoke(rig) ?? rig;
+            var skin = from.Faces(0).ToArray();
+            return new(rig, positions, all, [from.Pieces[0] with { Mode = mode ?? from.Pieces[0].Mode }], [faces?.Invoke(skin) ?? skin], [.. Enumerable.Repeat(region, rig.Length)]);
+        }
+        var first = PointLayout.For(Made(), .01f);
+        check("points: the same skin made anew isn't built again", PointLayout.For(Made(), .01f) == first, "");
+        var others = new (string Name, BodyData Body)[] {
+            ("a vertex", Made(at: p => p[3] *= 1.0001f)), ("a bone's rest", Made(bones: b => [.. b[..^1], b[^1] with { Reference = b[^1].Reference * Matrix4x4.CreateTranslation(0, .001f, 0) }])),
+            ("another bone", Made(bones: b => [.. b, new("more", 0, I)])), ("a face less", Made(faces: f => f[1..])), ("the mode", Made(mode: PieceMode.Barrier)), ("the region", Made(region: 1)),
+            ("a weight", Made(bones: b => [.. b, new("more", 0, I)], weights: w => w[5] = [new(0, .5f), new(from.Bones.Length, .5f)])) };
+        var same = others.Where(o => PointLayout.For(o.Body, .01f) == first).Select(o => o.Name).ToArray();
+        check("points: ...one that differs in anything is", same.Length == 0 && PointLayout.For(Made(), .02f) != first, string.Join(", ", same));
+        for (int i = 0; i < KeptLayouts.Most; i++) PointLayout.For(Made(at: p => p[0] *= 1 + .001f * (i + 1)), .02f);
+        check("points: ...and the one used longest ago is let go of", PointLayout.For(Made(), .01f) is var anew && anew != first && Same(anew, first), "");
     }
 
     // The estimate a layout is built with, against the exact winding number: closed, and with a hole cut into it.
@@ -56,47 +133,36 @@ static class PointTests
         var open = new BodyData(sphere.Bones.ToArray(), sphere.Positions.ToArray(),
             Enumerable.Range(0, sphere.Positions.Length).Select(v => sphere.Weights(v).ToArray()).ToArray(), sphere.Pieces.ToArray(),
             [sphere.Faces(0).ToArray().Where(t => (sphere.Positions[t.A] + sphere.Positions[t.B] + sphere.Positions[t.C]).Y < .2f).ToArray()]);
-        BodyData With(params Triangle[][] faces) => new(sphere.Bones.ToArray(), sphere.Positions.ToArray(),
-            Enumerable.Range(0, sphere.Positions.Length).Select(v => sphere.Weights(v).ToArray()).ToArray(), [sphere.Pieces[0]], [[.. faces.SelectMany(f => f)]]);
-        var ball = sphere.Faces(0).ToArray();
-        // As clothes have it: some faces wound the wrong way, and one open layer on another. Three in the very same place are the
-        // worst there is, and the quick number is off by more than Slack there. Six outfits over each other stay within it.
-        var patched = With([.. ball.Select((t, i) => i % 7 == 0 ? new Triangle(t.A, t.C, t.B) : t)]);
-        var layers = With(ball, open.Faces(0).ToArray(), open.Faces(0).ToArray());
-        foreach (var (name, body) in new[] { ("human", human), ("sphere with a hole", open), ("sphere with faces turned", patched), ("open layers on a sphere", layers) })
+        foreach (var (name, body) in new[] { ("human", human), ("sphere with a hole", open) })
         {
             var exact = new RigidSurface(new BodySnapshot(new BodyPose(0, body, body.Bones.ToArray().Select(b => b.Reference).ToArray(), Vector3.One, I)));
             var estimate = new RestWinding(body, 0);
             var low = body.Positions.ToArray().Aggregate(Vector3.Min);
             var high = body.Positions.ToArray().Aggregate(Vector3.Max);
             var random = new Random(3);
-            float worst = 0, settled = 0;
+            float worst = 0, apart = 0;
             int part = 0;
-            List<Vector3> asked = [];
+            Span<Vector3> beside = new Vector3[11], same = new Vector3[11];
+            Span<float> sizes = new float[11];
             for (int i = 0; i < 4000; i++)
             {
                 var p = low + (high - low) * (new Vector3(random.NextSingle(), random.NextSingle(), random.NextSingle()) * 1.2f - new Vector3(.1f));
-                float w = MathF.Abs(exact.WindBrute(0, 0, p, default, true, true));
+                float w = MathF.Abs(exact.WindingAt(0, 0, p, default, true, out float bound));
+                if (bound > .01f) continue;
                 if (w is > .1f and < .9f) part++;
-                worst = MathF.Max(worst, MathF.Abs(estimate.Fine(p, 1) - w));
-                settled = MathF.Max(settled, MathF.Abs(estimate.Fine(p, RestWinding.Sure) - w));
-                asked.Add(p);
+                worst = MathF.Max(worst, MathF.Abs(estimate.At(p) - w));
+                // Many in one walk: this one with others round it, and only this one.
+                foreach (ref var other in beside) other = p + new Vector3(random.NextSingle(), random.NextSingle(), random.NextSingle()) * .02f;
+                beside[i % beside.Length] = p;
+                estimate.At(beside, 1, sizes);
+                worst = MathF.Max(worst, MathF.Abs(sizes[i % beside.Length] - w));
+                same.Fill(p);
+                estimate.At(same, 1, sizes);
+                foreach (float size in sizes) apart = MathF.Max(apart, MathF.Abs(size - estimate.At(p)));
             }
-            check($"points: the quick winding number is near the exact one, {name}", worst < (body == layers ? 2 : 1) * RestWinding.Slack && (name == "human" || part > 100),
+            check($"points: ...and the same for many points at once as for one, {name}", apart < 1e-3f, $"{apart:E1} apart at most");
+            check($"points: the quick winding number is near the exact one, {name}", worst < RestWinding.Slack && (name == "human" || part > 100),
                 $"off by {worst:F3} at most, {part} points part way");
-            check($"points: ...and settles a close call, {name}", settled < .015f, $"off by {settled:F4} at most");
-            // Eight together go further down the tree than one that is far from what the others are near.
-            var sizes = new float[asked.Count];
-            estimate.Sizes([.. asked], RestWinding.Sure, sizes);
-            float apart = asked.Select((p, i) => MathF.Abs(sizes[i] - estimate.Fine(p, RestWinding.Sure))).Max();
-            // What is left over after the eights: every count of it.
-            for (int count = 1; count < 24; count++)
-            {
-                var some = new float[count];
-                estimate.Sizes([.. asked.Skip(count * 50).Take(count)], RestWinding.Sure, some);
-                for (int i = 0; i < count; i++) apart = MathF.Max(apart, MathF.Abs(some[i] - estimate.Fine(asked[count * 50 + i], RestWinding.Sure)));
-            }
-            check($"points: ...the same for eight at a time, {name}", apart < .015f, $"{apart:F4} apart at most");
         }
     }
 

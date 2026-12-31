@@ -194,7 +194,7 @@ if (found is { } start && slide.Begin(start, frame, ask, points, own, seconds))
 ```
 
 `Begin` puts the same arm on the body as it is now and tests it as any held one, with up to 200 queries to look for room. When the body has come into it since, the
-hand gives way to the nearest place that holds, 5 to 10 mm away, as a held hand does in `Update`. When there is none either, or a body was made anew, it says no,
+hand gives way to the nearest place that holds, 5 to 10 mm away, as a held hand does in `Update`. When there is none either, or a body has other skin than it had, it says no,
 and `Update` searches as after a click. That no can cost 2,000 queries in one call.
 A spot the other slide has searched in vain is handed over too, so a hand that rests beside it is not followed by a search.
 

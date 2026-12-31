@@ -14,6 +14,7 @@ static class ArmCostBench
         // The first round fills what is shared and compiles; the second is measured.
         made = make();
         made = null;
+        KeptLayouts.Clear();
         long before = GC.GetTotalMemory(true);
         var clock = Stopwatch.StartNew();
         made = make();

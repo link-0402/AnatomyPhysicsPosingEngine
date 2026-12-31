@@ -103,7 +103,7 @@ public sealed class CharacterBody {
     /// and are never picked.
     /// </summary>
     public SurfaceMesh Surface(float cell = .006f, float hairCell = .012f) {
-        var source = new SurfaceSource();
+        using var source = new SurfaceSource();
         for (int m = 0; m < Meshes.Length; m++) {
             var mesh = Meshes[m];
             byte kind = mesh.Cover is Cover.Eyes or Cover.Lashes or Cover.Mouth ? SurfaceSource.NoKind : (byte)mesh.Cover;
@@ -115,7 +115,8 @@ public sealed class CharacterBody {
             }
         }
         source.Tri.AddRange(Corners);
-        return SurfaceMesh.Build(source.Decimate(cell, out _, m => Meshes[m].Cover == Cover.Hair ? hairCell : cell),
+        using var small = source.Decimate(cell, out _, m => Meshes[m].Cover == Cover.Hair ? hairCell : cell);
+        return SurfaceMesh.Build(small,
             b => Matrix4x4.Decompose(Bones[b].Reference, out _, out var turn, out var at) ? (at, turn) : null);
     }
 

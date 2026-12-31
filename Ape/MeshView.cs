@@ -93,7 +93,8 @@ public sealed class MeshView {
         var corners = Take(mask == null ? mesh.CornerCount : mesh.PartCorners);
         var first = Take(count);
         first.AsSpan().Fill(-1);
-        var map = Take(count);
+        using var lent = scratch == null ? new Rented<int>(count) : default;
+        var map = scratch == null ? lent.Span : Take(count);
         int used = 0, end = 0;
         List<int>? skipped = null;
         foreach (var (part, run) in mesh.Shown(mask, scratch)) {

@@ -70,7 +70,7 @@ public sealed class HitSurface {
         if (Never(body.Race)) return null;
         // As BodyShape has it: what follows a bone that isn't a place is nowhere.
         var sound = Array.ConvertAll(body.Bones, b => MathF.Abs(b.Reference.GetDeterminant()) is > 1e-9f and < 1e9f && b.Reference.Translation.Length() < 100);
-        var source = new SurfaceSource();
+        using var source = new SurfaceSource();
         // By each mesh's own run: in a body made of scratch the arrays go on with somebody else's.
         var at = new int[body.Vertices];
         Span<ushort> bones = stackalloc ushort[Slots];
@@ -93,7 +93,8 @@ public sealed class HitSurface {
                 if (i >= 0 && j >= 0 && k >= 0) source.AddTri(i, j, k);
             }
         }
-        var surface = SurfaceMesh.Build(cell > 0 ? source.Decimate(cell) : source, b => {
+        using var small = cell > 0 ? source.Decimate(cell) : null;
+        var surface = SurfaceMesh.Build(small ?? source, b => {
             var rest = body.Bones[b].Reference;
             return (rest.Translation, Matrix4x4.Decompose(rest, out _, out var turn, out _) ? turn : Quaternion.Identity);
         });

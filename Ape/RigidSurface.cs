@@ -42,25 +42,6 @@ public sealed partial class RigidSurface : SampledClearance {
         return float.NaN;
     }
 
-    /// <summary>The signed distance to one piece alone, its regions in play as one solid. NaN when
-    /// the piece is not held, not reliable, or the sign at p is ambiguous.</summary>
-    internal float SignedAt(int actor, int piece, Vector3 p, ReadOnlySpan<Part> exclude) {
-        foreach (var obstacle in obstacles) {
-            if (!obstacle.Is(actor, piece)) continue;
-            if (obstacle.Prepare(exclude, out ulong mask) != Readiness.Ready) return float.NaN;
-            float distance = obstacle.Distance(p, mask, 0, false, out float error, out _, out _);
-            return error > .0001f ? float.NaN : distance;
-        }
-        return float.NaN;
-    }
-
-    /// <summary>How far p is from the nearest skin of one piece, on either side of it.</summary>
-    internal float SkinAt(int actor, int piece, Vector3 p, float most = float.PositiveInfinity) {
-        foreach (var obstacle in obstacles)
-            if (obstacle.Is(actor, piece)) return obstacle.SkinAt(p, most);
-        return float.PositiveInfinity;
-    }
-
     /// <summary>Test aid: the uncancelled edges of a piece's crossing chain, and its winding number
     /// counted without pruning.</summary>
     internal int OpenEdges(int actor, int piece, ReadOnlySpan<Part> exclude, bool skin) {
@@ -387,14 +368,14 @@ public sealed partial class RigidSurface : SampledClearance {
         }
 
         static (int[], RimEdge[], Rim[]) Boundary(BodyData body, RegionMesh[] regions) {
-            var count = BodyData.Edges(regions.SelectMany(r => r.Faces).ToArray());
+            using var count = BodyData.Edges(regions.SelectMany(r => r.Faces).ToArray());
             Dictionary<(int, int), int> first = [];
             HashSet<(int, int)> cut = [];
             for (int r = 0; r < regions.Length; r++)
                 foreach (var t in regions[r].Faces)
                     foreach (var (a, b) in (ReadOnlySpan<(int, int)>)[(t.A, t.B), (t.B, t.C), (t.C, t.A)]) {
                         var key = a < b ? (a, b) : (b, a);
-                        if (count[key].Count == 2 && !first.TryAdd(key, r) && first[key] != r) cut.Add(key);
+                        if (count.Get(key, default).Count == 2 && !first.TryAdd(key, r) && first[key] != r) cut.Add(key);
                     }
             Dictionary<int, int> canon = [];
             Dictionary<Vector3, List<int>> at = [];

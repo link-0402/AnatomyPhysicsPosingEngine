@@ -21,9 +21,11 @@ public sealed partial class BodyData {
     readonly Bone[] bones;
     readonly Matrix4x4[] inverseBind;
     readonly int[] boneRegions;
-    readonly PieceSplit[] splits;
+    readonly PieceSplit?[] splits;
     readonly Vector3[] positions;
-    readonly Influence[][] weights;
+    // Vertex v has influences first[v] to first[v + 1].
+    readonly Influence[] influences;
+    readonly int[] first;
     readonly Piece[] pieces;
     readonly Triangle[][] faces;
     readonly bool[] reliable;
@@ -32,22 +34,57 @@ public sealed partial class BodyData {
     /// <summary>Caller-defined mask region of each bone. The default assigns every bone to zero.</summary>
     public ReadOnlySpan<int> BoneRegions => boneRegions;
     internal ReadOnlySpan<Matrix4x4> InverseBind => inverseBind;
-    internal ReadOnlySpan<RegionMesh> Regions(int piece) => splits[piece].Regions;
-    internal PieceSplit Split(int piece) => splits[piece];
+    internal ReadOnlySpan<RegionMesh> Regions(int piece) => Split(piece).Regions;
+    // Made when first asked for: a body that is only joined to another never is. Two threads at once make the same.
+    internal PieceSplit Split(int piece) => splits[piece] ??= pieces[piece].Mode == PieceMode.Ignore ? new([], []) :
+        RegionSplit.Build(this, faces[piece], pieces[piece].Mode, reliable[piece]);
     public ReadOnlySpan<Vector3> Positions => positions;
     public ReadOnlySpan<Piece> Pieces => pieces;
-    public ReadOnlySpan<Influence> Weights(int vertex) => weights[vertex];
+    public ReadOnlySpan<Influence> Weights(int vertex) => influences.AsSpan(first[vertex]..first[vertex + 1]);
     /// <summary>Includes a backed sheet's fan. Region caps are stored separately from this source mesh.</summary>
     public ReadOnlySpan<Triangle> Faces(int piece) => faces[piece];
     /// <summary>Static validation only. The caller must supply simple solids without self-intersections.</summary>
     public bool Reliable(int piece) => reliable[piece];
 
     public BodyData(Bone[] bones, Vector3[] positions, Influence[][] weights, Piece[] pieces, Triangle[][] faces,
-        int[]? boneRegions = null) : this(bones, positions, weights, pieces, faces, boneRegions, false) { }
+        int[]? boneRegions = null) : this(bones, positions, [.. weights.SelectMany(w => w)], Starts(weights), pieces, faces, boneRegions, false) { }
 
-    BodyData(Bone[] bones, Vector3[] positions, Influence[][] weights, Piece[] pieces, Triangle[][] faces,
+    /// <summary>The same with all weights in one list: vertex v has influences first[v] to first[v + 1]. The two arrays are the body's from now on.</summary>
+    public BodyData(Bone[] bones, Vector3[] positions, Influence[] influences, int[] first, Piece[] pieces, Triangle[][] faces,
+        int[]? boneRegions = null) : this(bones, positions, influences, first, pieces, faces, boneRegions, false) { }
+
+    static int[] Starts(Influence[][] weights) {
+        var first = new int[weights.Length + 1];
+        for (int v = 0; v < weights.Length; v++) first[v + 1] = first[v] + weights[v].Length;
+        return first;
+    }
+
+    // Another's rig, vertices and weights with faces of its own, as one piece.
+    BodyData(BodyData from, Triangle[] all) {
+        (bones, inverseBind, boneRegions, positions, first) = (from.bones, from.inverseBind, from.boneRegions, from.positions, from.first);
+        (hands, apart) = (from.hands, from.apart ?? from);
+        influences = from.influences;
+        for (int v = 0; v < positions.Length; v++) Balance(ref influences, first[v], first[v + 1], influences == from.influences);
+        (pieces, faces, reliable, splits) = ([new("body")], [all], [all.Length > 0], new PieceSplit[1]);
+        _ = Split(0);
+    }
+
+    // The weights of a vertex made to add up to one. Shared ones are copied before the first that changes.
+    static void Balance(ref Influence[] all, int from, int to, bool shared) {
+        double sum = 0;
+        for (int k = from; k < to; k++) sum += all[k].Weight;
+        for (int k = from; k < to; k++) {
+            float weight = (float)(all[k].Weight / sum);
+            if (weight == all[k].Weight) continue;
+            if (shared) all = (Influence[])all.Clone();
+            shared = false;
+            all[k] = all[k] with { Weight = weight };
+        }
+    }
+
+    BodyData(Bone[] bones, Vector3[] positions, Influence[] influences, int[] first, Piece[] pieces, Triangle[][] faces,
         int[]? boneRegions, bool joined) {
-        if (bones.Length == 0 || weights.Length != positions.Length || pieces.Length != faces.Length)
+        if (bones.Length == 0 || first.Length != positions.Length + 1 || first[0] != 0 || first[^1] != influences.Length || pieces.Length != faces.Length)
             throw new ArgumentException("Expected a rig, weights per vertex and triangles per piece.");
 
         this.bones = (Bone[])bones.Clone();
@@ -58,7 +95,7 @@ public sealed partial class BodyData {
         splits = new PieceSplit[pieces.Length];
         this.positions = (Vector3[])positions.Clone();
         this.pieces = (Piece[])pieces.Clone();
-        this.weights = new Influence[weights.Length][];
+        (this.influences, this.first) = (influences, first);
         this.faces = new Triangle[faces.Length][];
         reliable = new bool[pieces.Length];
         for (int i = 0; i < bones.Length; i++) {
@@ -76,17 +113,15 @@ public sealed partial class BodyData {
         for (int i = 0; i < positions.Length; i++) {
             if (!float.IsFinite(positions[i].LengthSquared()))
                 throw new ArgumentException("Invalid rest position.");
-            var list = this.weights[i] = (Influence[])weights[i].Clone();
             double sum = 0;
-            foreach (var w in list) {
+            foreach (var w in Weights(i)) {
                 if ((uint)w.Bone >= bones.Length || !(w.Weight >= 0))
                     throw new ArgumentException("Invalid bone weight.");
                 sum += w.Weight;
             }
             if (!(sum > 0 && double.IsFinite(sum)))
                 throw new ArgumentException("Missing bone weights.");
-            for (int j = 0; j < list.Length; j++)
-                list[j] = list[j] with { Weight = (float)(list[j].Weight / sum) };
+            Balance(ref influences, first[i], first[i + 1], false);
         }
         for (int i = 0; i < pieces.Length; i++) {
             var triangles = this.faces[i] = (Triangle[])faces[i].Clone();
@@ -94,8 +129,7 @@ public sealed partial class BodyData {
                 if ((uint)t.A >= positions.Length || (uint)t.B >= positions.Length || (uint)t.C >= positions.Length)
                     throw new ArgumentException("Invalid triangle index.");
             reliable[i] = joined ? triangles.Length > 0 : Validate(pieces[i], ref this.faces[i]);
-            splits[i] = pieces[i].Mode == PieceMode.Ignore ? new([], []) :
-                RegionSplit.Build(this, this.faces[i], pieces[i].Mode, reliable[i]);
+            if (joined) _ = Split(i);
         }
     }
 
@@ -106,7 +140,9 @@ public sealed partial class BodyData {
             // Only cap a single boundary loop. Joining unrelated rims to one point
             // would invent an interior between layers of clothing.
             Dictionary<int, int> rim = [];
-            foreach (var ((a, b), count) in Edges(triangles)) {
+            using var edges = Edges(triangles);
+            foreach (var edge in edges.Entries) {
+                var ((a, b), count) = (edge.Key, edge.Value);
                 if (count == (2, 0)) continue;
                 if (count.Count != 1 || !rim.TryAdd(count.Balance > 0 ? a : b, count.Balance > 0 ? b : a))
                     return false;
@@ -135,14 +171,21 @@ public sealed partial class BodyData {
     /// count as one, so a rendering seam cannot hide such a patch.
     /// </summary>
     internal static bool Oriented(Triangle[] triangles, Vector3[] positions) {
-        Dictionary<Vector3, int> first = [];
-        int One(int vertex) => first.TryAdd(positions[vertex], vertex) ? vertex : first[positions[vertex]];
-        return Edges([.. triangles.Select(t => new Triangle(One(t.A), One(t.B), One(t.C)))]).Values
-            .All(edge => edge.Count != 2 || edge.Balance == 0);
+        using PooledMap<Vector3, int> first = new(triangles.Length);
+        using PooledList<Triangle> welded = new(triangles.Length);
+        foreach (var t in triangles) welded.Add(new(One(t.A), One(t.B), One(t.C)));
+        using var edges = Edges(welded.Span);
+        foreach (ref readonly var edge in edges.Entries) if (edge.Value is { Count: 2, Balance: not 0 }) return false;
+        return true;
+
+        int One(int vertex) {
+            ref int one = ref first.At(positions[vertex], out bool known);
+            return known ? one : one = vertex;
+        }
     }
 
-    internal static Dictionary<(int, int), (int Count, int Balance)> Edges(Triangle[] triangles) {
-        Dictionary<(int, int), (int Count, int Balance)> edges = new(triangles.Length * 3 / 2);
+    internal static PooledMap<(int, int), (int Count, int Balance)> Edges(ReadOnlySpan<Triangle> triangles) {
+        PooledMap<(int, int), (int Count, int Balance)> edges = new(triangles.Length * 3 / 2);
         foreach (var t in triangles) {
             Add(t.A, t.B);
             Add(t.B, t.C);
@@ -151,9 +194,8 @@ public sealed partial class BodyData {
         return edges;
 
         void Add(int a, int b) {
-            var key = a < b ? (a, b) : (b, a);
-            var (count, balance) = edges.GetValueOrDefault(key);
-            edges[key] = (count + 1, balance + (a < b ? 1 : -1));
+            ref var edge = ref edges.At(a < b ? (a, b) : (b, a), out _);
+            edge = (edge.Count + 1, edge.Balance + (a < b ? 1 : -1));
         }
     }
 

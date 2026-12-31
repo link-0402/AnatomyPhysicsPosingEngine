@@ -338,7 +338,7 @@ static class OpenSurface
         var probes = new[] { new Vector3(R - .005f, 0, 0), new Vector3(R - .005f, .03f, 0), new Vector3(R + .005f, 0, 0),
             new Vector3(0, 0, 0), new Vector3(.2f, 0, 0) };
         var want = new[] { Quality.ProvenInside, Quality.ProvenInside, Quality.ProvenClear, Quality.ProvenInside, Quality.ProvenClear };
-        bool ok = body.Reliable(0) && !BodyData.Edges(faces).Values.All(e => e.Count == 2);
+        bool ok = body.Reliable(0) && !BodyData.Edges(faces).Entries.ToArray().All(e => e.Value.Count == 2);
         string detail = "";
         for (int i = 0; i < probes.Length; i++)
         {

@@ -20,15 +20,16 @@ public sealed class BoundMesh {
         var original = Drawn.OriginalVertices.Span;
         int slots = mesh.Slots, count = 0;
         foreach (int v in original)
-            foreach (int name in mesh.Bones.AsSpan(v * slots, slots))
-                if (name >= 0 && bones[name] >= 0) count++;
+            for (int k = v * slots; k < (v + 1) * slots; k++)
+                if (mesh.Bone(k) is >= 0 and var name && bones[name] >= 0) count++;
 
         var vertices = scratch?.Piece<BoundVertex>(original.Length) ?? new BoundVertex[original.Length];
         var influences = scratch?.Piece<BoundInfluence>(count) ?? new BoundInfluence[count];
         int next = 0;
+        Span<int> names = stackalloc int[slots];
         for (int i = 0; i < original.Length; i++) {
             int v = original[i], first = next;
-            var names = mesh.Bones.AsSpan(v * slots, slots);
+            for (int k = 0; k < slots; k++) names[k] = mesh.Bone(v * slots + k);
             var weights = mesh.Weights.AsSpan(v * slots, slots);
             int total = 0;
             for (int k = 0; k < slots; k++)

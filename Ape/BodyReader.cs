@@ -14,9 +14,6 @@ interface IKept {
 /// For many people only Measure is light enough.
 /// </summary>
 public sealed class BodyReader(Func<string, byte[]?> gameFile) {
-    // Several outfits can open at once during hover. Bound the work per outfit on the shared thread pool.
-    private static readonly ParallelOptions OutfitWorkers = new() { MaxDegreeOfParallelism = 2 };
-
     /// <summary>Bytes of read files kept. A dozen usual outfits, or two of the largest.</summary>
     internal const long Most = 32 << 20;
     /// <summary>
@@ -24,6 +21,8 @@ public sealed class BodyReader(Func<string, byte[]?> gameFile) {
     /// .25 to .9 MB.
     /// </summary>
     internal const long MostRaces = 2 << 20;
+    // Read while a game runs, and each outfit once: more threads than this hardly bring it sooner.
+    static readonly ParallelOptions Few = new() { MaxDegreeOfParallelism = Math.Clamp(Environment.ProcessorCount / 2, 1, 2) };
     /// <summary>Metres from the character's root. What lies further off at rest is a broken vertex.</summary>
     const float Far = 20;
 
@@ -113,7 +112,7 @@ public sealed class BodyReader(Func<string, byte[]?> gameFile) {
             catch (Exception e) { errors[i] = e.Message; }
         }
         // A measuring beside the game with many people in it stays on its one thread.
-        if (scratch == null) Parallel.ForEach(firstSlot.Values, OutfitWorkers, OpenFile);
+        if (scratch == null) Parallel.ForEach(firstSlot.Values, Few, OpenFile);
         else foreach (int i in firstSlot.Values) OpenFile(i);
 
         RaceDeformer? races = null;
@@ -225,13 +224,13 @@ public sealed class BodyReader(Func<string, byte[]?> gameFile) {
                 HashSet<string>? absent = null;
                 foreach (var mesh in drawn.Meshes)
                     if (!mesh.View.Triangles.IsEmpty)
-                        foreach (int b in mesh.Bones)
-                            if (b >= 0 && index[b] < 0) (absent ??= []).Add(model.Bones[b]);
+                        for (int k = 0; k < mesh.Weights.Count; k++)
+                            if (mesh.Bone(k) is >= 0 and var b && index[b] < 0) (absent ??= []).Add(model.Bones[b]);
                 if (!low && absent != null) missing.UnionWith(absent);
 
                 var bound = new BoundMesh[drawn.Meshes.Length];
                 void BindMesh(int m) => bound[m] = new(drawn.Meshes[m], index, shape, scratch);
-                if (scratch == null) Parallel.For(0, bound.Length, OutfitWorkers, BindMesh);
+                if (scratch == null) Parallel.For(0, bound.Length, Few, BindMesh);
                 else for (int m = 0; m < bound.Length; m++) BindMesh(m);
                 slots[i] = slots[i] with { Meshes = bound };
                 shared.Add(key, (bound, drawn.Problem, absent));
@@ -268,7 +267,7 @@ public sealed class BodyReader(Func<string, byte[]?> gameFile) {
             var body = new CharacterBody(bones, byName, [.. meshes], vertices, corners, [.. issues], buffers, measured) { Whole = whole, Race = input.Race };
             var labels = Labels(bones);
             void FillMesh(int i) => Fill(body, body.Meshes[i], plans[i], labels);
-            if (buffers == null) Parallel.For(0, plans.Count, OutfitWorkers, FillMesh);
+            if (buffers == null) Parallel.For(0, plans.Count, Few, FillMesh);
             else for (int i = 0; i < plans.Count; i++) FillMesh(i);
             return body;
         }
@@ -485,10 +484,19 @@ public sealed class BodyReader(Func<string, byte[]?> gameFile) {
     IKept? Decode(string file, FileKey key, Scratch? scratch, Entry entry) {
         bool disk = Path.IsPathRooted(file);
         try {
-            int size = 0;
-            var bytes = !disk ? gameFile(file) : scratch != null ? Whole(file, scratch, out size) : File.ReadAllBytes(file);
-            if (bytes == null) throw new FileNotFoundException("the game has no such file.");
-            IKept made = key.Race ? new RaceDeformer(bytes) : DecodedModel.Read(bytes.AsSpan(0, disk && scratch != null ? size : bytes.Length));
+            IKept made;
+            if (key.Race || !disk) {
+                // A race file keeps its bytes.
+                var bytes = (disk ? File.ReadAllBytes(file) : gameFile(file)) ?? throw new FileNotFoundException("the game has no such file.");
+                made = key.Race ? new RaceDeformer(bytes) : DecodedModel.Read(bytes);
+            } else {
+                using var handle = File.OpenHandle(file);
+                int size = checked((int)RandomAccess.GetLength(handle));
+                using var lent = scratch == null ? new Rented<byte>(size) : default;
+                var bytes = scratch != null ? scratch.File(size).AsSpan(0, size) : lent.Span;
+                Whole(handle, bytes);
+                made = DecodedModel.Read(bytes);
+            }
             return disk && Key(file, key.Race) != key ? null : made;
         } catch {
             // Even a decode error may belong to a file that has already been replaced.
@@ -522,15 +530,11 @@ public sealed class BodyReader(Func<string, byte[]?> gameFile) {
         }
     }
 
-    static byte[] Whole(string file, Scratch scratch, out int size) {
-        using var handle = File.OpenHandle(file);
-        size = checked((int)RandomAccess.GetLength(handle));
-        var bytes = scratch.File(size);
-        for (int at = 0; at < size;) {
-            int read = RandomAccess.Read(handle, bytes.AsSpan(at, size - at), at);
+    static void Whole(Microsoft.Win32.SafeHandles.SafeFileHandle handle, Span<byte> bytes) {
+        for (int at = 0; at < bytes.Length;) {
+            int read = RandomAccess.Read(handle, bytes[at..], at);
             if (read == 0) throw new EndOfStreamException("the file ends too early.");
             at += read;
         }
-        return bytes;
     }
 }
