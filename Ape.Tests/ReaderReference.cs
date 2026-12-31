@@ -42,6 +42,7 @@ static class ReaderReference
         }
 
         var changes = new List<string>();
+        if (CrowdTests.Find(body.Bones, input.Skeletons) == null) changes.Add("the reference pose no longer fits the body");
         void Compare(string part, ulong actual, ulong before)
         {
             if (actual != before) changes.Add($"{part} was {before:X16}, now {actual:X16}");

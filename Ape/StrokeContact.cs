@@ -101,7 +101,7 @@ public sealed partial class ArmGrasp {
             float step = StrokeStep(dt);
             to = from + Math.Clamp(to - from, -step, step);
         }
-        if (Nearest(frame, choice, from, to, near) && Put(frame, body, dt) == ArmState.Held) return true;
+        if (Nearest(frame, choice, from, to, near) && Put(frame, body, dt, choice) == ArmState.Held) return true;
         setting = was;
         return false;
     }
@@ -129,7 +129,7 @@ public sealed partial class ArmGrasp {
         Array.Sort(cost, option, 0, count);
     }
 
-    float StrokeCost(in ArmFrame frame, in GraspSetting choice, float at, float here) {
+    internal float StrokeCost(in ArmFrame frame, in GraspSetting choice, float at, float here) {
         along = at;
         var pose = Bare(frame, choice, out _);
         if (Kept(pose) || kind != Kind.Tube) return Cost(frame, choice, pose, at, Preferred(frame, at));
@@ -140,6 +140,7 @@ public sealed partial class ArmGrasp {
             else bad = along;
         }
         // A relaxed arm that stops a little short is better than a twisted one that gets all the way.
+        along = good;
         return Cost(frame, choice, Bare(frame, choice, out _), good, Preferred(frame, good)) + MathF.Abs(good - at) / Unit(StrokeShort);
     }
 }

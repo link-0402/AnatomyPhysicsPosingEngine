@@ -163,7 +163,7 @@ public sealed class ArmWay {
             // As deep in the body as the arm it comes from or the one it goes to has a limb, it may be.
             joints = MathF.Max(JointsMost, ArmLimits.Keep(from.Angles).Most);
             tubeDepth = tube == null ? 0 : MathF.Max(InTube(frame, from, tube), InTube(frame, to, tube));
-            for (int i = 0; i < Limbs; i++) deep[i] = MathF.Max(0, -MathF.Min(Room(frame, from, i, body, own), Room(frame, to, i, body, own)));
+            for (int i = 0; i < Limbs; i++) deep[i] = MathF.Max(0, -MathF.Min(Room(frame, from, i, body, own, true), Room(frame, to, i, body, own, true)));
         }
         while (detour < 0 && tried < tries.Length) {
             // Leave time to test the whole curve round the tube.
@@ -591,17 +591,20 @@ public sealed class ArmWay {
     internal static bool ClearGrasp(ArmRig rig, in ArmFrame frame, in ArmPose pose, IBodyClearance body, ReadOnlySpan<Part> own) {
         for (int i = 0; i < AllLimbs; i++) {
             var c = body.Query(Limb(rig, frame, pose, i).Sweep, own, .1f);
-            if (!(c.Gap - c.Error >= -.004f)) return false;
+            if (!(c.Quality == Quality.ProvenClear && c.Gap - c.Error >= -.004f)) return false;
         }
         return true;
     }
 
-    float Room(in ArmFrame frame, in ArmPose p, int limb, IBodyClearance body, ReadOnlySpan<Part> own) {
+    float Room(in ArmFrame frame, in ArmPose p, int limb, IBodyClearance body, ReadOnlySpan<Part> own, bool end = false) {
         Queries++;
         var (sweep, press) = Limb(rig, frame, p, limb);
         var c = body.Query(sweep, own, .1f);
         float room = c.Gap - c.Error + (grasp ? .002f : press);
-        return float.IsNaN(room) ? -.1f : room;
+        // A missing measurement penalizes the path but never grants extra depth from either end.
+        if (c.Quality is Quality.Unknown or Quality.Unavailable || !float.IsFinite(room))
+            return end ? 0 : -deep[limb] - .1f;
+        return room;
     }
 
     // Carried along step by step and not from either end at once, which has no answer where the arm points the other way than there.

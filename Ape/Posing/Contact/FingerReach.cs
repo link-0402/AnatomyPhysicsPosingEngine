@@ -145,7 +145,7 @@ public static partial class HandShapes
         float near = MathF.Sqrt(l1 * l1 + l2 * l2 + 2 * l1 * l2 * .21f);
         float d = Math.Clamp(line.Length(), near, MathF.Max(near, l1 + l2 - .004f));
         var way = Unit(line, thumb.Rest);
-        var back = Unit(-press - way * Vector3.Dot(-press, way), Vector3.UnitZ);
+        var back = Perpendicular(way, -press, Vector3.UnitZ);
         float cos = ThumbCos(l1, l2, d);
         var knee = thumb.Root + way * (l1 * cos) + back * (l1 * MathF.Sqrt(MathF.Max(0, 1 - cos * cos)));
         var first = Vector3.Normalize(knee - thumb.Root);

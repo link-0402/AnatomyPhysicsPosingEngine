@@ -6,6 +6,18 @@ static partial class ArmTests
     public static void RunStrokeContact(Action<string, bool, string> check)
     {
         var body = Body();
+        TaperedGaps(check);
+        var scene = new Scene(body, false, Matrix4x4.Identity);
+        ArmClearance(check, scene);
+        var spot = scene.On(Torso, new(scene.Rig.Out * .5f, -.3f, .8f));
+        var clear = new Clearance(.05f, 0, default, Quality.ProvenClear);
+        foreach (var answer in new[] { default(Clearance), clear with { Quality = Quality.Unknown }, clear })
+        {
+            var fingers = new Says(Nobody.There, (limb, _) => limb.RadiusA < .0095f ? answer : clear);
+            var state = scene.Find(spot, null, fingers).State;
+            check($"a held palm also needs finger measurements, {answer.Quality}",
+                state == (answer.Quality == Quality.ProvenClear ? ArmState.Held : ArmState.Refused), state.ToString());
+        }
         foreach (bool left in new[] { false, true })
         {
             var s = new Scene(body, left, Matrix4x4.CreateRotationY(1) * Matrix4x4.CreateTranslation(3, 0, -2));

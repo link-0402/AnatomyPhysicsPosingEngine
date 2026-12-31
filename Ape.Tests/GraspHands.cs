@@ -112,7 +112,7 @@ static partial class ArmTests
             var (step, closes, deep) = held == ArmState.Held ? Fingertips(b, thin, true, going) : default;
             if (held == ArmState.Held) Keep(going, thin);
             var bits = CrowdBench.Digest(hands.ToArray());
-            check($"{b.Name} grasps unchanged on the recorded rig", bits == (left ? 0x9051219679F31F65UL : 0x0CD61D3B48A7931AUL), $"{bits:X16}");
+            check($"{b.Name} grasps unchanged on the recorded rig", bits == (left ? 0xA1F3D0623D6E5AA9UL : 0x68CDA45A4757EAAFUL), $"{bits:X16}");
             check($"{b.Name} hand round a thin shaft: no finger jumps along strokes", held == ArmState.Held && step < 5 && closes <= 4.01f && deep < 1.6f, $"{held}, an end {step:F1} mm a frame at most, a joint closes {closes:F1} degrees, {deep:F1} mm in the tube");
             foreach (bool toTip in new[] { true, false }) SlidingHand(b, toTip, check);
             if (!left) AcrossBody(b, [.. idle.Pose.Select(Placed)], check);

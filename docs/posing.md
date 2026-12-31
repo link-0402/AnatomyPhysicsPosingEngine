@@ -1404,6 +1404,9 @@ stays with the caller.
   centre. For one lying against the palm the centre is known: ask `OnSphere` for the fingers that hold it and `ThumbOnSphere`.
 - A hold is found even where the thing is too big. Look at the thumb's `Miss`.
 - `ProfileSurface` is a bar that gets thicker and thinner, `RoundedBar` a box with round edges. Both also do for `Wrap`.
+- For `ThumbAround`, `Beside`, `Close` and `LayThumb`, give finite angle ranges and a positive step large enough to advance
+  a `float` across the whole range. Each range can request up to 65,536 trials. For `ThumbAround` each angle counts as
+  `ThumbRound.Count` trials. An invalid range returns the default bend or reach, `false` from `Close` or `null` from `LayThumb`.
 
 ```csharp
 Span<FingerBend> bends = stackalloc FingerBend[3];

@@ -6,6 +6,7 @@ namespace Ape;
 /// read only after the build; <see cref="HitAt"/> and <see cref="Closest"/> keep nothing, <see cref="Flood"/> keeps its
 /// own scratch under a lock - any thread may call them.</summary>
 public sealed class SurfaceMesh {
+    internal object? BodyKey;
     public const int Slots = SurfaceSource.Slots;
     public const float WeldDistance = 0.0001f;   // (m: vertices this near at rest are one)
     public const float SheetVolume = 0.02f;      // (a piece holding less than this times its area^1.5 is flat: its winding's kept)
@@ -145,6 +146,11 @@ public sealed class SurfaceMesh {
         }
         // two-sided cloth's backs left out, the pieces numbered anew
         if(FindBacks(m.Tri, spot, triPiece, count, volume) is { } back) {
+            // Filter the sorted edges while ids still address the original triangles.
+            int edges = 0;
+            for(var i = 0; i < keys.Length; i++)
+                if(!back[triPiece[ids[i] / 3]]) keys[edges++] = keys[i];
+            keys = keys[..edges];
             var number = new int[pieces];
             var some = 0;
             for(var p = 0; p < pieces; p++) {

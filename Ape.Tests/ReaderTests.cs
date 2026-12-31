@@ -784,6 +784,10 @@ static class ReaderTests
         var fromSurface = BodySpot.On(dressed, surface, picked, bary);
         Check("reader: a spot picked on the surface is the body's there", fromSurface is { Cover: Cover.Cloth } &&
             Vector3.Distance(fromSurface.Rest, surface.RestAt(picked, bary)) < .003f);
+        var reordered = reader.Read(Wearing(Drawn("c0101e0001_glv.mdl"), Drawn("c0801e0002_top.mdl")));
+        Check("reader: a pick on the old surface can't index an empty or reordered replacement",
+            BodySpot.On(failing, surface, picked, bary) == null && BodySpot.On(reordered, surface, picked, bary) == null &&
+            BodySpot.On(dressed, surface, -1, bary) == null && BodySpot.On(dressed, surface, surface.TriCount, bary) == null);
         files["c0801e0007_top.mdl"] = Model([], chest with { Normals = new Vector3[chest.Normals.Length] });
         var plain = reader.Read(Wearing(Drawn("c0801e0007_top.mdl")));
         var onPlain = spot.Rebind(plain);

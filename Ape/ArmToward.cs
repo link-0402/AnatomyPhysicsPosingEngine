@@ -89,7 +89,7 @@ public sealed partial class ArmRig {
                 : f < 0 ? ArmPose.PalmSweep(this, frame, i - 3, arm.WristAt, arm.Hand) : ArmPose.FingerSweep(this, frame, f / 2, f % 2, arm.Grip[f / 2], arm.WristAt, arm.Hand, arm.Opposed);
             float deep = (i < 3 ? Deep : HandDeep) + more;
             var c = body.Query(sweep, own, deep + .01f);
-            if (!(c.Gap - c.Error >= -deep)) return false;
+            if (!(c.Quality == Quality.ProvenClear && c.Gap - c.Error >= -deep)) return false;
         }
         return true;
     }

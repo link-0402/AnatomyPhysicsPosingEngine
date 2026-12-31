@@ -251,6 +251,17 @@ static class SurfaceHandTests
         check("fingers close on what's seen as they did", far < .001f && closed > all / 2 && kinds.Count > 40, $"{alike} of {all} alike, {far:F4} degrees at most, {closed} closed, {kinds.Count} shapes");
         var few = new SeenPoints([], [], .4f, .1f);
         check("nothing seen leaves the caller's own finger", !HandShapes.Close(Hand(1, true)[1], 6, Closing, Skin, few, out _) && HandShapes.LayThumb(Hand(1, true)[0], Vector3.UnitX, Vector3.UnitX, new(-24, 34, 3), .07f, few) == null, "");
+        var farAway = new SeenPoints([new Vector3(3)], [Vector3.UnitY], .4f, .1f);
+        check("a thumb rise must advance without contact",
+            HandShapes.LayThumb(Hand(1, true)[0], Vector3.UnitX, Vector3.UnitX, new(30, 31, 1e-7f), .07f, farAway) == null, "");
+        for (int link = 0; link < 3; link++)
+        {
+            var step = Vector3.One;
+            step[link] = 1e-7f;
+            var closing = Closing with { Low = new(30, 0, 0), High = new(31, 1, 1), Step = step, Feel = new(90) };
+            check($"a closing step must advance at link {link}",
+                !HandShapes.Close(Hand(1, true)[1], 6, closing, Skin, farAway, out var bend) && bend == default, "");
+        }
     }
 
     // ---- an open hand laid flat

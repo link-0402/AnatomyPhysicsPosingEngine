@@ -177,8 +177,11 @@ public sealed class MeshReference : IBodyClearance {
             any = true;
             // A surface that far cannot lower the least upper end, unless an open one winds the query in:
             // every triangle subtends at most its area over the squared distance.
+            // Until an exact sample proves penetration, a farther piece can still supply proof
+            // even when a cap has already given a smaller lower bound.
             double separation = surface.Separation(low, high);
             if (separation > 0 && separation - reach >= most &&
+                (sure < -compression || separation - reach >= -compression) &&
                 (!surface.Open || surface.Area / (4 * Math.PI * separation * separation) <= .2)) continue;
             double gapLow, gapHigh;
             int region;

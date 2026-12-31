@@ -262,6 +262,9 @@ static class ContactTests
             wrong += float.IsFinite(best) ? hit is { } spot && MathF.Abs(spot.Distance - best) <= 1e-4f && Near(spot.Point, origin + direction * best, 1e-4f) ? 0 : 1 : hit == null ? 0 : 1;
         }
         Check("a ray's first hit is brute force's", wrong == 0 && hits > 100 && surface.Raycast(new(5), Vector3.UnitX, 10) == null, $"{hits} hits, {wrong} wrong");
+        foreach (float bad in new[] { float.NaN, float.PositiveInfinity })
+            Check($"a ray with {bad} coordinates misses", surface.Raycast(default, new(bad, 0, -1), 1) == null &&
+                surface.Raycast(new(0, bad, 0), Vector3.UnitZ, 1) == null);
     }
 
     static (int Outer, int Covered) Count(BodySurface surface, int from, int to)

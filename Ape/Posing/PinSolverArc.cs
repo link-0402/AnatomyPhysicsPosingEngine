@@ -110,9 +110,9 @@ public static partial class PinSolver
             return Vector3.Normalize(u * MathF.Cos(angle) + w * MathF.Sin(angle));
         }
 
-        private Vector3 Sample(Vector3 at, Vector3 way, int link, int part)
+        private Vector3 Sample(Vector3 at, Vector3 end, Vector3 way, int link, int part)
         {
-            var p = at + way * (part == 0 ? lengths[link] * .5f : lengths[link]);
+            var p = part == 0 ? Vector3.Lerp(at, end, .5f) : end;
             if (offsets.IsEmpty) return p;
             var top = up * Vector3.Dot(way, front) - front * Vector3.Dot(way, up);
             if (top.LengthSquared() < .04f) top = up - way * Vector3.Dot(way, up);
@@ -123,20 +123,18 @@ public static partial class PinSolver
         // A chain already resting against a surface need only keep the room it started with.
         public void Measure(ReadOnlySpan<Vector3> start, ReadOnlySpan<float> radii)
         {
-            var at = root;
             for (int i = 0; i < lengths.Length; i++)
             {
                 var way = Vector3.Normalize(start[i + 1] - start[i]);
                 for (int part = 0; part < 2; part++)
                 {
                     float need = part == 0 ? (radii[i] + radii[i + 1]) * .5f : radii[i + 1];
-                    var p = Sample(at, way, i, part);
+                    var p = Sample(start[i], start[i + 1], way, i, part);
                     if (Vector3.Distance(p, centre) < radius + need)
                         foreach (ref readonly var obstacle in obstacles)
                             need = MathF.Min(need, Gap(p, obstacle));
                     room[i * 2 + part] = need;
                 }
-                at += way * lengths[i];
             }
         }
 
@@ -151,9 +149,10 @@ public static partial class PinSolver
             for (int i = 0; i < lengths.Length; i++)
             {
                 var way = Direction(first, i);
+                var end = at + way * lengths[i];
                 for (int part = 0; part < 2; part++)
                 {
-                    var p = Sample(at, way, i, part);
+                    var p = Sample(at, end, way, i, part);
                     float need = room[i * 2 + part];
                     if (Vector3.Distance(p, centre) >= radius + need) continue;
                     foreach (ref readonly var obstacle in obstacles)
@@ -165,7 +164,7 @@ public static partial class PinSolver
                         else if (Gap(p, obstacle) < need) return false;
                     }
                 }
-                at += way * lengths[i];
+                at = end;
             }
             return true;
         }

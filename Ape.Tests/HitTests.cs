@@ -182,6 +182,11 @@ static class HitTests
         var aslant = Vector3.Normalize(new(.3f, .2f, -1));
         Check("hits: a face from aslant", Meets(front + Z * .01f - aslant * .1f, front + Z * .01f + aslant * .1f, .01f, .5f, front));
         Check("hits: and by a ball of no size", Meets(front + Z * .1f, front - Z * .1f, 0, .5f, front));
+        foreach (float invalid in new[] { -.01f, float.NaN, float.PositiveInfinity, float.NegativeInfinity })
+            Check($"hits: refuse radius {invalid}", !Throw(front + Z * .2f, front - Z * .2f, invalid, out var bad) && bad == default);
+        float AcrossEdge(float dy) => BallSweep.Touch(new(.02f, -.01002f, 0), new(.06f, dy, 0), .01f, default, .1f * X, .1f * Y, 2, out _);
+        Check("hits: a slight crossing midway along an almost parallel edge", MathF.Abs(AcrossEdge(.00004f) - .5f) < .0001f &&
+            AcrossEdge(.00001f) == 2 && AcrossEdge(0) == 2);
         var edge = new Vector3(.1f, 1.03f, .1f);
         var outward = Vector3.Normalize(new(1, 0, 1));
         Check("hits: an edge, exactly", Meets(edge + outward * .2f, edge, .02f, .9f, edge));
@@ -210,6 +215,12 @@ static class HitTests
         var square = Vector3.Normalize(Vector3.Cross(Vector3.TransformNormal(X, by), Vector3.TransformNormal(Y, by)));
         var there = Vector3.Transform(front, by);
         Check("hits: facing stays square to stretched skin", uneven.Hit(there + square * .1f, there, .01f, all, out var on) && Near(on.At, there) && Near(on.Facing, square, 1e-4f) && MathF.Abs(on.Along - .9f) < 1e-4f, $"{on}");
+        var reflected = Rest(plain);
+        reflected[hip] *= Matrix4x4.CreateScale(-1, 1, 1);
+        uneven.Set(box, reflected);
+        Check("hits: reflected skin still admits entry, faces out and rejects exit",
+            uneven.Hit(front + Z * .2f, front, .01f, all, out var mirror) && Near(mirror.Facing, Z) &&
+            !uneven.Hit(front - Z * .08f, front + Z * .1f, .01f, all, out _));
 
         // ---- Cloth without thickness
         var cloth = Body(Sheet(Cloth, new(.6f, 1, 0), "j_sebo_c"), Box(Skin, Y, .1f, "j_kosi"));
@@ -226,6 +237,8 @@ static class HitTests
         both.Set(skirtHits, Rest(skirt));
         bool Meet(Vector3 from, Vector3 to, Vector3 at, Vector3 facing) => both.Hit(from, to, .01f, All(skirtHits), out var hit) && Near(hit.At, at) && Near(hit.Facing, facing, 1e-4f);
         Check("hits: clothes that go all the way round are met from inside too, facing in", skirtHits.Parts is [{ Sheet: false }] && Meet(front - Z * .08f, front + Z * .1f, front, -Z) && Meet(front + Z * .08f, front - Z * .1f, front, Z));
+        both.Set(skirtHits, reflected);
+        Check("hits: reflected clothes still face the ball on either side", Meet(front - Z * .08f, front + Z * .1f, front, -Z) && Meet(front + Z * .08f, front - Z * .1f, front, Z));
 
         // A flat piece that touches a closed one in a single corner. Vertices at one spot are made one, and it is in both.
         var hung = HitSurface.From(Body(Join(Box(Skin, Y, .1f, "j_kosi"), Sheet(Skin, new(.2f, 1.2f, .1f), "j_kosi"))))!;

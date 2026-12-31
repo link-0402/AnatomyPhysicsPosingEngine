@@ -6,7 +6,10 @@ namespace Ape;
 public sealed partial class ArmSolver {
     // Metres. A finger closes until it lies Pressed in the skin and stays from where it touches it. One deeper than Deep is
     // bent back. Where skin curves the body's answer is a few millimetres too near: a finger that only just touched would hover.
-    const float Pressed = .001f, Deep = .0017f, AtSkin = .003f, Sunk = .02f;
+    const float Pressed = .001f, Deep = .0017f, AtSkin = .003f;
+    // Measure the full depth even when a finger needs to open by several centimetres.
+    // A threshold near that depth can give an undecided answer and stop the correction.
+    const float Sunk = 1;
     const float FirstMost = 70, SecondMost = 85, OpenMost = 24, ThumbOpen = 36, ThumbMost = 30, ThumbTip = 40; // degrees
     const float Relaxed = 12;       // a finger with nothing in reach
     const float FingerSpeed = 150;  // degrees a second while closing
@@ -27,6 +30,7 @@ public sealed partial class ArmSolver {
         // Asked with more press-in than allowed, or a deep one would only say that it is too deep.
         var second = body.Query(ArmPose.FingerSweep(rig, frame, finger, 1, bend, wrist, hand), own, Sunk);
         var first = body.Query(ArmPose.FingerSweep(rig, frame, finger, 0, bend, wrist, hand), own, Sunk);
+        if (first.Quality != Quality.ProvenClear || second.Quality != Quality.ProvenClear) return (float.NaN, float.NaN);
         fingerError = MathF.Max(first.Error, second.Error);
         return (first.Gap, second.Gap);
     }
@@ -144,7 +148,10 @@ public sealed partial class ArmSolver {
         for (int i = 0; i < ArmRig.PalmLimbs; i += ArmRig.PalmLimbs - 1) {
             var limb = ArmPose.PalmSweep(rig, frame, i, wrist, hand);
             Queries += 2;
-            float a = body.Query(Sweep.Ball(limb.A, limb.RadiusA), own, Sunk).Gap, b = body.Query(Sweep.Ball(limb.B, limb.RadiusB), own, Sunk).Gap;
+            var start = body.Query(Sweep.Ball(limb.A, limb.RadiusA), own, Sunk);
+            var end = body.Query(Sweep.Ball(limb.B, limb.RadiusB), own, Sunk);
+            if (start.Quality != Quality.ProvenClear || end.Quality != Quality.ProvenClear) return new(s.Pitch, s.Rock);
+            float a = start.Gap, b = end.Gap;
             (heel, front, length) = (heel + a / 2, front + b / 2, length + Vector3.Distance(limb.A, limb.B) / 2);
             if (i == 0) thumb = (a + b) / 2;
             else little = (a + b) / 2;

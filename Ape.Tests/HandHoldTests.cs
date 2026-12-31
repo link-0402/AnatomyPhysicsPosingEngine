@@ -20,7 +20,32 @@ static class HandHoldTests
             Lays(hand, Check);
             Opens(hand, Check);
         }
+        AngleSteps(check);
         Surfaces(check);
+    }
+
+    private readonly struct CountGap(int[] calls) : IPointGap
+    {
+        public float Gap(Vector3 at)
+        {
+            if (++calls[0] > 100) throw new InvalidOperationException("Thumb search did not finish");
+            return 0;
+        }
+    }
+
+    private static void AngleSteps(Action<string, bool, string> check)
+    {
+        var thumb = Hand(0)[0];
+        var by = new ThumbRound(default, Vector3.UnitY, Vector3.UnitX, Vector3.UnitZ) { Distance = .53f };
+        int[] calls = [0];
+        var surface = new CountGap(calls);
+        foreach (var range in new Vector3[] { new(30, 31, 1e-7f), new(0, 1, 1e-7f), new(0, float.PositiveInfinity, 1) })
+            check($"thumb: refuse an unbounded search {range}", HandShapes.ThumbAround(thumb, by with { Degrees = range }, surface) == default &&
+                calls[0] == 0, "");
+        check("thumb: a single angle is still tried", HandShapes.ThumbAround(thumb, by with { Degrees = new(30, 30, 1) }, surface) != default &&
+            calls[0] > 0, "");
+        check("finger: refuse a bend where half a degree cannot advance",
+            HandShapes.Beside(Hand(0)[1], Vector3.One, default, 0, default, 1e8f, 2e8f) == default, "");
     }
 
     private static FingerMeasure[] Hand(int which)

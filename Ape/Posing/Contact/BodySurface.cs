@@ -376,7 +376,7 @@ public sealed class BodySurface
     /// </summary>
     public SurfacePoint? Raycast(Vector3 origin, Vector3 direction, float maxDistance, bool noHair = false)
     {
-        if (direction.LengthSquared() < 1e-12f)
+        if (!float.IsFinite(origin.X + origin.Y + origin.Z) || direction.LengthSquared() is not (>= 1e-12f and < float.PositiveInfinity))
             return null;
         direction = Vector3.Normalize(direction);
         if (Cast(origin, direction, maxDistance, noHair) is not { } hit)

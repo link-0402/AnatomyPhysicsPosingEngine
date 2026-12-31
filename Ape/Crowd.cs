@@ -96,6 +96,10 @@ sealed class Reading {
     public int Stamp;
     public bool Doubted;
 
+    public void ExpireHits(long now) {
+        if (Hits?.Surface != null && now >= HitsUntil) (Hits, HitsRetry) = (null, Retry.First);
+    }
+
     /// <summary>
     /// Somebody put it on or was redrawn in it, which is when files changed in place show. Bones that don't fit can be tried
     /// again too: only then, as two people drawn before and after such a change would else have it read in turns for good.
@@ -192,9 +196,12 @@ sealed class Crowd<TPerson>(ICrowdGame game, Func<CharacterInput, BodyMeasures> 
         }
         foreach (var (character, person) in people)
             if (now - person.SeenAt > GoneMs) people.Remove(character);
-            else HandHits(person, now);
-        foreach (var (_, kept) in known)
-            if (kept.Hits?.Surface != null && now >= kept.HitsUntil) (kept.Hits, kept.HitsRetry) = (null, Retry.First);
+            else {
+                HandHits(person, now);
+                // A reading still in use can have left the cache.
+                person.Reading?.ExpireHits(now);
+            }
+        foreach (var (_, kept) in known) kept.ExpireHits(now);
         if (source != null) {
             if (!busy && hit != null)
                 foreach (nint character in characters)
@@ -367,24 +374,34 @@ sealed class Crowd<TPerson>(ICrowdGame game, Func<CharacterInput, BodyMeasures> 
         measurer.Start(new(input with { RaceFile = worn.RaceFile }, kept.Files, kept.Stamp, Make.Hits));
     }
 
+    // ReadAgain removes the cache entry so the next look will take a fresh copy. Somebody else can still
+    // wear the old one and ask for its surface, even if the person asking for the refresh has gone away.
+    Reading? StillWorn() {
+        if (known.TryGetValue(reading, out var kept)) return kept;
+        foreach (var (_, person) in people)
+            if (person.Worn == reading && person.Reading != null) return person.Reading;
+        return null;
+    }
+
     // It belongs to what was worn when it was copied, whoever wears that now.
     void Finish(Measured result, long now) {
         bool drop = outdated;
         outdated = false;
         if (drop) {
-            if (source != null && known.TryGetValue(reading, out var cancelled)) {
+            if (StillWorn() is { } cancelled) {
                 if (result.What == Make.Hits) cancelled.HitsRetry.Anew();
+                else if (result.What == Make.Check) cancelled.Doubted = true;
                 else cancelled.Retry.Anew();
             }
             return;
         }
         if (result.What == Make.Check) {
-            if (result.Stamp != result.Before && known.TryGetValue(reading, out var changed)) Renew(changed);
+            if (result.Stamp != result.Before && StillWorn() is { } changed) Renew(changed);
             return;
         }
         ReadMs = result.Ms;
         if (result.What == Make.Hits) {
-            if (!known.TryGetValue(reading, out var measured)) return;
+            if (StillWorn() is not { } measured) return;
             // It is of other files than the measures.
             if (result.Stamp != result.Before) Renew(measured);
             else KeepHits(measured, result, now);

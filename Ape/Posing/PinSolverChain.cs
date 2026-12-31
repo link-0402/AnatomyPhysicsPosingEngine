@@ -196,12 +196,16 @@ public static partial class PinSolver
             var here = joints[i];
             var now = joints[i + 1] - here;
             var want = PathPoint(path, round, mapped[i + 1]) - here;
-            if (now.LengthSquared() < 1e-10f || want.LengthSquared() < 1e-10f) continue;
-            var by = Quaternion.Slerp(Quaternion.Identity, AimTurn(now, want), weight);
-            for (int j = i + 1; j < count; j++)
+            if (now.LengthSquared() < 1e-10f) continue;
+            // A target on the pivot gives no turn, but still shortens the link.
+            if (want.LengthSquared() >= 1e-10f)
             {
-                joints[j] = here + Vector3.Transform(joints[j] - here, by);
-                turns[j - 1] = Quaternion.Normalize(by * turns[j - 1]);
+                var by = Quaternion.Slerp(Quaternion.Identity, AimTurn(now, want), weight);
+                for (int j = i + 1; j < count; j++)
+                {
+                    joints[j] = here + Vector3.Transform(joints[j] - here, by);
+                    turns[j - 1] = Quaternion.Normalize(by * turns[j - 1]);
+                }
             }
             float length = along[i + 1] - along[i], placed = mapped[i + 1] - mapped[i];
             if (length < 1e-5f || MathF.Abs(placed - length) < 1e-6f) continue;

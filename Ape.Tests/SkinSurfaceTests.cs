@@ -393,6 +393,22 @@ static class SkinSurfaceTests {
         var half = part.Build();
         Check(half.PieceCount == 1 && half.TriCount == 60 * 60 * 2 && half.Backs == 30 * 60 * 2 && WorstNormal(half, _ => true, Radial) > 0.8f,
             $"a sleeve two-sided over half its length: the back left out, the outside whole ({half.TriCount} triangles, {half.Backs} left out)");
+
+        // A separate triangle shares a single welded corner with the discarded back.
+        using var joined = new SurfaceSource();
+        var (right, up) = (Vector3.UnitX, Vector3.UnitY);
+        foreach(var v in new Vector3[] { default, right, up, default, up, right, default, -right, -up })
+            joined.AddVertex(.02f * v, [0], [255], 0, 0, 255, false, 0, 0);
+        joined.AddTri(0, 1, 2);
+        joined.AddTri(3, 4, 5);
+        joined.AddTri(6, 7, 8);
+        var corner = SurfaceMesh.Build(joined, _ => (default, Quaternion.Identity));
+        List<int> reached = [];
+        bool Retained(int v) => corner.Piece[v] >= 0 && corner.FirstTri[v] >= 0 && corner.Normal[v] != default;
+        corner.Flood(1, new(1f / 3), .15f, null, reached);
+        Check(corner.Backs == 1 && reached.Count == 3 && reached.All(Retained), "a flood never follows the edges of a removed back");
+        var walked = new OuterSurface(corner).Flood(1, new(1f / 3), 1, .15f, null, reached, new sbyte[corner.Rest.Length]);
+        Check(walked && reached.Count >= 3 && reached.All(Retained), "nor does an outer flood at a shared corner");
     }
 
     private static void Hits() {

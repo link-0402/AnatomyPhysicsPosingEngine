@@ -16,6 +16,8 @@ public sealed class CharacterBody {
     public const int Slots = SurfaceSource.Slots;
 
     readonly Dictionary<string, int> byName;
+    // A pick can identify its body without keeping the whole body alive.
+    internal object SurfaceKey { get; } = new();
 
     /// <summary>The skeleton's: 801 for a Miqo'te woman.</summary>
     public ushort Race { get; internal init; }
@@ -116,8 +118,10 @@ public sealed class CharacterBody {
         }
         source.Tri.AddRange(Corners);
         using var small = source.Decimate(cell, out _, m => Meshes[m].Cover == Cover.Hair ? hairCell : cell);
-        return SurfaceMesh.Build(small,
+        var surface = SurfaceMesh.Build(small,
             b => Matrix4x4.Decompose(Bones[b].Reference, out _, out var turn, out var at) ? (at, turn) : null);
+        surface.BodyKey = SurfaceKey;
+        return surface;
     }
 
     /// <summary>

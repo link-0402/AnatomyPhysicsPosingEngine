@@ -9,7 +9,7 @@ namespace Ape;
 /// names as the game has them, so that nothing is made but the map: the first pose of somebody is on the game's thread.
 /// </summary>
 sealed class BoneFinder {
-    /// <summary>Metres a bone may rest from the body's: more, and it's another race's skeleton with the same names.</summary>
+    /// <summary>Allowed difference in the rest origin (metres) and each of the three scaled axes.</summary>
     const float SameRest = 1e-4f;
 
     Bone[] bones = [];
@@ -25,7 +25,7 @@ sealed class BoneFinder {
         if (places.Length <= bone) Array.Resize(ref places, Math.Max(bone + 1, places.Length * 2));
         places[bone] = parent >= 0 ? rest.Matrix * places[parent] : rest.Matrix;
         if (found < bones.Length && Same(name, bones[found].Name)) {
-            if (Vector3.Distance(bones[found].Reference.Translation, places[bone].Translation) > SameRest) return false;
+            if (!Fits(bones[found].Reference, places[bone])) return false;
             map[found++] = (partial, bone);
             return true;
         }
@@ -37,6 +37,12 @@ sealed class BoneFinder {
 
     /// <summary>Where each of the body's bones is, null if some weren't there.</summary>
     public (int Partial, int Bone)[]? Finish() => found == bones.Length ? map : null;
+
+    static bool Fits(in Matrix4x4 a, in Matrix4x4 b) =>
+        Vector3.DistanceSquared(a.Translation, b.Translation) <= SameRest * SameRest &&
+        Vector3.DistanceSquared(new(a.M11, a.M12, a.M13), new(b.M11, b.M12, b.M13)) <= SameRest * SameRest &&
+        Vector3.DistanceSquared(new(a.M21, a.M22, a.M23), new(b.M21, b.M22, b.M23)) <= SameRest * SameRest &&
+        Vector3.DistanceSquared(new(a.M31, a.M32, a.M33), new(b.M31, b.M32, b.M33)) <= SameRest * SameRest;
 
     static bool Same(ReadOnlySpan<byte> name, string text) {
         if (Ascii.IsValid(name)) return Ascii.Equals(name, text);

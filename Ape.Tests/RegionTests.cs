@@ -20,6 +20,8 @@ static class RegionTests
             var rigid = new RigidSurface(scene);
             string pose = across ? "across" : "raised";
 
+            if (!across) CapAndSolid(check, scene.Bodies[0], exact, rigid);
+
             foreach (var provider in new IBodyClearance[] { exact, rigid })
             {
                 string name = $"{provider.GetType().Name} {pose}";
@@ -110,5 +112,25 @@ static class RegionTests
         check("three-way cut cannot clear the centre", junction.Reliable(0) &&
             results.All(r => r.whole == Quality.ProvenInside && r.masked == Quality.Unknown),
             string.Join(", ", results));
+    }
+
+    // The artificial shoulder cap is 12 mm away, the solid 30 mm. Only the latter proves penetration.
+    static void CapAndSolid(Action<string, bool, string> check, BodyPose human, MeshReference exact, RigidSurface rigid)
+    {
+        var armX = Vector3.TransformNormal(Vector3.UnitX, human.Model[8]);
+        var at = Human.Shoulder + .012f * Vector3.Normalize(Vector3.Lerp(Vector3.UnitX, armX, .25f));
+        var body = Synthetic.Globes((at + .13f * Vector3.UnitX, new Vector3(.1f)));
+        var solid = new BodyPose(2, body, [Matrix4x4.Identity], Vector3.One, Matrix4x4.Identity);
+        var ball = Sweep.Ball(at, .06f);
+        check("a cap alone cannot prove penetration", exact.Query(ball, [Left]).Quality == Quality.Unknown &&
+            rigid.Query(ball, [Left]).Quality == Quality.Unknown, "");
+        foreach (var scene in new[] { new BodySnapshot(human, solid), new BodySnapshot(solid, human) })
+        foreach (var provider in new IBodyClearance[] { new MeshReference(scene), new RigidSurface(scene) })
+        {
+            var hit = provider.Query(ball, [Left]);
+            var pressed = provider.Query(ball, [Left], .04f);
+            check($"{provider.GetType().Name} a closer cap preserves independent proof, actor {scene.Bodies[0].Actor} first",
+                hit.Quality == Quality.ProvenInside && pressed.Quality == Quality.Unknown, $"{hit} / {pressed}");
+        }
     }
 }

@@ -239,12 +239,15 @@ public static partial class BodyReach
     /// Set each joint's Bias to pitch it to an angle against its rest on the joint below, about the line from hip to hip.
     /// Whatever the pose has it pitched is undone, its roll and yaw stay. Give five angles in radians, forward above zero,
     /// and the share of the way there. Tipped is a forward turn of the whole body already in the pose. It counts toward the
-    /// waist's forward bend. Limits are left alone. False for a missing joint, with nothing written.
+    /// waist's forward bend. Limits are left alone. False for a missing joint or nonfinite angle, with nothing written.
     /// </summary>
     public static bool ShapeBack(in ReachFrame frame, ReadOnlySpan<float> angles, float weight, Span<BackJoint> joints, float tipped = 0)
     {
         if (angles.Length != BackMoves || joints.Length != BackMoves || !frame.ValidFor(ReachPoint.HeadPoint) || !float.IsFinite(weight + tipped))
             return false;
+        foreach (float angle in angles)
+            if (!float.IsFinite(angle))
+                return false;
         var left = AcrossHips(frame);
         var rest = frame.Rig.Rest;
         for (int i = 0; i < BackMoves; i++)

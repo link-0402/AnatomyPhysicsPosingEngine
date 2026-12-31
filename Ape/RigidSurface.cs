@@ -104,7 +104,10 @@ public sealed partial class RigidSurface : SampledClearance {
             // A centre outside a piece's box is outside every region of it, if the piece is closed or
             // its rims are too far to wind the centre in.
             float lower = obstacle.Lower(center);
-            if (lower > 0 && (high <= 0 || lower >= high * high) && obstacle.Outside(center, mask)) continue;
+            // A cap can be closer than a solid without proving the ball inside. Keep any piece
+            // that can still supply that proof, even if it cannot improve the estimated gap.
+            float limit = clipped && sure - radius >= -compression ? MathF.Max(high, threshold) : high;
+            if (lower > 0 && (limit <= 0 || lower >= limit * limit) && obstacle.Outside(center, mask)) continue;
             float distance = obstacle.Distance(center, mask, threshold, useGrid, out float otherError,
                 out Part part, out bool otherClipped);
             if (!float.IsFinite(distance)) return Clearance.Unknown;

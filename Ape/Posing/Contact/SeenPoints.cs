@@ -1,4 +1,3 @@
-using System.Buffers;
 using System.Numerics;
 
 namespace Ape.Posing;
@@ -53,12 +52,12 @@ public static partial class HandShapes
     public static bool Close(FingerMeasure finger, float spreadDegrees, in FingerClosing closing, float skin, in SeenPoints surface, out FingerBend bend)
     {
         bend = default;
-        if (!surface.Valid || !(closing.Step.X > 0 && closing.Step.Y > 0 && closing.Step.Z > 0) || !float.IsFinite(skin + spreadDegrees + finger.Root.LengthSquared()))
+        if (!surface.Valid || !CanStep(closing.Low.X, closing.High.X, closing.Step.X) || !float.IsFinite(skin + spreadDegrees + finger.Root.LengthSquared()))
             return false;
         // The part of the surface in its own lane.
         const float lane = .42f, past = .25f;
         float reach = finger.Lengths.X + finger.Lengths.Y + finger.Lengths.Z + past, lean = MathF.Tan(spreadDegrees * MathF.PI / 180);
-        int[] buffer = ArrayPool<int>.Shared.Rent(surface.Points.Length);
+        using var buffer = Rented<int>.Unset(surface.Points.Length);
         int count = 0;
         for (int i = 0; i < surface.Points.Length; i++)
         {
@@ -66,7 +65,7 @@ public static partial class HandShapes
             if (MathF.Abs(off.Z - MathF.Max(0, off.X) * lean) < lane && off.LengthSquared() < reach * reach)
                 buffer[count++] = i;
         }
-        var near = buffer.AsSpan(0, count);
+        var near = buffer.Span[..count];
 
         bool blind = false;
         float first = closing.Low.X;
@@ -78,6 +77,7 @@ public static partial class HandShapes
         }
         first = MathF.Max(first - closing.Step.X, closing.Low.X);
         float middle = first + closing.Low.Y;
+        if (!CanStep(middle, first + closing.High.Y, closing.Step.Y)) return false;
         for (; middle < first + closing.High.Y; middle += closing.Step.Y)
         {
             if (Touches(surface, near, new(first, middle, middle + (middle - first) * .4f), 1)) { there = true; break; }
@@ -85,13 +85,13 @@ public static partial class HandShapes
         }
         middle = there ? MathF.Max(middle - closing.Step.Y, first + 2) : first + (lost ? closing.Unseen.X : closing.Free.X);
         float last = middle + closing.Low.Z;
+        if (!CanStep(last, middle + closing.High.Z, closing.Step.Z)) return false;
         for (; last < middle + closing.High.Z; last += closing.Step.Z)
         {
             if (Touches(surface, near, new(first, middle, last), 2)) { tip = true; break; }
             if (blind && last > middle + closing.Feel.Z) { lost = true; break; }
         }
         last = tip ? MathF.Max(last - closing.Step.Z, middle) : middle + (lost ? closing.Unseen.Y : closing.Free.Y);
-        ArrayPool<int>.Shared.Return(buffer);
         if (!on && !there && !tip && !lost)
             return false;
         bend = new(new(first, middle, last), spreadDegrees);
@@ -121,29 +121,26 @@ public static partial class HandShapes
     /// </summary>
     public static float? LayThumb(FingerMeasure thumb, Vector3 first, Vector3 second, Vector3 riseDegrees, float skin, in SeenPoints surface)
     {
-        if (!surface.Valid || !(riseDegrees.Z > 0) || !float.IsFinite(skin + thumb.Root.LengthSquared() + first.LengthSquared() + second.LengthSquared()))
+        if (!surface.Valid || !CanStep(riseDegrees.X, riseDegrees.Y, riseDegrees.Z) || !float.IsFinite(skin + thumb.Root.LengthSquared() + first.LengthSquared() + second.LengthSquared()))
             return null;
         const float within = 1.265f;
-        int[] buffer = ArrayPool<int>.Shared.Rent(surface.Points.Length);
+        using var buffer = Rented<int>.Unset(surface.Points.Length);
         int count = 0;
         for (int i = 0; i < surface.Points.Length; i++)
             if (Vector3.DistanceSquared(surface.Points[i], thumb.Root) < within * within)
                 buffer[count++] = i;
-        float? found = null;
+        var near = buffer.Span[..count];
         for (float rise = riseDegrees.X; rise <= riseDegrees.Y; rise += riseDegrees.Z)
         {
             var (s, c) = MathF.SinCos(rise * MathF.PI / 180);
             var knee = thumb.Root + (first * c + Vector3.UnitY * s) * thumb.Lengths.X;
             var end = (second * c + Vector3.UnitY * s) * thumb.Lengths.Y;
             // Its ball lies on the surface in any case, so go by the second link.
-            var near = buffer.AsSpan(0, count);
             if (!surface.Touches(near, knee + end * .4f, skin, out _) && !surface.Touches(near, knee + end, skin, out _))
                 continue;
-            found = MathF.Max(rise - riseDegrees.Z, riseDegrees.X);
-            break;
+            return MathF.Max(rise - riseDegrees.Z, riseDegrees.X);
         }
-        ArrayPool<int>.Shared.Return(buffer);
-        return found;
+        return null;
     }
 }
 

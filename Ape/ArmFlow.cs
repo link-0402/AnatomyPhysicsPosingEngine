@@ -54,9 +54,14 @@ public sealed class ArmFlow(ArmRig rig) {
     internal const float Sliding = ArmSlide.SpeedMost * 1.5f;
 
     public void Release() {
+        Stroke = null;
+        ResetMotion();
+    }
+
+    // A break in the motion need not be the end of the drag.
+    void ResetMotion() {
         Eases = false;
         support = null;
-        Stroke = null;
         came = shown = gliding = contact = default;
         off = offPace = pace = camePace = default;
         stepped = default;
@@ -99,7 +104,8 @@ public sealed class ArmFlow(ArmRig rig) {
         for (float share = .2f; share < .9f; share += .2f) {
             var arm = Beside(rig, frame, to, lies, share);
             if (!(ArmLimits.Keep(arm.Angles).Most <= JointsMost)) return false;
-            if (!grasp && body?.Query(ArmPose.PalmSweep(rig, frame, 1, arm.WristAt, arm.Hand), own, .1f) is { } palm && !(palm.Gap - palm.Error >= -PalmMost)) return false;
+            if (!grasp && body?.Query(ArmPose.PalmSweep(rig, frame, 1, arm.WristAt, arm.Hand), own, .1f) is { } palm &&
+                !(palm.Quality == Quality.ProvenClear && palm.Gap - palm.Error >= -PalmMost)) return false;
         }
         return true;
     }
@@ -120,7 +126,7 @@ public sealed class ArmFlow(ArmRig rig) {
                     : ArmPose.FingerSweep(rig, frame, p, 1, Vector2.Lerp(to.Grip[p], from.Grip[p], share), arm.WristAt, arm.Hand, arm.Opposed);
                 var c = body.Query(sweep, own, allowed);
                 queries++;
-                if (!(c.Gap - c.Error >= -allowed)) return false;
+                if (!(c.Quality == Quality.ProvenClear && c.Gap - c.Error >= -allowed)) return false;
             }
         }
         return true;
@@ -140,7 +146,7 @@ public sealed class ArmFlow(ArmRig rig) {
 
     internal ArmPose Next(in ArmFrame frame, in ArmPose to, float seconds, float most, float pushed, Vector3? heldAt, float playback) {
         if (!to.Reaches || !frame.IsValid) {
-            Release();
+            ResetMotion();
             return to;
         }
         if (!(seconds > 1e-5f)) return contact.Reaches ? contact : shown.Reaches ? shown : to;
@@ -150,7 +156,7 @@ public sealed class ArmFlow(ArmRig rig) {
         if ((Stroke != null) != contact.Reaches) FromShown();
         Vector3? on = heldAt is { } point ? frame.ToBody(point) : null;
         if (!shown.Reaches || seconds > .1f) {
-            Release();
+            ResetMotion();
             support = on;
             return came = shown = to;
         }

@@ -259,6 +259,11 @@ static class FixtureTests
         Edit(record, "frames.jsonl", "\"gen\":0,\"record\":2", "\"gen\":0,\"record\":3");
         error = Error(record);
         check("fixture out-of-order record fails", error != null && error.Contains("frames.jsonl line 3"), error ?? "");
+        string hand = Copy("negative-hand");
+        Edit(hand, "hands.jsonl", "\"frame\":0,\"side\":1", "\"frame\":-1,\"side\":1");
+        error = Error(hand);
+        check("fixture negative hand frame names its line and field", error != null &&
+            error.Contains("hands.jsonl line 2") && error.Contains("frame"), error ?? "");
     }
 
     // ---- `-- fixture <folder>`: what a real recording holds and whether it is usable ----

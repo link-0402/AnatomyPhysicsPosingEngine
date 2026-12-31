@@ -83,20 +83,10 @@ public sealed class GraspTube {
     }
 
     /// <summary>How far a point is from the tube's skin, negative inside. A tapered piece is taken as its rings' radii blended.</summary>
-    public float Gap(Vector3 p) {
-        float least = float.PositiveInfinity;
-        for (int i = 0; i + 1 < count; i++) {
-            var a = at[i];
-            var ab = at[i + 1] - a;
-            float t = Math.Clamp(Vector3.Dot(p - a, ab) / ab.LengthSquared(), 0, 1);
-            least = MathF.Min(least, Vector3.Distance(p, a + ab * t) - float.Lerp(radius[i], radius[i + 1], t));
-        }
-        return least;
-    }
+    public float Gap(Vector3 p) => Gap(Sweep.Ball(p));
 
     /// <summary>
-    /// The least gap of a limb: at the nearest points of its line and of each piece's middle line, the radii there taken off.
-    /// Where both taper, the true least lies a little beside that, by far less than a millimetre.
+    /// The least gap of a limb, allowing both its radius and the tube's to change along their lengths.
     /// </summary>
     public float Gap(in Sweep sweep) {
         float least = float.PositiveInfinity;
@@ -133,11 +123,46 @@ public sealed class GraspTube {
         return away;
     }
 
-    /// <summary>The gap between two limbs, likewise.</summary>
+    /// <summary>The least centre distance less the radii there, over both limbs.</summary>
     internal static float Gap(in Sweep a, in Sweep b) {
-        var (s, t) = Nearest(a.A, a.B, b.A, b.B);
-        float apart = Vector3.Distance(Vector3.Lerp(a.A, a.B, s), Vector3.Lerp(b.A, b.B, t));
-        return apart - float.Lerp(b.RadiusA, b.RadiusB, t) - float.Lerp(a.RadiusA, a.RadiusB, s);
+        float da = a.RadiusB - a.RadiusA, db = b.RadiusB - b.RadiusA;
+        if (da == 0 && db == 0) {
+            var (s, t) = Nearest(a.A, a.B, b.A, b.B);
+            return Vector3.Distance(Vector3.Lerp(a.A, a.B, s), Vector3.Lerp(b.A, b.B, t)) - b.RadiusA - a.RadiusA;
+        }
+        var x = a.B - a.A;
+        var y = b.B - b.A;
+        var r = a.A - b.A;
+        float xx = x.LengthSquared(), yy = y.LengthSquared();
+        // A ball that contains the other end contains the whole limb.
+        if (xx <= da * da) return da >= 0 ? EndGap(r + x, y, yy, db) - a.RadiusB - b.RadiusA : EndGap(r, y, yy, db) - a.RadiusA - b.RadiusA;
+        if (yy <= db * db) return db >= 0 ? EndGap(y - r, x, xx, da) - b.RadiusB - a.RadiusA : EndGap(-r, x, xx, da) - b.RadiusA - a.RadiusA;
+
+        // At an interior minimum the unit vector from b to a projects onto x and y as da and -db.
+        // Its component normal to their plane fixes the centre distance and hence both shares.
+        var n = Vector3.Cross(x, y);
+        var change = db * x + da * y;
+        float square = n.LengthSquared(), normal = square - change.LengthSquared();
+        if (normal > 0) {
+            float distance = MathF.Abs(Vector3.Dot(r, n)) / MathF.Sqrt(normal);
+            float s = (Vector3.Dot(Vector3.Cross(y, r), n) + distance * Vector3.Dot(y, change)) / square;
+            float t = (Vector3.Dot(Vector3.Cross(x, r), n) + distance * Vector3.Dot(x, change)) / square;
+            if (s is >= 0 and <= 1 && t is >= 0 and <= 1)
+                return (r + s * x - t * y).Length() - (a.RadiusA + s * da) - (b.RadiusA + t * db);
+        }
+        // Otherwise at least one end realizes the minimum, including on parallel lines.
+        float fromA = MathF.Min(EndGap(r, y, yy, db), EndGap(r + x, y, yy, db) - da);
+        float fromB = MathF.Min(EndGap(-r, x, xx, da), EndGap(y - r, x, xx, da) - db);
+        return MathF.Min(fromA, fromB) - a.RadiusA - b.RadiusA;
+    }
+
+    // A fixed end against one line, with the two starting radii still to subtract.
+    static float EndGap(Vector3 offset, Vector3 line, float length2, float change) {
+        if (length2 <= change * change) return change >= 0 ? (offset - line).Length() - change : offset.Length();
+        float t = Vector3.Dot(offset, line) / length2;
+        if (change != 0) t += (offset - t * line).Length() * change / MathF.Sqrt(length2 * (length2 - change * change));
+        t = Math.Clamp(t, 0, 1);
+        return (offset - t * line).Length() - t * change;
     }
 
     // Where two pieces of line come nearest, as shares of each (Ericson, Real-Time Collision Detection, 5.1.9).
@@ -806,7 +831,9 @@ public sealed partial class ArmGrasp {
         var c = body.Query(sweep, Left, 1);
         float room = c.Gap - c.Error + press;
         // No answer: nothing to take hold by, and no reason to let go.
-        return float.IsFinite(room) ? room : held ? -Buried : float.NegativeInfinity;
+        if (c.Quality is Quality.Unknown or Quality.Unavailable || !float.IsFinite(room))
+            return held ? -Buried : float.NegativeInfinity;
+        return room;
     }
 
     (Sweep Sweep, float Press) Limb(in ArmFrame frame, in ArmPose pose, int limb) => limb switch {
@@ -833,10 +860,10 @@ public sealed partial class ArmGrasp {
     /// <paramref name="floor"/>, a room.
     /// </summary>
     /// <param name="room">The least of any limb, negative by how deep it is.</param>
-    float InBody(in ArmFrame frame, in ArmPose pose, in Grip grip, IBodyClearance body, float most, float floor, out float room) {
+    float InBody(in ArmFrame frame, in ArmPose pose, in Grip grip, IBodyClearance body, float most, float floor, out float room, bool placed = false) {
         float price = ArmIn(frame, pose, body, most, floor, out room);
         if (!(price < most) || room < floor) return price;
-        price += HandIn(frame, pose, grip, body, most - price, floor, out float hand);
+        price += HandIn(frame, pose, grip, body, most - price, floor, out float hand, placed);
         room = MathF.Min(room, hand);
         return price;
     }
@@ -855,7 +882,7 @@ public sealed partial class ArmGrasp {
     }
 
     // The palm lies on the tube as it is, by the hand's shape and not by the choices: only the bodies are asked about.
-    float HandIn(in ArmFrame frame, in ArmPose pose, in Grip grip, IBodyClearance body, float most, float floor, out float room) {
+    float HandIn(in ArmFrame frame, in ArmPose pose, in Grip grip, IBodyClearance body, float most, float floor, out float room, bool placed = false) {
         float price = 0;
         room = float.PositiveInfinity;
         for (int i = Limbs; i < Limbs + ArmRig.PalmLimbs && price < most && room >= floor; i++) {
@@ -863,7 +890,8 @@ public sealed partial class ArmGrasp {
             Count(Deep(body, sweep, press), 0, ref price, ref room);
         }
         for (int f = 0; f < ArmRig.Fingers && price < most && room >= floor; f++) {
-            if (kind == Kind.Finger && (inserted >> f & 1) == 0) {
+            bool free = kind == Kind.Finger && (inserted >> f & 1) == 0;
+            if (free && !placed) {
                 // It opens as far as it has to.
                 float at = FingerDeep(frame, f, f == ArmRig.Fingers - 1 ? ThumbRest : Curled, pose, body);
                 Count(at < 0 ? MathF.Max(at, FingerDeep(frame, f, default, pose, body)) : at, 0, ref price, ref room);
@@ -871,7 +899,7 @@ public sealed partial class ArmGrasp {
             }
             for (int part = 0; part < 2; part++) {
                 var sweep = ArmPose.FingerSweep(rig, frame, f, part, grip[f], pose.WristAt, pose.Hand, kind == Kind.Tube);
-                if (kind == Kind.Finger && !Outside(sweep, out sweep)) continue;
+                if (kind == Kind.Finger && !free && !Outside(sweep, out sweep)) continue;
                 Count(Deep(body, sweep, ArmSolver.HandPress), 0, ref price, ref room);
             }
         }
@@ -1264,13 +1292,14 @@ public sealed partial class ArmGrasp {
             least = most = leastBefore = mostBefore = asked;
             (begun, restingAt, restingFor) = (0, asked, 0);
         }
+        var state = Put(frame, body, float.PositiveInfinity, found);
+        if (StrokeRange != null && state == ArmState.Lost && kind == Kind.Tube && Able(frame, found, foundAt))
+            state = Put(frame, body, float.PositiveInfinity, found);
+        if (state != ArmState.Held) return state;
         changed = true;
         (setting, aim, goal, held, searching) = (found, found, found, true, false);
         retry = 0;
         (move, half, gone) = (0, false, 0);
-        var state = Put(frame, body, float.PositiveInfinity);
-        if (StrokeRange != null && state == ArmState.Lost && kind == Kind.Tube && Able(frame, setting, foundAt))
-            return Put(frame, body, float.PositiveInfinity);
         return state;
     }
 
@@ -1304,7 +1333,7 @@ public sealed partial class ArmGrasp {
                     previous = null;
                     changed = true;
                     (searching, half, move, gone, retry) = (false, false, 0, 0, AgainAfter);
-                    return Put(frame, body, float.PositiveInfinity);
+                    return Put(frame, body, float.PositiveInfinity, setting);
                 }
                 // Keep the last pose available while the choices go on to better ones.
                 setting = eased;
@@ -1314,7 +1343,7 @@ public sealed partial class ArmGrasp {
         }
         if (goes) setting = eased;
         if (gone > 0) (gone, seconds) = (0, float.PositiveInfinity);
-        return Put(frame, body, seconds);
+        return Put(frame, body, seconds, setting);
     }
 
     // The places of a stroke, which its choices are weighed for from one end to the other, so that they need not change within it.
@@ -1422,8 +1451,8 @@ public sealed partial class ArmGrasp {
     }
 
     // The pose of the choices with the hand at along, its fingers with it, as far as they get in so many seconds.
-    ArmState Put(in ArmFrame frame, IBodyClearance body, float seconds) {
-        var pose = Bare(frame, setting, out var grip);
+    ArmState Put(in ArmFrame frame, IBodyClearance body, float seconds, in GraspSetting choice) {
+        var pose = Bare(frame, choice, out var grip);
         bool following = float.IsFinite(seconds);
         if (kind == Kind.Tube) Wrap(rig, frame, tube!, pose.WristAt, pose.Hand, ref grip,
             tube!.Sliding && following ? Pose.Grip : null);
@@ -1431,11 +1460,16 @@ public sealed partial class ArmGrasp {
             for (int f = 0; f < ArmRig.Fingers; f++)
                 if ((inserted >> f & 1) == 0) grip[f] = Opened(frame, f, pose.WristAt, pose.Hand, body, out _);
         if (following) grip = Eased(Pose.Grip, grip, seconds, kind == Kind.Finger ? inserted : 0);
+        // The winning choice may be from an earlier frame. Check the actual grip before publishing it.
+        if (!held && StrokeRange == null) {
+            InBody(frame, pose, grip, body, float.PositiveInfinity, -Buried, out float room, placed: true);
+            if (!(room >= -Buried)) return Refuse();
+        }
         // Begin places a new grip with unlimited time. Once on the tube, clipping is preferable
         // to freezing the hand or sending the arm home. Nearest already checked travel and joints.
         if (StrokeRange != null && !(following && kind == Kind.Tube)) {
             float floor = StrokeFloor - StrokeGive;
-            InBody(frame, pose, grip, body, float.PositiveInfinity, floor, out float room);
+            InBody(frame, pose, grip, body, float.PositiveInfinity, floor, out float room, placed: true);
             Room = room;
             if (room < floor || !OnStroke()) return ArmState.Lost;
         }

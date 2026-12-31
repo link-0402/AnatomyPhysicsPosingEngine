@@ -88,23 +88,23 @@ public sealed class PosedHits {
     /// <summary>
     /// The first place that a ball of this radius, going from here to there in model space, touches. Take: which of the surface's Parts
     /// count (HitSurface.Where), the others are passed through. One that touches already gives the nearest place, Along 0. Skin that
-    /// is met from its inside counts only right at the start, clothes from both sides. False: nothing, no Set yet, or a take that was
-    /// made for another surface.
+    /// is met from its inside counts only right at the start, clothes from both sides. False: nothing, no Set yet, a negative or
+    /// nonfinite radius, or a take made for another surface.
     /// </summary>
     public bool Hit(Vector3 from, Vector3 to, float radius, ReadOnlySpan<bool> take, out SkinHit hit) => Hit(from, to, radius, take, out hit, true);
 
     /// <summary>For tests: without leaving any triangle out beforehand, or with skin met from its inside from further on.</summary>
     internal bool Hit(Vector3 from, Vector3 to, float radius, ReadOnlySpan<bool> take, out SkinHit hit, bool cull, float behind = Behind) {
         hit = default;
-        if (surface == null || take.Length != surface.Parts.Length) return false;
+        if (surface == null || take.Length != surface.Parts.Length || !float.IsFinite(radius) || radius < 0) return false;
         var (pathLow, pathHigh) = (Vector3.Min(from, to) - new Vector3(radius), Vector3.Max(from, to) + new Vector3(radius));
         if (cull && Apart(pathLow, pathHigh, low, high)) return false;
         var way = to - from;
         float squared = MathF.Max(way.LengthSquared(), 1e-12f), length = MathF.Sqrt(squared);
         // The best so far. Of several touched at the start the nearest counts.
         float along = 2, near = 0;
-        int found = -1, inPatch = 0;
-        Vector3 at = default;
+        int found = -1;
+        Vector3 at = default, bary = default, facing = default;
         for (int p = 0; p < balls.Length; p++) {
             var (middle, reach) = balls[p];
             var toMiddle = middle - from;
@@ -120,14 +120,14 @@ public sealed class PosedHits {
                 float off = first == 0 ? Vector3.DistanceSquared(place, from) : 0;
                 if (first == along && off >= near) continue;
                 var normal = Vector3.Cross(b - a, c - a);
+                var weights = SurfaceMesh.ClosestOn(place, a, b, c);
+                var smooth = Facing(patch, t, weights, normal, out bool mirrored);
+                if (mirrored) normal = -normal;
                 if (!surface.Parts[surface.PartOf[t]].TwoSided && Vector3.Dot(normal, way) > Outward * normal.Length() * length && Vector3.DistanceSquared(place, from) > behind * behind) continue;
-                (along, near, found, inPatch, at) = (first, off, t, p, place);
+                (along, near, found, at, bary, facing) = (first, off, t, place, weights, smooth);
             }
         }
         if (found < 0) return false;
-        var (x, y, z) = Corners(surface.Patches[inPatch], found);
-        var bary = SurfaceMesh.ClosestOn(at, x, y, z);
-        var facing = Facing(surface.Patches[inPatch], found, bary, Vector3.Cross(y - x, z - x));
         int part = surface.PartOf[found];
         // Which way a sheet is wound says nothing, and clothes are met from inside too.
         if (surface.Parts[part].TwoSided && Vector3.Dot(facing, from + way * along - at) < 0) facing = -facing;
@@ -142,7 +142,7 @@ public sealed class PosedHits {
         places[patch.FirstVertex + surface.Corners[triangle * 3 + 1]], places[patch.FirstVertex + surface.Corners[triangle * 3 + 2]]);
 
     // The smooth facing at rest, carried by two lines in the skin as BodySpot does it: a stretched bone would tilt the normal itself.
-    Vector3 Facing(in HitSurface.Patch patch, int triangle, Vector3 bary, Vector3 flat) {
+    Vector3 Facing(in HitSurface.Patch patch, int triangle, Vector3 bary, Vector3 flat, out bool mirrored) {
         Matrix4x4 blend = default;
         Vector3 rest = default;
         for (int c = 0; c < 3; c++) {
@@ -153,6 +153,9 @@ public sealed class PosedHits {
         var along = Vector3.Cross(rest, MathF.Abs(rest.X) < .6f * rest.Length() ? Vector3.UnitX : Vector3.UnitY);
         var facing = Vector3.Cross(Vector3.TransformNormal(along, blend), Vector3.TransformNormal(Vector3.Cross(rest, along), blend));
         if (!(facing.LengthSquared() > 1e-12f)) facing = flat;
+        // A reflection reverses both the triangle winding and the cross product of its tangents.
+        mirrored = blend.GetDeterminant() < 0;
+        if (mirrored) facing = -facing;
         return facing.LengthSquared() > 0 ? Vector3.Normalize(facing) : Vector3.UnitY;
     }
 
@@ -204,10 +207,20 @@ static class BallSweep {
         Vector3 edge = b - a, start = from - a;
         float edges = edge.LengthSquared(), ways = way.LengthSquared(), both = Vector3.Dot(edge, way), begin = Vector3.Dot(edge, start);
         float square = edges * ways - both * both;
-        // Along the edge itself only the ends can be touched.
-        if (square > 1e-6f * edges * ways) {
-            float half = edges * Vector3.Dot(start, way) - begin * both;
-            float root = half * half - square * (edges * (start.LengthSquared() - radius * radius) - begin * begin);
+        float half, constant;
+        if (square <= 1e-6f * edges * ways) {
+            // Nearly parallel: form the transverse motion directly, without subtracting nearly equal squares.
+            var across = Vector3.Cross(edge, way);
+            var off = Vector3.Cross(edge, start);
+            square = across.LengthSquared();
+            half = Vector3.Dot(off, across);
+            constant = off.LengthSquared() - edges * radius * radius;
+        } else {
+            half = edges * Vector3.Dot(start, way) - begin * both;
+            constant = edges * (start.LengthSquared() - radius * radius) - begin * begin;
+        }
+        if (square > 0) {
+            float root = half * half - square * constant;
             if (root < 0) return;
             float t = (-half - MathF.Sqrt(root)) / square, on = begin + t * both;
             if (t >= 0 && t <= 1 && on >= 0 && on <= edges) {

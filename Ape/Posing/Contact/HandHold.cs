@@ -165,6 +165,17 @@ public static partial class HandShapes
         return best;
     }
 
+    // Keep repeated addition for the same samples. Even at the largest angle the step must move
+    // more than half the gap to the next float. Limit the requested work even when it advances.
+    private static bool CanStep(float low, float high, float step, int rows = 1)
+    {
+        const int trials = 1 << 16;
+        if (!float.IsFinite(low) || !float.IsFinite(high) || !float.IsFinite(step) || rows is < 1 or > trials)
+            return false;
+        float far = MathF.Max(MathF.Abs(low), MathF.Abs(high));
+        return step > (MathF.BitIncrement(far) - far) * .5f && (double)high - low < (trials / rows) * (double)step;
+    }
+
     /// <summary>
     /// The easiest way for a thumb round a bar with neither link through its surface. Everything is in palm axes and
     /// palm lengths. The surface gives the clearance, the ranges and preferences are the caller's.
@@ -173,7 +184,7 @@ public static partial class HandShapes
     {
         ThumbReach best = default;
         float least = float.MaxValue;
-        if (!(by.Degrees.Z > 0)) return best;
+        if (!CanStep(by.Degrees.X, by.Degrees.Y, by.Degrees.Z, by.Count)) return best;
         static float Between(Vector3 a, Vector3 b) => MathF.Acos(Math.Clamp(Vector3.Dot(a, b), -1, 1)) * 180 / MathF.PI;
         for (float turn = by.Degrees.X; turn <= by.Degrees.Y; turn += by.Degrees.Z)
         for (int i = 0; i < by.Count; i++)
@@ -258,6 +269,7 @@ public static partial class HandShapes
     /// </summary>
     public static FingerBend Beside(FingerMeasure finger, Vector3 shape, Plane level, float mostSpread, Plane side, float lowDegrees, float highDegrees)
     {
+        if (!CanStep(0, mostSpread, .5f) || !CanStep(lowDegrees, highDegrees, .5f)) return default;
         FingerBend Bent(float a, float spread) => new(new Vector3(a) + shape, spread);
         float swung = 0, knuckle = lowDegrees;
         for (; swung < mostSpread && Plane.DotCoordinate(level, finger.At(Bent(1, swung), 3)) < 0; swung += .5f) { }

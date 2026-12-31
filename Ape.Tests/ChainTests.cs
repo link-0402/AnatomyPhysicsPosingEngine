@@ -61,6 +61,14 @@ static class ChainTests
         var saved = line[1];
         check("chain: invalid mapping writes nothing", !PinSolver.FollowPath(path, 0, [0, .5f, 1],
             [0, .5f, float.NaN], 1, line, turns, kept) && saved == line[1], "");
+        foreach (float distance in new[] { 0f, .0001f })
+        {
+            turns.Fill(Quaternion.Identity);
+            line = [default, Z, 2 * Z];
+            ok = PinSolver.FollowPath([default, Z], 0, [0, 1, 2], [0, distance, 1 + distance], 1, line, turns, kept);
+            check($"chain: shortening to {distance} carries the rest of the chain", ok && kept[0] == .02f && kept[1] == 1 &&
+                Near(line[1], .02f * Z) && Near(line[2], 1.02f * Z) && turns[0] == Quaternion.Identity, "");
+        }
         Arcs(check);
     }
 
@@ -101,5 +109,14 @@ static class ChainTests
         long bytes = GC.GetAllocatedBytesForCurrentThread() - start;
         check("arc: resume from the last angle without allocating", ok && clear && MathF.Abs(last - was) < .25f * degree &&
             bytes == 0, $"{bytes} B");
+
+        was = float.NaN;
+        ok = PinSolver.ClearArc(rest[..2], [.12f], radii[..2], [Sweep.Ball(.12f * Z)], -Y, 1.25f, result,
+            new(-Y, 1), [], [], ref was, out clear);
+        check("arc: stretching into an obstacle must raise the link", ok && clear && was < 0 &&
+            Vector3.Distance(result[1], .12f * Z) >= .01f, "");
+        ok = PinSolver.ClearArc(rest[..2], [.1f], radii[..2], [Sweep.Ball(.1f * Z + .02f * Y)], -Y, 1, result,
+            new(-Y, 0), [], [.02f, .02f], ref was, out clear);
+        check("arc: keeping existing contact with an offset is allowed", ok && clear && Near(result[1], rest[1]), "");
     }
 }

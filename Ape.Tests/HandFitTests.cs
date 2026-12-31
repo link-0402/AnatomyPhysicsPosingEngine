@@ -8,6 +8,14 @@ static class HandFitTests
     {
         void Check(string name, bool ok) => check("static hand: " + name, ok, "");
         foreach (bool tips in new[] { true, false }) Measured(tips, Check);
+        var thumb = new FingerMeasure(default, new(.5f, .15f, 0), Vector3.UnitX, false);
+        foreach (var press in new[] { Vector3.UnitZ, -Vector3.UnitZ })
+        {
+            var aim = .54f * Vector3.UnitZ;
+            var reach = HandShapes.ThumbTo(thumb, aim, press);
+            Check($"a thumb pressed end on along {press} reaches its pad", reach.Miss < 1e-6f &&
+                Near(thumb.Root + reach.First * thumb.Lengths.X + reach.Second * (thumb.Lengths.Y * .62f), aim));
+        }
         Local(Check);
         Partial(check);
     }

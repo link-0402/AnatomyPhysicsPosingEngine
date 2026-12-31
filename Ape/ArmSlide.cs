@@ -7,14 +7,13 @@ namespace Ape;
 /// little later and with a surface of its own. A plain value, for any thread.
 /// </summary>
 public readonly struct ArmStart {
-    internal readonly PointLayout[]? Of; // the bodies the spot is on
     internal readonly SkinAnchor At;
     internal readonly ((ArmSetting, Vector3, Grip, Grip, int, Vector3, Vector2) Stand, Vector4 Rooms, int Reaching, ArmPose Pose) Arm;
     internal readonly ArmSlide.Mark Declined, Settled; // the asked spot, when no arm was found there, and where there was no better one
     internal readonly (ArmSlide.Mark Asked, float Alone, float Still) Left; // the asked spot, the seconds since anybody moved it and since the last step
 
-    internal ArmStart(PointLayout[] of, in SkinAnchor at, ArmSolver solver, in ArmSlide.Mark declined, in ArmSlide.Mark settled, in (ArmSlide.Mark, float, float) left) =>
-        (Of, At, Arm, Declined, Settled, Left) = (of, at, solver.Taken, declined, settled, left);
+    internal ArmStart(in SkinAnchor at, ArmSolver solver, in ArmSlide.Mark declined, in ArmSlide.Mark settled, in (ArmSlide.Mark, float, float) left) =>
+        (At, Arm, Declined, Settled, Left) = (at, solver.Taken, declined, settled, left);
 }
 
 /// <summary>
@@ -125,7 +124,6 @@ public sealed class ArmSlide {
     readonly ArmEase ease;
     Vector3 spot, outward; // where it is, in the common space
     SkinAnchor anchor, heldAt;
-    PointLayout[] on = []; // the bodies it is an anchor on
     Mark asked;        // the asked spot, as of when it last moved over the skin
     bool dear;         // an arm was found there that didn't pay as long as it moves
     float nearest;     // the least distance to it so far
@@ -189,7 +187,7 @@ public sealed class ArmSlide {
     }
 
     /// <summary>The hand as it is held now, null unless it is.</summary>
-    public ArmStart? Start => Solver.State == ArmState.Held ? new(on, heldAt, Solver, declined, settled, (asked, alone, rest)) : null;
+    public ArmStart? Start => Solver.State == ArmState.Held ? new(heldAt, Solver, declined, settled, (asked, alone, rest)) : null;
 
     /// <summary>The held arm to be shown a little later, on the bodies as they are then. None unless it is held.</summary>
     /// <param name="frame">Of the last call.</param>
@@ -205,7 +203,7 @@ public sealed class ArmSlide {
         Queries = 0;
         Switched = false;
         // Dressed anew or somebody else: its samples are others.
-        if (!Usable(frame, ask) || start.Of == null || !start.Of.AsSpan().SequenceEqual(skin.Layouts, null) || skin.Where(start.At) is not { } at) return false;
+        if (!Usable(frame, ask) || skin.Where(start.At) is not { } at) return false;
         lead.Begin(start.Arm, frame, ask with { Spot = at.At, Outward = at.Facing });
         Held(skin, at.At, at.Facing);
         (declined, settled) = (start.Declined, start.Settled); // what the other one has looked for in vain isn't looked for again
@@ -750,7 +748,7 @@ public sealed class ArmSlide {
 
     void Stay(PointSurface skin, Vector3 at, Vector3 outward) {
         (spot, this.outward) = (at, outward);
-        (anchor, on) = (skin.Anchor(at, outward), skin.Layouts);
+        anchor = skin.Anchor(at, outward);
     }
 
     // On the smoothed skin nearest to a point, with the way a palm lies there.

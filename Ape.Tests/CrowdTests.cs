@@ -92,6 +92,16 @@ static class CrowdTests
         return same;
     }
 
+    internal static (int Partial, int Bone)[]? Find(Bone[] of, SkeletonInput[] there)
+    {
+        var finder = new BoneFinder();
+        finder.Start(of);
+        for (int p = 0; p < there.Length; p++)
+            for (int b = 0; b < there[p].Bones.Length; b++)
+                if (!finder.Add(p, b, Encoding.UTF8.GetBytes(there[p].Bones[b]), there[p].Parents[b], there[p].Reference[b])) return null;
+        return finder.Finish();
+    }
+
     public static void Run(Action<string, bool, string> check)
     {
         void Check(string name, bool ok, string detail = "") => check(name, ok, detail);
@@ -184,20 +194,16 @@ static class CrowdTests
         // ---- The bones in the game's skeletons
         var skeletons = new[] { bare.Skeletons[0], new SkeletonInput([bare.Skeletons[0].Bones[^1], "j_kami_é"], [-1, 0], [new(new(9, 9, 9), Quaternion.Identity, Vector3.One), new(Vector3.UnitY, Quaternion.Identity, Vector3.One)]) };
         var bones = reader.Read(bare with { Skeletons = skeletons }).Bones;
-        (int Partial, int Bone)[]? Find(Bone[] of, SkeletonInput[] there)
-        {
-            var finder = new BoneFinder();
-            finder.Start(of);
-            for (int p = 0; p < there.Length; p++)
-                for (int b = 0; b < there[p].Bones.Length; b++)
-                    if (!finder.Add(p, b, Encoding.UTF8.GetBytes(there[p].Bones[b]), there[p].Parents[b], there[p].Reference[b])) return null;
-            return finder.Finish();
-        }
         var map = Find(bones, skeletons);
         Check("crowd: a body's bones are found in its skeletons", map != null && map.Length == bones.Length && map.Index().All(m => skeletons[m.Item.Partial].Bones[m.Item.Bone] == bones[m.Index].Name) && map[^1] == (1, 1) && map[^2].Partial == 0);
         var moved = skeletons[0] with { Reference = [.. skeletons[0].Reference.Select((t, i) => i == 2 ? t with { At = t.At + new Vector3(0, .001f, 0) } : t)] };
         Check("crowd: and not in another's", Find(bones, [skeletons[0]]) == null && Find(bones, [moved, skeletons[1]]) == null && Find(bones, [skeletons[1], skeletons[0]]) == null &&
             Find(bones, [.. skeletons, new(["more"], [-1], [skeletons[0].Reference[0]])]) == null);
+        var leaf = skeletons[1].Reference[1];
+        bool Fits(BoneTransform end) => Find(bones, [skeletons[0], skeletons[1] with { Reference = [skeletons[1].Reference[0], end] }]) != null;
+        Check("crowd: the last bone turning or growing at rest changes the skeleton even at the same place",
+            !Fits(leaf with { Turn = Quaternion.CreateFromAxisAngle(Vector3.UnitZ, MathF.PI / 2) }) &&
+            !Fits(leaf with { Scale = new(1, 1, 1.1f) }) && Fits(leaf with { Scale = new(1, 1, 1.00001f) }));
 
         // ---- Whom it looks at and reads
         var room = new Room();
@@ -930,6 +936,32 @@ static class CrowdTests
         ask = [24];
         Frames(1100, 24);
         Check("crowd hits: bones given up on don't keep a surface away", crowd.Find(24)!.Hits != null && Read() == (reads.Item1, reads.Item2, reads.Item3 + 1), $"{reads} then {Read()}");
+
+        // The person who asked to read again leaves. The other can still ask for hits, even during a reading.
+        foreach (bool during in new[] { false, true })
+        {
+            nint refresh = during ? 26 : 25, other = during ? 25 : 26;
+            room.Guests[25] = new(25, 125, during ? 126u : 125u);
+            room.Guests[26] = new(26, 126, room.Guests[25].Wears);
+            ask = [];
+            Frames(1100, 25, 26);
+            var shared = crowd.Find(refresh)!.Measures;
+            bool together = shared != null && crowd.Find(other)!.Measures == shared;
+            ask = [other];
+            if (during) {
+                gate.Reset();
+                Frames(32, 25, 26);
+                together &= crowd.Reading;
+            }
+            crowd.ReadAgain(refresh);
+            gate.Set();
+            Frames(1100, other);
+            Check($"crowd hits: another wearer still gets the surface after a refresh (reading {during})",
+                together && crowd.Find(other) is { Hits: not null, HitsFailure: null } wearer && wearer.Measures == shared);
+            ask = [];
+            Frames(11_000, other);
+            Check("crowd hits: the surface of an uncached outfit also expires", crowd.Find(other)!.Reading!.Hits == null);
+        }
         Check("crowd hits: never of other clothes than the measures, in any frame", !apart);
     }
 }

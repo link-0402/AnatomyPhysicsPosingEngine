@@ -58,8 +58,8 @@ public sealed class PointSurface : IBodyClearance {
     public BodySnapshot Snapshot { get; }
     internal ReadOnlySpan<Part> Excluded => masked.AsSpan(0, maskedCount);
 
-    /// <summary>What an anchor's samples count in, body by body. Two surfaces with the same ones, in the same order, share their anchors.</summary>
-    internal PointLayout[] Layouts { get; }
+    // Sample numbers span all actors. Two actors can share the same body and layout.
+    readonly (int Actor, PointLayout Layout)[] layouts;
 
     /// <summary>Gaps are searched this far, world metres.</summary>
     public float Range { get; }
@@ -87,7 +87,7 @@ public sealed class PointSurface : IBodyClearance {
             balls += layout.Guards.Count;
             bones = Math.Max(bones, bodies[i].Body.Bones.Length);
         }
-        Layouts = Array.ConvertAll(actors, a => a.Layout);
+        layouts = Array.ConvertAll(actors, a => (a.Pose.Actor, a.Layout));
         patches = [.. all];
         rows = new Vector4[bones * 4];
         stretch = new float[bones];
@@ -408,8 +408,9 @@ public sealed class PointSurface : IBodyClearance {
         }
     }
 
-    /// <summary>A spot on the skin that goes along with the samples round it. See <see cref="Where"/>.</summary>
+    /// <summary>A spot on the skin that goes along with the samples round it. Rebind before picking. See <see cref="Where"/>.</summary>
     public SkinAnchor Anchor(Vector3 at, Vector3 facing) {
+        if (!Snapshot.IsComplete || revision != Snapshot.Revision) return default;
         var anchor = new SkinAnchor();
         const float reach = .025f;
         Span<float> off = stackalloc float[SkinAnchor.Most];
@@ -434,15 +435,16 @@ public sealed class PointSurface : IBodyClearance {
                         }
                     }
                 }
-        if (Middle(anchor) is { } m) {
-            var back = Quaternion.Conjugate(m.Turn);
-            (anchor.Off, anchor.Facing) = (Vector3.Transform(at - m.At, back), Vector3.Transform(facing, back));
-        }
+        if (Middle(anchor) is not { } m) return default;
+        anchor.Layouts = layouts;
+        var back = Quaternion.Conjugate(m.Turn);
+        (anchor.Off, anchor.Facing) = (Vector3.Transform(at - m.At, back), Vector3.Transform(facing, back));
         return anchor;
     }
 
-    /// <summary>Where an anchored spot is in the pose the snapshot has now, and the way it faces. Null without skin round it.</summary>
+    /// <summary>Where an anchored spot is in the pose the snapshot has now, and the way it faces. Null without matching skin samples.</summary>
     public (Vector3 At, Vector3 Facing)? Where(in SkinAnchor anchor) {
+        if (anchor.Layouts != layouts && !anchor.Layouts.AsSpan().SequenceEqual(layouts)) return null;
         if (!Snapshot.IsComplete || Middle(anchor) is not { } m) return null;
         return (m.At + Vector3.Transform(anchor.Off, m.Turn), Vector3.Transform(anchor.Facing, m.Turn));
     }
@@ -565,7 +567,7 @@ public sealed class PointSurface : IBodyClearance {
     }
 }
 
-/// <summary>A spot of skin by the samples nearest to it. From <see cref="PointSurface.Anchor"/>, for that surface and any other of the same bodies in the same order.</summary>
+/// <summary>A spot of skin by the samples nearest to it. From <see cref="PointSurface.Anchor"/>, for the same actors and bodies in the same order and at the same sample spacing.</summary>
 public struct SkinAnchor {
     internal const int Most = 8;
     [InlineArray(Most)]
@@ -573,6 +575,7 @@ public struct SkinAnchor {
         int first;
     }
 
+    internal (int Actor, PointLayout Layout)[]? Layouts;
     internal Few Samples;
     internal int Count;
     internal Vector3 Off, Facing; // of the spot, from their middle and as they lie

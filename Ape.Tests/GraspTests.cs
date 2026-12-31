@@ -403,9 +403,10 @@ static partial class ArmTests
         const float dt = 1 / 60f, deepest = .027f;
         var grasp = new ArmGrasp(s.Rig);
         var tube = TubeOf(s, new(0, .86f, .1f), new(0, .9f, .28f), 0);
+        // The finger bends here include the shift toward the wider end of each taper.
         foreach (var (toTip, right, left) in new[] {
-            (true, 0xF0561233CCF413C9UL, 0xD4FAED5332E41704UL),
-            (false, 0x56712D358B2C86FDUL, 0x5E6DDB54C5EA80E0UL) })
+            (true, 0x539FB44CF300D645UL, 0xF720C57D29E09C74UL),
+            (false, 0xEB6FDA1A94024696UL, 0x0552358A0ED1C89FUL) })
             Stroke($"tube, thumb to {(toTip ? "tip" : "root")}", .45f, .28f, s.Rig.Left ? left : right,
                 at => grasp.Tube(s.Frame, tube, at, toTip, s.Points, s.Own, default, dt),
                 told => ArmGrasp.Build(s.Rig, s.Frame, tube, grasp.Along, told));

@@ -199,7 +199,10 @@ smoothed over 8 mm for the place and 20 mm for the way it faces, clothes include
   A refused spot is looked at again when it moves over the skin, and after a second when the body has moved it by 2 cm. It stays
   Refused meanwhile.
 
-`PointSurface.Anchor` and `Where` carry a spot with the skin round it. An anchor is good for every surface over the same `BodyData` in the same order.
+`PointSurface.Anchor` and `Where` carry a spot with the skin round it. Call `Rebind` before picking a new spot.
+`Anchor` returns an empty anchor if the snapshot is incomplete or the samples still represent an earlier pose.
+`Where` follows an existing anchor in the current pose. It returns `null` if the actor IDs, `BodyData` instances,
+their order or the sample spacing differ.
 
 An arm found on a worker thread, as for a preview, is handed over to the slide that is to hold it:
 
@@ -278,7 +281,8 @@ the new point on this same frame. Only the skin motion carries the arm. The wris
 `Anew`, `Release` and a long frame forget the old point.
 
 For a drag, set `Stroke` to the last bound `PointSurface` with that arm excluded. Keep it unchanged while `Next` uses it.
-This checks the palm edges and fingertips on the eased path between clear endpoints. Clear `Stroke` when done.
+This checks the palm edges and fingertips on the eased path between clear endpoints. You can set `Stroke` before the first
+`Next`. A long frame or an invalid pose resets the motion history and keeps the surface. Set `Stroke` to `null` or call `Release` when done.
 Without a surface the flow needs no body queries.
 
 If the drag needs another arm, call `ArmWay.Find` with `sliding: true` from the last displayed arm. It checks all ten

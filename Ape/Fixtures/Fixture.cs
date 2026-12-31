@@ -166,9 +166,9 @@ public sealed class Fixture : IDisposable {
             var handLines = ReadLines(folder, "hands.jsonl", out handsCut);
             for (int i = 0; i < handLines.Count; i++) {
                 var hand = ReadHand(handLines[i], i + 1, byGen);
-                if (hand.Frame >= frames.Count) {
+                if (hand.Frame < 0 || hand.Frame >= frames.Count) {
                     // A hand of a frame that was cut goes with it.
-                    if (cut != null && hand.Frame < header.Frames) continue;
+                    if (cut != null && hand.Frame >= 0 && hand.Frame < header.Frames) continue;
                     throw handLines[i]["frame"].Fail($"a frame 0..{frames.Count - 1}");
                 }
                 if (!frames[hand.Frame].Hands.Contains(hand.Side))

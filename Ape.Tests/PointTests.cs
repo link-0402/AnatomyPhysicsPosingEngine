@@ -10,6 +10,7 @@ static class PointTests
     {
         Shapes(check);
         Contract(check);
+        Anchors(check);
         Sheets(check);
         Placement(check);
         Nested(check);
@@ -216,6 +217,46 @@ static class PointTests
         var off = Sweep.Ball(new(-.03f, .02f, .02f), .01f);
         check("points: an unreliable piece in play proves nothing", !broken.Reliable(0) && broken.Reliable(1) &&
             mixed.Query(off).Quality == Quality.Unknown && mixed.Query(off, [new(1, 0)]).Quality == Quality.ProvenClear, $"{mixed.Query(off, [new(1, 0)])}");
+    }
+
+    static void Anchors(Action<string, bool, string> check)
+    {
+        var body = Synthetic.Sphere().Snapshot.Bodies[0].Body;
+        var frame = new ClearanceFrame(Snap(body));
+        var fine = new PointSurface(frame.Snapshot, .005f);
+        var coarse = new PointSurface(frame.Snapshot, .02f);
+        var other = new PointSurface(Snap(body), .005f);
+        var up = Vector3.UnitY;
+        var at = .1f * up;
+        var anchor = fine.Anchor(at, up);
+        var sparse = coarse.Anchor(at, up);
+        check("points: anchors transfer between surfaces with the same layout",
+            other.Where(anchor) is { } spot && Vector3.Distance(spot.At, at) < 1e-5f && coarse.Where(sparse) != null, "");
+        check("points: a different spacing rejects out-of-range and in-range sample numbers",
+            coarse.Where(anchor) == null && fine.Where(sparse) == null, "");
+
+        var first = frame.Snapshot.Bodies[0];
+        var second = new BodyPose(2, body, [I], Vector3.One, Matrix4x4.CreateTranslation(1, 0, 0));
+        var both = new PointSurface(new BodySnapshot(first, second));
+        var reversed = new PointSurface(new BodySnapshot(second, first));
+        var pair = both.Anchor(at, up);
+        check("points: actors sharing one layout cannot trade anchors", both.Where(pair) != null && reversed.Where(pair) == null, "");
+        var redrawn = new PointSurface(Snap(Synthetic.Sphere().Snapshot.Bodies[0].Body), .005f);
+        check("points: a replacement body with the same sample count rejects the old anchor",
+            redrawn.Size == fine.Size && redrawn.Where(anchor) == null, "");
+
+        frame.Bind([new(1, [I], Vector3.One, Matrix4x4.CreateTranslation(1, 0, 0))]);
+        var shifted = at + Vector3.UnitX;
+        check("points: before rebind only existing anchors can follow the new pose",
+            fine.Anchor(at, up).Count == 0 && fine.Where(anchor) is { } prior && Vector3.Distance(prior.At, shifted) < 1e-5f, "");
+        fine.Rebind();
+        check("points: old anchors follow the new pose while fresh ones need nearby skin",
+            fine.Where(anchor) is { } moved && Vector3.Distance(moved.At, shifted) < 1e-5f &&
+            fine.Anchor(at, up).Count == 0 && fine.Anchor(shifted, up).Count > 0, "");
+        frame.Bind([]);
+        fine.Rebind();
+        check("points: an incomplete frame cannot create or locate anchors",
+            fine.Anchor(shifted, up).Count == 0 && fine.Where(anchor) == null, "");
     }
 
     static void Sheets(Action<string, bool, string> check)

@@ -92,11 +92,14 @@ public sealed class BodySpot {
     }
 
     /// <summary>
-    /// The spot at a place picked on the body's surface, whose triangles are not the body's own. Null only for a
-    /// surface of another body.
+    /// The spot at a place picked on the body's thinned surface. Null for another body's surface or an invalid pick.
     /// </summary>
-    public static BodySpot? On(CharacterBody body, SurfaceMesh surface, int triangle, Vector3 bary) =>
-        Near(body, surface.RestAt(triangle, bary), surface.NormalAt(triangle, bary), body.Meshes[surface.Model[surface.Tri[triangle * 3]]].Cover, .03f);
+    public static BodySpot? On(CharacterBody body, SurfaceMesh surface, int triangle, Vector3 bary) {
+        if (surface.BodyKey != body.SurfaceKey || (uint)triangle >= (uint)surface.TriCount) return null;
+        int mesh = surface.Model[surface.Tri[triangle * 3]];
+        if ((uint)mesh >= (uint)body.Meshes.Length) return null;
+        return Near(body, surface.RestAt(triangle, bary), surface.NormalAt(triangle, bary), body.Meshes[mesh].Cover, .03f);
+    }
 
     /// <summary>
     /// Where the spot is and faces with the body's bones at these places, model space, in the order of the body's

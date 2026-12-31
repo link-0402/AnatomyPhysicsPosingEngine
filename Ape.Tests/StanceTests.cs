@@ -512,6 +512,11 @@ static class StanceTests
             still &= Angle(move.Rotation) < 1e-4f;
         check("stance: no weight leaves the pose alone", still, "");
         float nan = float.NaN;
+        var joints = new BackJoint[5];
+        check("stance: invalid pitches leave every back joint alone",
+            !BodyReach.ShapeBack(pose.Frame, [.1f, 0, nan, 0, 0], 1, joints) &&
+            !BodyReach.ShapeBack(pose.Frame, [.1f, 0, 0, 0, float.PositiveInfinity], 1, joints) &&
+            joints.All(joint => joint == default), "");
         check("stance: broken numbers and missing joints are refused",
             BodyReach.BendBack(pose.Frame, [goal with { Weight = nan }], moves, miss) == 0 && BodyReach.BendBack(pose.Frame, [goal with { Meet = 2 }], moves, miss) == 0 &&
             BodyReach.BendBack(pose.Frame, [goal with { Bow = -1 }], moves, miss) == 0 && BodyReach.BendBack(pose.Frame, [goal with { Tilt = new(nan) }], moves, miss) == 0 &&
