@@ -114,6 +114,46 @@ public readonly partial struct ArmPose {
     static Quaternion Collared(ArmRig rig, in ArmFrame frame, Vector3 wrist, in ArmSetting s) =>
         Collared(rig.Out, rig.CollarWay, rig.CollarBody, wrist, frame.Upper + frame.Fore, s);
 
+    // At full reach a millimetre of wrist travel can move the elbow by centimetres. Let the collarbone
+    // take the last part of the reach. Use the wrist we actually reached, even if the skin went further.
+    internal ArmPose EaseReach(ArmRig rig, in ArmFrame frame) {
+        const float turn = 1; // degrees
+        var line = WristAt - ShoulderAt;
+        float radius = ShoulderAt.Length(), far = line.Length(), left = MathF.Max(0, frame.Length - Hair - far);
+        if (!(radius > 1e-5f && far > 1e-5f && left < 4 * turn * ArmRig.Degree * radius)) return this;
+
+        // How much raising and bringing the collar forward each gain along the arm, per radian.
+        var collar = Sided(rig.Out, ShoulderAt / radius);
+        var toward = Sided(rig.Out, line / far);
+        var forward = new Vector3(-collar.Z, 0, collar.X);
+        if (forward.LengthSquared() < 1e-6f) return this;
+        var up = Vector3.Normalize(Vector3.Cross(forward, collar));
+        var gain = new Vector2(Vector3.Dot(toward, up), Vector3.Dot(toward, forward));
+        var from = new Vector2(Setting.Raise, Setting.Forward);
+        var limit = new Vector2(ArmSolver.CollarMost);
+        var by = Vector2.Clamp(from + turn * gain, -limit, limit) - from;
+        // Start the collar at rest. Over four times the distance it can gain, the quadratic
+        // takes up half the wrist's speed by the time the arm would have been straight.
+        float span = 4 * radius * ArmRig.Degree * Vector2.Dot(by, gain);
+        if (span <= left) return this;
+        // A fixed hand can already be at the wrist's limit. Only then look for how much
+        // of the turn fits, so the elbow doesn't jump back to straight at that boundary.
+        float allowed = MathF.Max(1, ArmLimits.Keep(Angles).Most);
+        float low = 0, high = 1 - left / span, share = high;
+        var best = this;
+        for (int i = 0; i <= 6; i++) {
+            var at = from + by * (share * share);
+            var eased = Build(rig, frame, WristAt, Hand, Setting with { Raise = at.X, Forward = at.Y });
+            if (eased.Reaches && ArmLimits.Keep(eased.Angles).Most <= allowed) {
+                best = eased;
+                if (i == 0) break;
+                low = share;
+            } else high = share;
+            share = (low + high) * .5f;
+        }
+        return best.With(Grip, Opposed);
+    }
+
     internal static Quaternion Collared(float side, Vector3 way, Quaternion rest, Vector3 wrist, float length, in ArmSetting s) {
         var v = Sided(side, wrist) / length;
         float raise = 14.16f + 1.3f * v.X + 15.28f * v.Y - 5.47f * v.Z + s.Raise;
