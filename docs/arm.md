@@ -103,10 +103,15 @@ The collarbone goes up to 18 degrees off its natural place for that wrist, up or
 ## The limbs
 
 The arm meets the body as tapered limbs: the upper arm from 42 % of its length (above that is the shoulder's own
-flesh, inside the body in any pose), the forearm, the wrist, three across the palm, four fingers and the thumb. Their radii
-are measured on the body's mesh, palm and fingers as [reader.md](reader.md) says under Hands. The palm is deeper at its heel: flat on the
-skin, the hand's bones slope down 8 to 10 degrees toward the knuckles. A finger has two, one to each side of its middle joint. They stop at the strongest bare arm the game has: a wider sleeve is cloth, and
-cloth gives. So a wide sleeve can go a few centimetres into the body where the arm in it does not.
+flesh, inside the body in any pose), the forearm, the wrist, three across the palm, four fingers and the thumb.
+The palm is deeper at its heel. Flat on the skin, the hand's bones slope down 8 to 10 degrees toward the knuckles.
+Each finger has two limbs, one to each side of its middle joint.
+
+The moving arm measures only its skin. Where a glove or sleeve replaces the skin, the solver estimates the missing
+dimensions from the bones. Clothing stays on the surface a hand touches, even on yourself. A sleeve can overlap that
+surface while the palm makes contact. For a mesh that mixes materials within a piece, pass
+`new ArmRig(body, left, surface.OwnSkin)` with the same vertex order as the body. The [reader](reader.md) supplies
+the distinction automatically and still measures gloves for callers of `CharacterBody.Hand`.
 
 The forearm and wrist may press in 6 mm, the fingers 5 mm, the palm 7 mm and the upper arm 10 mm. With 10 mm for the palm too, one in four lay more than 5 mm in the
 mesh. A new arm needs 3 mm to spare, the hand and wrist

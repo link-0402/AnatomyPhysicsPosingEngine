@@ -39,18 +39,25 @@ public sealed class HandShape {
     readonly record struct Source(Bone[] Bones, int Vertices, Func<int, Vector3> At, Holds Weights, IEnumerable<(Triangle Face, bool Skin)> Faces);
 
     /// <summary>Null for a body without this hand's bones.</summary>
-    internal static HandShape? Measure(BodyData body, bool left) {
+    internal static HandShape? Measure(BodyData body, bool left, bool skinOnly = false, bool[]? ownSkin = null) {
         return From(new Source(body.Bones.ToArray(), body.Positions.Length, v => body.Positions[v], body.Weights, Faces()), left);
 
         IEnumerable<(Triangle, bool)> Faces() {
-            for (int p = 0; p < body.Pieces.Length; p++)
-                for (int t = 0; t < body.Faces(p).Length; t++) yield return (body.Faces(p)[t], body.Pieces[p].Layer == Layer.Skin);
+            for (int p = 0; p < body.Pieces.Length; p++) {
+                var piece = body.Pieces[p];
+                if (skinOnly && (piece.Layer != Layer.Skin || piece.Mode == PieceMode.Ignore)) continue;
+                for (int t = 0; t < body.Faces(p).Length; t++) {
+                    var face = body.Faces(p)[t];
+                    if (ownSkin == null || ownSkin[face.A] && ownSkin[face.B] && ownSkin[face.C])
+                        yield return (face, ownSkin != null || piece.Layer == Layer.Skin);
+                }
+            }
         }
     }
 
     /// <summary>Rings and the like are left out, and long nails where the finger has skin.</summary>
-    internal static HandShape? Measure(CharacterBody body, bool left) {
-        var faces = body.Meshes.Where(m => m.Cover is Cover.Skin or Cover.Cloth or Cover.Fur).SelectMany(m =>
+    internal static HandShape? Measure(CharacterBody body, bool left, bool skinOnly = false) {
+        var faces = body.Meshes.Where(m => m.Cover == Cover.Skin || !skinOnly && m.Cover is Cover.Cloth or Cover.Fur).SelectMany(m =>
             Enumerable.Range(m.FirstCorner / 3, m.CornerCount / 3).Select(t =>
                 (new Triangle(body.Corners[t * 3], body.Corners[t * 3 + 1], body.Corners[t * 3 + 2]), m.Cover == Cover.Skin)));
         var one = new Influence[CharacterBody.Slots];
