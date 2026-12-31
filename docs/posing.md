@@ -666,6 +666,8 @@ var got = ArmPlacer.Solve(arm, hang, new(wrist, hand, elbowWay, swing), state, s
   within 17 degrees of the line gives way to the arm's own.
 - `got.Found` is false for a bone without length or a place that is none, as a body has while it is redrawn. The state stays as it was.
 - `got.Swing` is the swing it really has, `got.Room` how far it could go: hold a drag's own value to `got.Room.Within(...)`, or it runs on past the limit.
+- Looking for that room takes most of the time an arm does. Ask with `Room: false` for an arm nobody drags: it is placed the same to the bit, and the room is only
+  looked for while it is swung.
 - `ArmPlacer.Bend` only bends the arm to a spot and leaves the hand on the forearm as it is.
 - For a palm resting down a leg in front, `ArmPlacer.Brace(arm, hang, goal, facing)` offers a lateral elbow and
   turns the fingers in the plane of the surface as the shoulders lower. It leaves an explicit swing alone.

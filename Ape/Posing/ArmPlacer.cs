@@ -6,7 +6,9 @@ namespace Ape.Posing;
 public readonly record struct ArmHang(Quaternion Chest, Quaternion Collar, Vector3 Shoulder, float Upper, float Fore);
 
 /// <summary>What a placed hand asks for, model space: the wrist's place, the hand's turn, the way the elbow goes by itself, and the user's own swing on top of that (degrees, positive outward).</summary>
-public readonly record struct ArmAsked(Vector3 Wrist, Quaternion Hand, Vector3 Elbow, float Swing);
+/// <param name="Room">Whether <see cref="PlacedArm.Room"/> is wanted. It is only for an elbow somebody drags, and looking for it takes most of the time an arm does:
+/// without it an arm that isn't swung is placed the same, to the bit, and says no room.</param>
+public readonly record struct ArmAsked(Vector3 Wrist, Quaternion Hand, Vector3 Elbow, float Swing, bool Room = true);
 
 /// <summary>What an arm for a placed hand keeps from one frame to the next. One per arm, used by one thread; a new one, or a reset one, goes straight to what is asked.</summary>
 public sealed class ArmPlaceState
@@ -116,7 +118,9 @@ public static partial class ArmPlacer
         // The elbow's room is that of the hand as shown: past a half turn the one asked for would seem to turn further out the nearer it comes.
         var end = side ?? KeptSide(arm, bent, previous.Side);
         state.Side = end;
-        var swing = ElbowSolver.Follow(arm, Held(arm, bent, end), asked.Swing, state.Swing, seconds, out var room);
+        var (swing, room) = (0f, default(ElbowRoom));
+        if (asked.Room || asked.Swing != 0 || (state.Swing ?? 0) != 0)
+            swing = ElbowSolver.Follow(arm, Held(arm, bent, end), asked.Swing, state.Swing, seconds, out room);
         state.Swing = swing;
         if (swing != 0)
             bent = bent.Swung(arm, swing);

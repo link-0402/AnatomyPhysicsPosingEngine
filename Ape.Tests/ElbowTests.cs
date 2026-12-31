@@ -25,6 +25,7 @@ static class ElbowTests
         BadAims();
         PlacedAsBefore();
         PlacedScaled();
+        PlacedWithoutRoom();
         PlacedCollar();
         RearStrikes();
         PlacedLikeTheGame();
@@ -450,6 +451,29 @@ static class ElbowTests
         var rig = new PoseRig("no helpers", [.. body.Rig.Bones.Select(b => b.Name is "n_hkata_l" or "n_hhiji_l" or "n_hte_l" ? b with { Name = "_" + b.Name } : b)]);
         Check("the same arm without helper bones", ArmBones.For(rig, "j_te_l") is { ShoulderHelper: -1, ElbowHelper: -1, WristHelper: -1 } bare &&
             ArmPlacer.Solve(bare, hang, ask, new(), 0) == got);
+    }
+
+    // An arm nobody drags is asked for without its elbow's room: the same arm to the bit, frame after frame, also once it is swung and let go again.
+    static void PlacedWithoutRoom()
+    {
+        foreach (var (name, body, side) in Poses())
+        {
+            var arm = Arm(body, side);
+            var (start, hang) = (ArmTurns.Of(arm, body.Pose), Hang(body, arm));
+            var (with, without) = (new ArmPlaceState(), new ArmPlaceState());
+            var (same, none, searched) = (true, true, true);
+            for (int i = 0; i < 240; i++)
+            {
+                var wrist = Vector3.Lerp(hang.Shoulder, start.Wrist, .8f + .3f * MathF.Sin(i * .07f)) + new Vector3(0, .1f * MathF.Sin(i * .11f), 0);
+                var hand = Quaternion.Normalize(start.Hand * Quaternion.CreateFromAxisAngle(Vector3.UnitX, MathF.Sin(i * .05f) * 2));
+                ArmAsked ask = new(wrist, hand, start.Off, i is > 80 and < 120 ? 25 : 0);
+                var (whole, quick) = (ArmPlacer.Solve(arm, hang, ask, with, 1 / 60f), ArmPlacer.Solve(arm, hang, ask with { Room = false }, without, 1 / 60f));
+                same &= whole with { Room = default } == quick with { Room = default };
+                if (i <= 80) none &= quick.Room == default;
+                if (i is > 80 and < 120) searched &= quick.Room == whole.Room;
+            }
+            Check($"{name}: placed the same without its elbow's room, which is there while it's swung", same && none && searched);
+        }
     }
 
     static void PlacedCollar()
