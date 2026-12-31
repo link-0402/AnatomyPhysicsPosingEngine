@@ -146,6 +146,62 @@ sealed class RestWinding : IDisposable {
         return (sum + 2 * MathF.Atan2(y, x)) / (4 * MathF.PI) + turns;
     }
 
+    /// <summary>The winding number's size at many points, some at a time in one walk: points near each other should follow each other.
+    /// A group counts as one patch only when it is far enough from every point in the vector.</summary>
+    public void At(ReadOnlySpan<Vector3> points, float closer, Span<float> sizes) {
+        int wide = Vector<float>.Count;
+        Span<float> x = stackalloc float[wide], y = stackalloc float[wide], z = stackalloc float[wide];
+        for (int from = 0; from < points.Length; from += wide) {
+            int count = Math.Min(wide, points.Length - from);
+            for (int i = 0; i < wide; i++) {
+                var p = points[from + Math.Min(i, count - 1)];
+                (x[i], y[i], z[i]) = (p.X, p.Y, p.Z);
+            }
+            var (sum, turnX, turnY, turns) = Turns(new(x), new(y), new(z), closer * closer);
+            for (int i = 0; i < count; i++) sizes[from + i] = MathF.Abs((sum[i] + 2 * MathF.Atan2(turnY[i], turnX[i])) / (4 * MathF.PI) + turns[i]);
+        }
+    }
+
+    // As Turns of one point, step for step, up to the arc tangent.
+    (Vector<float> Sum, Vector<float> X, Vector<float> Y, Vector<float> Turns) Turns(Vector<float> px, Vector<float> py, Vector<float> pz, float closer) {
+        var all = nodes.Span;
+        var corners = Corners;
+        Vector<float> none = default, sum = none, x = Vector<float>.One, y = none, turns = none;
+        for (int i = 0; i < all.Length;) {
+            ref readonly var n = ref all[i];
+            var (ox, oy, oz) = From(n.Center, px, py, pz);
+            var squared = ox * ox + oy * oy + oz * oz;
+            if (Vector.GreaterThanAll(squared, new Vector<float>(n.Reach * closer)))
+                sum += (ox * n.Area.X + oy * n.Area.Y + oz * n.Area.Z) / (squared * Vector.SquareRoot(squared));
+            else if (n.Last)
+                for (int k = 3 * n.Start; k < 3 * n.End; k += 3) {
+                    var (ax, ay, az) = From(corners[k], px, py, pz);
+                    var (bx, by, bz) = From(corners[k + 1], px, py, pz);
+                    var (cx, cy, cz) = From(corners[k + 2], px, py, pz);
+                    var (a, b, c) = (Vector.SquareRoot(ax * ax + ay * ay + az * az), Vector.SquareRoot(bx * bx + by * by + bz * bz), Vector.SquareRoot(cx * cx + cy * cy + cz * cz));
+                    var cos = a * b * c + (ax * bx + ay * by + az * bz) * c + (bx * cx + by * cy + bz * cz) * a + (cx * ax + cy * ay + cz * az) * b;
+                    var sin = ax * (by * cz - bz * cy) + ay * (bz * cx - bx * cz) + az * (bx * cy - by * cx);
+                    var (nextX, nextY) = (x * cos - y * sin, x * sin + y * cos);
+                    var size = Vector.Abs(nextX) + Vector.Abs(nextY);
+                    var some = Vector.GreaterThan(size, none);
+                    var up = some & Vector.GreaterThanOrEqual(y, none) & Vector.GreaterThanOrEqual(sin, none) & Vector.LessThan(nextY, none);
+                    var down = some & Vector.LessThan(y, none) & Vector.LessThan(sin, none) & Vector.GreaterThanOrEqual(nextY, none);
+                    down = Vector.AndNot(down, Vector.GreaterThan(x, none) & Vector.GreaterThan(cos, none));
+                    turns += Vector.ConvertToSingle(down - up); // (true is -1)
+                    (x, y) = (Vector.ConditionalSelect(some, nextX / size, x), Vector.ConditionalSelect(some, nextY / size, y));
+                }
+            else {
+                i++;
+                continue;
+            }
+            i = n.Next;
+        }
+        return (sum, x, y, turns);
+    }
+
+    static (Vector<float> X, Vector<float> Y, Vector<float> Z) From(Vector3 at, Vector<float> px, Vector<float> py, Vector<float> pz) =>
+        (new Vector<float>(at.X) - px, new Vector<float>(at.Y) - py, new Vector<float>(at.Z) - pz);
+
     /// <summary>How far p is from the nearest face whose name counts; most when none is nearer.</summary>
     public float Nearest(Vector3 p, float most, Func<int, bool> counts) {
         int face = -1;

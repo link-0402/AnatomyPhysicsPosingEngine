@@ -55,12 +55,18 @@ sealed class PointLayout {
     /// <summary>Samples with the body on both sides at rest. They are skin, but tell no side.</summary>
     public readonly int Inner;
 
-    /// <summary>The layout of a body at a spacing, built on first use. Any thread.</summary>
+    /// <summary>The layout belongs to one body and spacing. Redraws can share its immutable arrays. Any thread.</summary>
     public static PointLayout For(BodyData body, float spacing) {
         var list = Built.GetOrCreateValue(body);
         lock (list) {
             var found = list.Find(l => l.Spacing == spacing);
-            if (found == null) list.Add(found = new(body, spacing));
+            if (found == null) {
+                var of = (body.Content(), spacing);
+                // ArmSlide.Begin uses the layout's identity to reject a handoff from another body.
+                if (KeptLayouts.Find(of) is { } cached) found = (PointLayout)cached.MemberwiseClone();
+                else KeptLayouts.Keep(of, found = new(body, spacing));
+                list.Add(found);
+            }
             return found;
         }
     }
@@ -286,33 +292,76 @@ sealed class PointLayout {
         }
     }
 
-    // Turns a normal to the side with less winding, and marks a candidate with the body on both. Those
+    // Turns normals to the side with less winding, and marks the candidates with the body on both. Those
     // stay: another pose, or a mask that takes the solid over them away, can lay them bare.
     sealed class Outside(RestWinding[] winding, int piece, int[] near, (Vector3 Low, Vector3 High)[] boxes) {
+        const int Run = 64;
         int along, against;
         /// <summary>Where both sides are empty (a shell thinner than the test) the faces' order decides.</summary>
         public bool Turned => against > along;
 
-        public Candidate Of(Candidate c, out bool unsure) {
-            unsure = false;
-            var (above, below) = Sides(piece, c);
-            bool hidden = above >= .75f && below >= .75f;
-            foreach (int o in near) hidden = hidden || Holds(boxes[o], c.At) && Sides(o, c) is (>= .75f, >= .75f);
-            if (hidden) return c with { Inner = true };
-            if (above > below + .25f) {
-                against++;
-                return c with { Way = -c.Way, Under = above };
-            }
-            if (below > above + .25f) along++;
-            else unsure = true;
-            return c with { Under = unsure ? float.NaN : below };
+        /// <summary>What becomes of each, and which are unsure.</summary>
+        public void Of(PooledList<Candidate> all, Rented<bool> open) {
+            Parallel.For(0, (all.Count + Run - 1) / Run, Half, i => {
+                int from = i * Run, count = Math.Min(Run, all.Count - from);
+                Of(all.Span.Slice(from, count), open.Span.Slice(from, count));
+            });
         }
 
-        (float, float) Sides(int p, in Candidate c) {
-            Vector3 over = c.At + c.Way * Aside, under = c.At - c.Way * Aside;
-            float above = winding[p].At(over), below = winding[p].At(under);
-            return Close(above, .75f) || Close(below, .75f) || Close(MathF.Abs(above - below), .25f)
-                ? (winding[p].At(over, Sure), winding[p].At(under, Sure)) : (above, below);
+        void Of(Span<Candidate> some, Span<bool> unsure) {
+            Span<float> above = stackalloc float[Run], below = stackalloc float[Run];
+            Span<int> which = stackalloc int[Run];
+            Span<bool> hidden = stackalloc bool[Run];
+            for (int i = 0; i < some.Length; i++) which[i] = i;
+            Sides(piece, some, which[..some.Length], above, below);
+            for (int i = 0; i < some.Length; i++) hidden[i] = above[i] >= .75f && below[i] >= .75f;
+            Span<float> over = stackalloc float[Run], under = stackalloc float[Run];
+            foreach (int o in near) {
+                int held = 0;
+                for (int i = 0; i < some.Length; i++) if (!hidden[i] && Holds(boxes[o], some[i].At)) which[held++] = i;
+                if (held == 0) continue;
+                Sides(o, some, which[..held], over, under);
+                for (int k = 0; k < held; k++) hidden[which[k]] = over[k] >= .75f && under[k] >= .75f;
+            }
+            int kept = 0, turned = 0;
+            for (int i = 0; i < some.Length; i++) {
+                ref var c = ref some[i];
+                unsure[i] = false;
+                if (hidden[i]) c = c with { Inner = true };
+                else if (above[i] > below[i] + .25f) {
+                    turned++;
+                    c = c with { Way = -c.Way, Under = above[i] };
+                } else if (below[i] > above[i] + .25f) {
+                    kept++;
+                    c = c with { Under = below[i] };
+                } else unsure[i] = true;
+            }
+            Interlocked.Add(ref along, kept);
+            Interlocked.Add(ref against, turned);
+        }
+
+        /// <summary>How the body winds over and under some of them, looked at closer where it is close.</summary>
+        void Sides(int p, ReadOnlySpan<Candidate> some, ReadOnlySpan<int> which, Span<float> above, Span<float> below) {
+            Span<Vector3> over = stackalloc Vector3[Run], under = stackalloc Vector3[Run];
+            for (int k = 0; k < which.Length; k++) {
+                ref readonly var c = ref some[which[k]];
+                (over[k], under[k]) = (c.At + c.Way * Aside, c.At - c.Way * Aside);
+            }
+            winding[p].At(over[..which.Length], 1, above);
+            winding[p].At(under[..which.Length], 1, below);
+            Span<int> close = stackalloc int[Run];
+            int count = 0;
+            for (int k = 0; k < which.Length; k++) {
+                if (!(Close(above[k], .75f) || Close(below[k], .75f) || Close(MathF.Abs(above[k] - below[k]), .25f))) continue;
+                (over[count], under[count]) = (over[k], under[k]);
+                close[count++] = k;
+            }
+            if (count == 0) return;
+            Span<float> sure = stackalloc float[Run];
+            winding[p].At(over[..count], Sure, sure);
+            for (int k = 0; k < count; k++) above[close[k]] = sure[k];
+            winding[p].At(under[..count], Sure, sure);
+            for (int k = 0; k < count; k++) below[close[k]] = sure[k];
         }
     }
 
@@ -346,43 +395,88 @@ sealed class PointLayout {
     // Greedy: a candidate is dropped only next to a kept one of the same layer that faces its way. Rims go first and
     // count only each other, twice as close: beside a rim the nearest skin is the rim itself, and a
     // sample further in would tell too large a distance. Which side is outside is dear to find out, and nine in ten are
-    // dropped: one whose face looks the way of a kept one's right beside it has the same.
+    // dropped: one whose face looks the way of a kept one's right beside it has the same. So one of each place is asked
+    // first, many places together, and the others only if that one was hidden: beside skin under clothes may lie bare skin.
     static PooledList<Candidate> Thin(Folds folds, float spacing, Outside? outside) {
+        const int most = 16384;
         PooledList<Candidate> kept = new();
-        // Per kept one, how its face looks and the one before it in its cell.
-        using PooledList<(Vector3 Face, int Next)> beside = new();
+        using PooledList<Candidate> first = new(), later = new();
+        using Beside keptBy = new(kept, spacing), firstBy = new(first, spacing);
         List<int> unsure = [];
-        using PooledMap<(int, int, int), int> cells = new();
         foreach (bool rim in (ReadOnlySpan<bool>)[true, false]) {
             float room = rim ? spacing * .5f : spacing;
-            foreach (var asked in folds.Candidates(spacing, rim)) {
-                var c = asked;
-                var (x, y, z) = Cell(c.At, spacing);
-                if (Near(true)) continue;
-                bool open = false;
-                if (outside != null) {
-                    c = outside.Of(asked, out open);
-                    if (Near(false)) continue;
+            foreach (var c in folds.Candidates(spacing, rim)) {
+                if (keptBy.Has(c, room, true)) continue;
+                if (outside == null) keptBy.Add(c, c.Way);
+                else if (!firstBy.Has(c, room, true)) firstBy.Add(c, c.Way);
+                else {
+                    later.Add(c);
+                    if (later.Count == most) Ask();
                 }
-                if (open) unsure.Add(kept.Count);
-                ref int last = ref cells.At((x, y, z), out bool some);
-                beside.Add((asked.Way, some ? last : -1));
-                last = kept.Count;
-                kept.Add(c);
+            }
+            if (outside != null) Ask();
 
-                bool Near(bool faces) {
-                    for (int i = 0; i < 27; i++)
-                        for (int n = cells.Get((x + i % 3 - 1, y + i / 3 % 3 - 1, z + i / 9 - 1), -1); n >= 0; n = beside.Span[n].Next) {
-                            ref readonly var k = ref kept.Span[n];
-                            if (k.Inner == c.Inner && Vector3.DistanceSquared(k.At, c.At) <= room * room &&
-                                Vector3.Dot(faces ? beside.Span[n].Face : k.Way, c.Way) > .5f && MathF.Abs(Vector3.Dot(k.Way, c.At - k.At)) <= Layer * spacing) return true;
-                        }
-                    return false;
+            void Ask() {
+                Settle(first);
+                firstBy.Clear();
+                foreach (ref readonly var c in later.Span) if (!keptBy.Has(c, room, true)) first.Add(c);
+                Settle(first);
+                first.Clear();
+                later.Clear();
+            }
+
+            void Settle(PooledList<Candidate> some) {
+                if (some.Count == 0) return;
+                using var faces = Rented<Vector3>.Unset(some.Count);
+                using var open = new Rented<bool>(some.Count);
+                for (int i = 0; i < some.Count; i++) faces[i] = some[i].Way;
+                outside!.Of(some, open);
+                for (int i = 0; i < some.Count; i++) {
+                    if (keptBy.Has(some[i], room, false)) continue;
+                    if (open[i]) unsure.Add(kept.Count);
+                    keptBy.Add(some[i], faces[i]);
                 }
             }
         }
         if (outside is { Turned: true }) foreach (int i in unsure) kept[i] = kept[i] with { Way = -kept[i].Way };
         return kept;
+    }
+
+    /// <summary>A list of candidates by where they are, to find one that stands for another.</summary>
+    sealed class Beside(PooledList<Candidate> all, float spacing) : IDisposable {
+        /// <summary>Per one in the list, how its face looks and the one before it in its cell.</summary>
+        readonly PooledList<(Vector3 Face, int Next)> beside = new();
+        readonly PooledMap<(int, int, int), int> cells = new();
+
+        public void Add(in Candidate c, Vector3 face) {
+            ref int last = ref cells.At(Cell(c.At, spacing), out bool some);
+            beside.Add((face, some ? last : -1));
+            last = all.Count;
+            all.Add(c);
+        }
+
+        /// <summary>Whether one of the same layer that looks its way lies within room of it, by the faces or by what is outside.</summary>
+        public bool Has(in Candidate c, float room, bool faces) {
+            var (x, y, z) = Cell(c.At, spacing);
+            for (int i = 0; i < 27; i++)
+                for (int n = cells.Get((x + i % 3 - 1, y + i / 3 % 3 - 1, z + i / 9 - 1), -1); n >= 0; n = beside.Span[n].Next) {
+                    ref readonly var k = ref all.Span[n];
+                    if (k.Inner == c.Inner && Vector3.DistanceSquared(k.At, c.At) <= room * room &&
+                        Vector3.Dot(faces ? beside.Span[n].Face : k.Way, c.Way) > .5f && MathF.Abs(Vector3.Dot(k.Way, c.At - k.At)) <= Layer * spacing) return true;
+                }
+            return false;
+        }
+
+        public void Clear() {
+            all.Clear();
+            beside.Clear();
+            cells.Clear();
+        }
+
+        public void Dispose() {
+            beside.Dispose();
+            cells.Dispose();
+        }
     }
 
     static (int, int, int) Cell(Vector3 p, float size) =>

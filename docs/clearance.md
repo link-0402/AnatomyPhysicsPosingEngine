@@ -265,11 +265,17 @@ unknown, and so is any query that needs an invalid cut.
 **PointSurface** tests against samples of the skin, about `spacing` apart (default 1 cm), posed on
 every rebind with the skin's own weights. A sample inside a face stores the weighted sum of its
 corners per bone, so it lies exactly on the posed face. What it needs once per body is built in the
-rest pose and shared by all providers on that body. That takes 0.6 to 0.9 seconds of processor time for a
-recorded body with its clothes. An estimate of the winding number (`RestWinding`) sorts the spots, and a closer one
-settles the close calls. A candidate's sides are only looked at once nothing beside it makes it redundant, and a
-grid point's only where the skin is far enough: those two tests are nearly all of the cost, and nine in ten
-candidates and three in four grid points never need them. Build the first provider on a body away from the frame thread:
+rest pose and shared by all providers on that body. Build the first provider away from the frame thread.
+On two recorded bodies the layout took about 0.7 and 1.1 seconds of processor time. After a redraw,
+`KeptLayouts` reuses the sample and guard arrays for identical rest data and spacing. Checking a new body
+took 1–2 ms. Each body keeps its own layout identity so a redraw still invalidates an arm handoff.
+This cache holds up to twelve layouts with a combined array budget of 32 MiB. A live body still keeps its
+own layouts and skips the content check on repeat use.
+
+`RestWinding` estimates winding numbers and takes a closer look near a threshold. Nearby skin candidates
+share a walk down the tree, with batches divided among the layout workers. A visible sample can stand for
+similar neighbours. A hidden sample may be right beside a hem, so its neighbours get another pass.
+Grid points only need a winding test where the skin is far enough away.
 
 - Candidates are the vertices plus a grid inside faces longer than the spacing. One is dropped
   when a kept one of the same layer that faces its way lies within the spacing. Borders and
