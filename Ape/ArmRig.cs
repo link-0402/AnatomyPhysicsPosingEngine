@@ -59,7 +59,13 @@ public sealed partial class ArmRig {
     public BodyData Body { get; }
     public bool Left { get; }
 
-    public ArmRig(BodyData body, bool left) {
+    public ArmRig(BodyData body, bool left) : this(body, left, null) { }
+
+    /// <summary>For a surface that mixes skin and clothing in a piece, pass its per-vertex skin flags.
+    /// They affect the moving arm's measurements only. The body it touches keeps all its layers.</summary>
+    public ArmRig(BodyData body, bool left, bool[]? ownSkin) {
+        if (ownSkin != null && ownSkin.Length != body.Positions.Length)
+            throw new ArgumentException("Expected one skin flag per vertex.", nameof(ownSkin));
         Body = body;
         Left = left;
         Out = left ? 1 : -1;
@@ -113,11 +119,11 @@ public sealed partial class ArmRig {
         ForeLength = Vector3.Distance(Rest(Fore).Translation, Rest(Hand).Translation);
         // Without a mesh of its own (a body part swapped out) the arm gets an average build.
         // Its first part is the shoulder's own flesh, inside the body in any pose, the rest pose included.
-        UpperLimb = Measure(Upper, UpperLength, .42f, new(.16f, .135f), new(.185f, .145f));
-        var fore_ = Measure(Fore, ForeLength, 0, new(.165f, .12f), new(.195f, .125f));
+        var (skin, shape) = body.ArmMeasures(left, ownSkin);
+        UpperLimb = Measure(Upper, UpperLength, .42f, new(.16f, .135f), new(.185f, .145f), skin);
+        var fore_ = Measure(Fore, ForeLength, 0, new(.165f, .12f), new(.195f, .125f), skin);
         ForeLimb = fore_ with { B = Vector3.Lerp(fore_.A, fore_.B, .85f), RadiusB = float.Lerp(fore_.RadiusA, fore_.RadiusB, .85f) };
         WristLimb = new(ForeLimb.B, new(fore_.B.X, 0, 0), fore_.RadiusB * .85f, fore_.RadiusB * .75f);
-        var shape = body.HandOf(left)!;
         // How deep the palm is where it takes hold, between its heel and the knuckles.
         float thick = float.Lerp(shape.Palm[1].Heel, shape.Palm[1].Knuckles, .45f);
         PalmPoint = knuckles * .6f + PalmSide * thick;
@@ -225,13 +231,13 @@ public sealed partial class ArmRig {
 
     // A tapered limb along a bone through the middle of the flesh around it, from the vertices that follow the
     // bone or its helpers most. Flesh sits off the bone's line, 1 cm at the forearm. Usual and most are radii as
-    // shares of the length: an average build, and the strongest bare arm in the game. More than that is sleeve,
-    // and cloth gives.
-    Limb Measure(int bone, float length, float start, Vector2 usual, Vector2 most) {
+    // shares of the length: an average build, and the strongest bare arm in the game.
+    Limb Measure(int bone, float length, float start, Vector2 usual, Vector2 most, bool[]? skin) {
         Matrix4x4.Invert(Rest(bone), out var local);
         List<float>[] y = [[], []], z = [[], []];
         var positions = Body.Positions;
         for (int v = 0; v < positions.Length; v++) {
+            if (skin != null && !skin[v]) continue;
             int main = Carrier[Main(v)];
             bool own = main == bone || main >= 0 && (bone == Upper ? main == ShoulderHelp : main == ElbowHelp || main == WristHelp);
             if (!own) continue;

@@ -28,11 +28,25 @@ public sealed partial class BodyData {
 
     // Right and left, when the character they are measured on is known.
     HandShape?[]? hands;
+    bool[]? armSkin;
     // What this one was joined from: it still tells skin from cloth.
     BodyData? apart;
 
-    /// <summary>A hand's measures: from the whole character if this body was read from one, else from this mesh. Null: no hand.</summary>
-    internal HandShape? HandOf(bool left) => hands != null ? hands[left ? 1 : 0] : HandShape.Measure(apart ?? this, left);
+    // The moving arm goes by its skin, even where a sleeve follows the wrist or fingers exactly.
+    // Joined bodies keep the original vertex numbering and the reader's full-resolution hand.
+    internal (bool[]? Skin, HandShape Hand) ArmMeasures(bool left, bool[]? ownSkin) {
+        var source = apart ?? this;
+        if (ownSkin != null) return (ownSkin, HandShape.Measure(this, left, ownSkin: ownSkin)!);
+        if (source.hands != null) return (source.armSkin, source.hands[left ? 1 : 0]!);
+        if (Array.Exists(source.pieces, p => p.Layer != Layer.Skin || p.Mode == PieceMode.Ignore)) {
+            ownSkin = new bool[positions.Length];
+            for (int p = 0; p < source.pieces.Length; p++) {
+                if (source.pieces[p].Layer != Layer.Skin || source.pieces[p].Mode == PieceMode.Ignore) continue;
+                foreach (var t in source.faces[p]) ownSkin[t.A] = ownSkin[t.B] = ownSkin[t.C] = true;
+            }
+        }
+        return (ownSkin, HandShape.Measure(source, left, skinOnly: true)!);
+    }
 
     internal static BodyData? From(CharacterBody body, SurfaceMesh surface) {
         var faces = new List<Triangle>();
@@ -55,7 +69,8 @@ public sealed partial class BodyData {
             first[v + 1] = used.Count;
         }
         return new(body.Bones, surface.Rest, used.ToArray(), first, [new("body")], [[.. faces]], ArmRegions(body.Bones), true) {
-            hands = [body.Hand(false), body.Hand(true)],
+            armSkin = (bool[])surface.OwnSkin.Clone(),
+            hands = [HandShape.Measure(body, false, skinOnly: true), HandShape.Measure(body, true, skinOnly: true)],
         };
     }
 }

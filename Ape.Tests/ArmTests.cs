@@ -16,6 +16,7 @@ static partial class ArmTests
     public static void Run(Action<string, bool, string> check)
     {
         var body = Body();
+        Sleeves(check, body);
         foreach (bool left in new[] { false, true })
         {
             var s = new Scene(body, left, Matrix4x4.CreateRotationY(1) * Matrix4x4.CreateTranslation(3, 0, -2));
@@ -56,6 +57,58 @@ static partial class ArmTests
         Limits(check, body);
         Refusing(check, body);
         Placement(check, body);
+    }
+
+    static void Sleeves(Action<string, bool, string> check, BodyData bare)
+    {
+        // A wide, off-centre sleeve, including a cuff weighted entirely to the hand and fabric on the index.
+        var bones = bare.Bones.ToArray();
+        var positions = bare.Positions.ToArray().ToList();
+        var weights = Enumerable.Range(0, positions.Count).Select(v => bare.Weights(v).ToArray()).ToList();
+        var faces = Enumerable.Range(0, bare.Pieces.Length).Select(p => bare.Faces(p).ToArray()).ToList();
+        var pieces = bare.Pieces.ToArray().ToList();
+        foreach (var side in new[] { "_l", "_r" })
+        {
+            var rig = new ArmRig(bare, side == "_l");
+            var cloth = Synthetic.Globes((new(.18f, -.06f, 0), new(.08f, .05f, .08f)),
+                (new(.05f, 0, 0), new(.08f, .06f, .06f)), (new(.02f, 0, 0), new(.024f, .02f, .02f)));
+            int[] on = [rig.Fore, rig.Hand, rig.FingerBones[0]];
+            int start = positions.Count;
+            for (int v = 0; v < cloth.Positions.Length; v++)
+            {
+                int bone = on[cloth.Weights(v)[0].Bone];
+                positions.Add(Vector3.Transform(cloth.Positions[v], bones[bone].Reference));
+                weights.Add([new(bone, 1)]);
+            }
+            for (int p = 0; p < on.Length; p++)
+            {
+                pieces.Add(new("sleeve" + side, Layer: Layer.Clothing));
+                faces.Add([.. cloth.Faces(p).ToArray().Select(t => new Triangle(t.A + start, t.B + start, t.C + start))]);
+            }
+        }
+        var dressed = new BodyData(bones, [.. positions], [.. weights], [.. pieces], [.. faces], BodyData.ArmRegions(bones)).Joined();
+        var mixedPiece = new BodyData(bones, [.. positions], [.. weights], [new("glove", PieceMode.Barrier, Layer.Clothing)], [dressed.Faces(0).ToArray()]);
+        var skin = new bool[positions.Count];
+        Array.Fill(skin, true, 0, bare.Positions.Length);
+        var skeleton = new BodyData(bones, [], [], [], []);
+        bool Same(ArmRig a, ArmRig b) => a.PalmPoint == b.PalmPoint && a.HandLimbs.SequenceEqual(b.HandLimbs) &&
+            a.FingerLimbs.SequenceEqual(b.FingerLimbs) && a.UpperLimb == b.UpperLimb && a.ForeLimb == b.ForeLimb && a.WristLimb == b.WristLimb;
+        foreach (bool left in new[] { false, true })
+        {
+            var s = new Scene(bare, left, Matrix4x4.Identity);
+            var rig = new ArmRig(dressed, left);
+            var ask = s.On(Torso, new(s.Rig.Out * .5f, -.3f, .8f));
+            var (held, state) = s.Find(ask);
+            var (clad, wearing) = s.Find(ask, new ArmSolver(rig));
+            check($"{s} a sleeve leaves the same wrist and fingers on the same spot",
+                state == ArmState.Held && wearing == state && held.Pose.WristAt == clad.Pose.WristAt && Same(rig, s.Rig),
+                $"{wearing}, palm offset changed by {Vector3.Distance(rig.PalmPoint, s.Rig.PalmPoint) * 1000:F2} mm");
+            var mixed = new ArmRig(dressed, left, skin);
+            check($"{s} skin flags on a single piece keep the sleeve on the target only",
+                Same(mixed, s.Rig) && Same(new ArmRig(mixedPiece, left, skin), s.Rig) && mixed.Body.Faces(0).Length > bare.Joined().Faces(0).Length, "");
+            check($"{s} clothes without underlying skin use the bare bone estimates",
+                Same(new ArmRig(dressed, left, new bool[skin.Length]), new ArmRig(skeleton, left)), "");
+        }
     }
 
     // ---- one pose
