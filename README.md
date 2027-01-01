@@ -27,6 +27,8 @@ touches the game.
 - **The posing solvers**, for an editor: a hand, elbow, foot, hips, head or any bone dragged or turned by hand on a still pose. And the
   arm for a hand that is put somewhere on a live body.
   See [docs/posing.md](docs/posing.md).
+- **A hold between two bodies** (`Ape.Holding`): somebody held by the throat, both posed whole for a frame, the hands on the neck and the
+  other one's hands on the arm. See [docs/holding.md](docs/holding.md).
 - **Fixtures.** A recording format (rig, mesh, weights once; bones and hand records per frame), its loader, an
   offline reference measure against the skinned mesh, and a bench that replays recordings.
 
