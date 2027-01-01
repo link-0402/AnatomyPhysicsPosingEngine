@@ -238,6 +238,11 @@ It returns null if the anchor is missing.
 `ArmLaid` has the arm by its choices and the skin its hand lay on. `On` puts it on the bodies as they are now, as a held hand does: the hand stays on its skin exactly, and what
 lags is only what the slide would have changed meanwhile. That takes no body query. So a frame costs what writing an arm costs, and one with a search in it no more than any other.
 
+On a moving body, pass `easeReach: true` to `ArmLaid.On` to ease the elbow through full extension. A millimetre of wrist travel here can
+otherwise move the elbow by centimetres. The collarbone follows by at most one degree within its usual limits. This keeps the wrist
+where the arm reached, even as the skin goes further. The adjustment is made afresh from the landing each frame and gives way
+at the joints' limits.
+
 `Settle` is for a held hand that isn't shown there yet. It runs up to so many seconds ahead on the body as it is: to the edge toward the asked spot, down with the palm, to an arm at ease. Without it
 all that happens while the hand is on its way, and its way is another one every frame.
 

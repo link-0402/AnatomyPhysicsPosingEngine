@@ -39,6 +39,12 @@ public readonly struct ArmLaid {
         var by = ArmPose.Shortest(this.outward, Vector3.Transform(outward, Quaternion.Conjugate(frame.Turn)));
         return ArmPose.Build(rig, frame, frame.ToBody(spot) + Vector3.Transform(arm.WristAt - this.spot, by), Quaternion.Normalize(by * arm.Hand), arm.Setting, true).With(arm.Grip, arm.Opposed);
     }
+
+    /// <summary>On moving skin, optionally let the collarbone ease the elbow into full extension at the same wrist position.</summary>
+    public ArmPose On(ArmRig rig, in ArmFrame frame, PointSurface skin, out Vector3 spot, out Vector3 outward, bool easeReach) {
+        var placed = On(rig, frame, skin, out spot, out outward);
+        return easeReach && placed.Reaches ? placed.EaseReach(rig, frame) : placed;
+    }
 }
 
 /// <summary>

@@ -1359,6 +1359,7 @@ static partial class ArmTests
     {
         float[] shorts = [.1f, .12f, .15f, .2f, .3f, .5f, .8f, 1, 1.2f, 1.6f, 2.5f, 4]; // millimetres
         float length = s.Frame.Upper + s.Frame.Fore, most = 0, ends = 0;
+        float fastest = 0, slipped = 0, turned = 0, rebuilt = 0, excess = 0;
         int arms = 0;
         string where = "";
         foreach (var unit in new Vector3[] { new(.5f, -.6f, .8f), new(-.6f, .1f, .8f), new(.2f, .8f, .8f), new(.8f, .3f, .4f) })
@@ -1367,6 +1368,7 @@ static partial class ArmTests
             var goals = shorts.Select(far => Out(f.Solver.Pose, far / 1000)).ToArray();
             if (goals.Any(g => !g.Reaches)) continue;
             arms++;
+            Follow(goals[0]);
             foreach (bool back in new[] { false, true })
                 for (int k = 1; k < goals.Length; k++)
                 {
@@ -1392,6 +1394,46 @@ static partial class ArmTests
                 }
         }
         check($"{s} an all but straight arm breathes: no more than that on the way", arms > 2 && most < 2 && ends < 1e-3f, $"{arms} arms, {most:F1} times at most ({where}); at its end {ends * 1000:F2} mm off");
+        check($"{s} moving skin takes the elbow through full extension without a jump or wrist lag", arms > 2 && fastest < 1 && slipped < .0001f && turned is > 0 and <= 1.001f,
+            $"elbow {fastest:F2} m/s, wrist {slipped * 1000:F3} mm off, collar {turned:F2} degrees");
+        check($"{s} the eased reach can be told", turned > 0 && rebuilt < .0001f, $"elbow and wrist within {rebuilt * 1000:F3} mm");
+        check($"{s} easing a straight arm respects the wrist at its limit", arms > 2 && excess <= 0, $"extra strain {excess:F4}");
+
+        void Follow(ArmPose held)
+        {
+            foreach (float side in new[] { -35f, 42f })
+            {
+                var hand = ArmPose.Jointed(s.Rig.HandRest, held.Fore, Vector3.UnitZ * (side * ArmRig.Degree));
+                var edge = ArmPose.Build(s.Rig, s.Frame, held.WristAt, hand, held.Setting, true);
+                var eased = edge.EaseReach(s.Rig, s.Frame);
+                float limit = MathF.Max(1, ArmLimits.Keep(edge.Angles).Most);
+                excess = eased.Reaches ? MathF.Max(excess, ArmLimits.Keep(eased.Angles).Most - limit) : float.PositiveInfinity;
+            }
+            var skin = new ClearanceFrame(new BodySnapshot(new BodyPose(1, s.Body, s.Model, Vector3.One, Matrix4x4.Identity)));
+            var points = new PointSurface(skin.Snapshot);
+            points.Rebind(s.Own);
+            var ask = At(Torso, new(.5f, -.5f, .8f));
+            var laid = new ArmLaid(held, s.Frame, points.Anchor(ask.Spot, ask.Outward), ask.Spot, ask.Outward);
+            var along = Vector3.Transform(Vector3.Normalize(held.WristAt - held.ShoulderAt), s.Frame.Turn);
+            var flow = new ArmFlow(s.Rig);
+            ArmPose previous = default;
+            // A 36 mm sweep along the arm, in and out of reach twice a second.
+            const float tick = 1 / 120f;
+            for (int i = 0; i <= 120; i++) {
+                var shift = along * (-.004f - .018f * MathF.Cos(i * tick * MathF.Tau * 2));
+                skin.Bind([new(1, s.Model, Vector3.One, Matrix4x4.CreateTranslation(shift))]);
+                var original = laid.On(s.Rig, s.Frame, points, out _, out _);
+                var arm = laid.On(s.Rig, s.Frame, points, out var spot, out _, easeReach: true);
+                var shown = flow.Next(s.Frame, arm, tick, heldAt: spot);
+                if (!original.Reaches || !shown.Reaches || Vector3.Distance(spot, ask.Spot + shift) > 1e-5f) slipped = float.PositiveInfinity;
+                var told = s.Rig.Build(s.Frame, arm.Tell(s.Frame), out _);
+                rebuilt = told.Reaches ? MathF.Max(rebuilt, Off(told, arm)) : float.PositiveInfinity;
+                if (previous.Reaches) fastest = MathF.Max(fastest, Vector3.Distance(shown.ElbowAt, previous.ElbowAt) / tick);
+                slipped = MathF.Max(slipped, Vector3.Distance(shown.WristAt, original.WristAt));
+                turned = MathF.Max(turned, new Vector2(arm.Setting.Raise - held.Setting.Raise, arm.Setting.Forward - held.Setting.Forward).Length());
+                previous = shown;
+            }
+        }
 
         static float Off(in ArmPose a, in ArmPose b) => MathF.Max(Vector3.Distance(a.ElbowAt, b.ElbowAt), Vector3.Distance(a.WristAt, b.WristAt));
 
