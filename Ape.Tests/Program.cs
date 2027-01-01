@@ -112,6 +112,12 @@ if (args.Contains("bodytests")) {
     return failed;
 }
 
+if (args.Length == 0 || args.Contains("throattests")) ThroatHoldTests.Run(Check);
+if (args.Contains("throattests")) {
+    Console.WriteLine(failed == 0 ? "all passed" : $"{failed} failed");
+    return failed;
+}
+
 if (args.Contains("elbowtests")) {
     ElbowTests.Run(Check);
     CarriedArmTests.Run(Check);
